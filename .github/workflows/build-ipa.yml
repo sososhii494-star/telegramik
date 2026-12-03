@@ -122,7 +122,17 @@ jobs:
           IPA=$(ls bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa 2>/dev/null | head -1)
           [ -n "$IPA" ] || IPA=$(find -L bazel-bin bazel-out -name Telegram.ipa 2>/dev/null | head -1)
           [ -n "$IPA" ] || { echo "::error::IPA не найден"; exit 1; }
-          cp "$IPA" out/WipoGram.ipa
+          # Бесплатный Apple ID: максимум 10 App ID в неделю, а у Telegram ~10 расширений
+          # (виджет, «Поделиться», уведомления, Apple Watch) — каждое съедает App ID.
+          # Убираем их: остаётся только само приложение (1 App ID).
+          IPA=$(cd "$(dirname "$IPA")" && pwd)/$(basename "$IPA")
+          rm -rf ipa && mkdir ipa && cd ipa
+          unzip -q "$IPA"
+          APP=$(ls -d Payload/*.app | head -1)
+          echo "Убираю из $APP:"; ls "$APP/PlugIns" "$APP/Extensions" "$APP/Watch" 2>/dev/null || true
+          rm -rf "$APP/PlugIns" "$APP/Extensions" "$APP/Watch"
+          zip -qry "$GITHUB_WORKSPACE/out/WipoGram.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
           ls -lh out
 
       - name: Upload
