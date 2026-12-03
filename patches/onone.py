@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WipoGram: обход падений компилятора Swift (swift-frontend crash) в оптимизированной сборке.
+"""WipoGram: обход падений компилятора Swift и отсутствующих в SDK iOS 26 фреймворков (swift-frontend crash) в оптимизированной сборке.
 
 Компилятор Swift из Xcode 26 иногда падает на отдельных модулях Telegram при оптимизации
 (например, ShareScreen: CopyPropagation / OSSACanonicalizeOwned). Для такого модуля
@@ -66,6 +66,26 @@ def main():
                 patch_build(b)
         return 0
     log = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+    # линковщик не нашёл фреймворк, которого нет в SDK iOS 26 (подключён «слабо», код уже выключен)
+    missing = set(re.findall(r"ld: framework '([A-Za-z0-9_]+)' not found", log))
+    if missing:
+        fixed = False
+        for base, _, names in os.walk("submodules"):
+            if "BUILD" not in names:
+                continue
+            b = os.path.join(base, "BUILD")
+            t = open(b, encoding="utf-8").read()
+            t2 = t
+            for fw in missing:
+                t2 = re.sub(r'"-Wl,-weak_framework,%s",?\s*' % fw, "", t2)
+            if t2 != t:
+                open(b, "w", encoding="utf-8").write(t2)
+                print("onone: убрал из линковки %s: %s" % (", ".join(sorted(missing)), b))
+                fixed = True
+        if fixed:
+            return 0
+        print("onone: фреймворк %s не найден, и убрать его автоматически нельзя" % ", ".join(sorted(missing)))
+        return 1
     if "Stack dump" not in log and "compile command failed due to signal" not in log:
         print("onone: это не падение компилятора Swift — обычная ошибка, смотри лог выше")
         return 1

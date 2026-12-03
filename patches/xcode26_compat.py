@@ -75,6 +75,13 @@ def reserved_regions(s):
     return need(s2, n if "reservedRegions(" in re.sub(r"//[^\n]*", "", s) else 1, "reservedRegions")
 
 
+def calls_build(s):
+    # Swift-код ScreenCaptureKit уже выключен (см. screencast), а линковка фреймворка осталась:
+    # в SDK iOS 26 его нет -> "ld: framework 'ScreenCaptureKit' not found"
+    s2, n = re.subn(r'"-Wl,-weak_framework,ScreenCaptureKit",?\s*', "", s)
+    return need(s2, n if "weak_framework,ScreenCaptureKit" in s else 1, "ScreenCaptureKit (BUILD)")
+
+
 def main():
     if not os.path.isfile(os.path.join(ROOT, "versions.json")):
         die("запускать из корня Telegram-iOS")
@@ -84,6 +91,7 @@ def main():
         return
     print("xcode26_compat: Telegram требует Xcode %s, адаптирую под Xcode 26" % xcode)
     edit("submodules/TelegramCallsUI/Sources/Screencast/ScreenCaptureKitScreencastSource.swift", screencast)
+    edit("submodules/TelegramCallsUI/BUILD", calls_build)
     edit("submodules/DebugSettingsUI/Sources/SimPlanStatusCheck.swift", sim_plan)
     edit("submodules/Display/Source/ReservedArea.swift", reserved_regions)
     edit("submodules/Display/Source/WindowContent.swift", reserved_regions)
@@ -101,6 +109,10 @@ def main():
                 for sym in ("reservedRegions(", "CTCellularPlanStatus", "SCContentSharingPicker"):
                     if sym in t and not (sym == "SCContentSharingPicker" and "WIPO_SDK27" in t):
                         bad.append("%s: %s" % (os.path.relpath(p, ROOT), sym))
+    for base, _, files in os.walk(os.path.join(ROOT, "submodules")):
+        for f in files:
+            if f == "BUILD" and "weak_framework,ScreenCaptureKit" in open(os.path.join(base, f), encoding="utf-8").read():
+                bad.append("%s: ScreenCaptureKit в линковке" % os.path.relpath(os.path.join(base, f), ROOT))
     if bad:
         die("остались API iOS 27:\n  " + "\n  ".join(bad))
     print("xcode26_compat: готово")
