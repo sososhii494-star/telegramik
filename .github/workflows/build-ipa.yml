@@ -158,26 +158,41 @@ jobs:
           curl -fL --retry 3 -o "$HOME/bazel" "https://github.com/bazelbuild/bazel/releases/download/${BV}/bazel-${BV}-${ARCH}"
           chmod +x "$HOME/bazel"; "$HOME/bazel" --version
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
-          python3 -u build-system/Make/Make.py \
-            --bazel="$HOME/bazel" \
-            --overrideBazelVersion \
-            --overrideXcodeVersion \
-            --cacheDir="$HOME/telegram-bazel-cache" \
-            build \
-            --configurationPath=build-system/ci-configuration.json \
-            --codesigningInformationPath=build-system/fake-codesigning \
-            --configuration=release_arm64 \
-            --buildNumber=${{ github.run_number }}00
+          # если компилятор Swift падает на каком-то модуле — отключаем для него оптимизацию
+          # и продолжаем сборку тут же (всё уже собранное остаётся, заново ничего не собирается)
+          python3 patches/onone.py --known
+          RC=1
+          for TRY in 1 2 3 4 5 6; do
+            echo "=== сборка, попытка $TRY ==="
+            set +e
+            python3 -u build-system/Make/Make.py \
+              --bazel="$HOME/bazel" \
+              --overrideBazelVersion \
+              --overrideXcodeVersion \
+              --cacheDir="$HOME/telegram-bazel-cache" \
+              build \
+              --configurationPath=build-system/ci-configuration.json \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration=release_arm64 \
+              --buildNumber=${{ github.run_number }}00 2>&1 | tee build.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            [ "$RC" -eq 0 ] && break
+            python3 patches/onone.py build.log || break
+            echo "::warning::Компилятор Swift упал — для этого модуля оптимизация отключена, продолжаю сборку"
+          done
+          exit "$RC"
 
       # Сохраняем кэш даже после ошибки: исправленная сборка продолжит, а не начнёт с нуля.
-      # Лимит GitHub — 10 ГБ на репозиторий (общий с Android), держим iOS-кэш до 6,5 ГБ.
+      # Лимит GitHub — 10 ГБ на репозиторий; кэш в архиве сжимается примерно вдвое, поэтому держим
+      # до 14 ГБ несжатого. Старые кэши (в т.ч. Android) GitHub при переполнении удаляет сам.
       - name: Trim build cache
         if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
         run: |
           python3 - <<'PY'
           import os
           root = os.path.expanduser("~/telegram-bazel-cache")
-          limit = int(6.5 * 1024 ** 3)
+          limit = int(14 * 1024 ** 3)
           files = []
           for base, _, names in os.walk(root):
               for n in names:
