@@ -62,8 +62,10 @@ def patch_server():
     block = re.compile(r"(if testingEnvironment \{\s*seedAddressList = )\[.*?\](\s*\} else \{\s*seedAddressList = )\[.*?\](\s*\})", re.S)
     if not block.search(s):
         die("не нашёл список серверов (seedAddressList) в Network.swift")
-    s = block.sub(lambda m: '%s[\n                    1: ["%s"]\n                ]%s[\n                    1: ["%s"]\n                ]%s'
-                  % (m.group(1), SERVER_IP, m.group(2), SERVER_IP, m.group(3)), s, count=1)
+    # Все DC 1-5 ведут на наш сервер: релизный Telegram начинает вход с DC 2,
+    # а gramsrv по умолчанию и есть DC 2 (TELESRV_DC=2).
+    dcs = "[\n" + ",\n".join('                    %d: ["%s"]' % (i, SERVER_IP) for i in range(1, 6)) + "\n                ]"
+    s = block.sub(lambda m: m.group(1) + dcs + m.group(2) + dcs + m.group(3), s, count=1)
     s, k = re.subn(r"(MTDatacenterAddress\(ip: \$0, port: )443(,)", r"\g<1>%s\2" % SERVER_PORT, s)
     if k == 0:
         die("не нашёл порт 443 у seed-адресов в Network.swift")
