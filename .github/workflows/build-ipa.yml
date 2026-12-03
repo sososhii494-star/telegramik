@@ -4,9 +4,9 @@ on:
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
       tg_ref:
-        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.0 — официальный релиз, собирается на Xcode 26"
+        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.3 — протокол 234 (его поддерживает gramsrv), баланс в профиле"
         required: false
-        default: "886c8f1f11cd714bf7d5516f480caa315ecae01a"
+        default: "d24ec1290f47ab5c993e2e95bb094b07c3862e57"
 
 jobs:
   build:
@@ -14,13 +14,13 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      # Код Telegram берём из официального репозитория на закреплённом коммите:
-      # master требует Xcode 27, а на GitHub пока максимум Xcode 26.6.
+      # Код Telegram берём из официального репозитория на закреплённом коммите.
+      # 13.3 рассчитан на Xcode 27; на GitHub максимум 26.6 — см. шаг Xcode 26 compatibility.
       - name: Checkout Telegram-iOS
         uses: actions/checkout@v4
         with:
           repository: TelegramMessenger/Telegram-iOS
-          ref: ${{ inputs.tg_ref || '886c8f1f11cd714bf7d5516f480caa315ecae01a' }}
+          ref: ${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}
           submodules: false
           fetch-depth: 1
 
@@ -66,6 +66,15 @@ jobs:
           WIPO_SERVER_IP: ${{ vars.SERVER_IP || '2.26.81.136' }}
           WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
         run: python3 branding/apply.py
+
+      # 13.1+ рассчитан на Xcode 27: убираем 3 необязательных места с API iOS 27
+      # (демонстрация экрана ScreenCaptureKit, вырезы iPhone Duo, отладочная SIM-проверка).
+      - name: Xcode 26 compatibility
+        run: python3 patches/xcode26_compat.py
+
+      # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
+      - name: Speed up build
+        run: python3 patches/speedup.py
 
       - name: Create configuration
         env:
@@ -116,7 +125,19 @@ jobs:
           rm -rf "$T"
           echo "профили продлены до $NEW_EXP: $n шт."
 
+      # Кэш сборки: следующая сборка пересобирает только изменённое.
+      # Ключ уникален для каждого запуска (кэш на GitHub неизменяемый), берётся самый свежий.
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-
+            bazel-ios-
+
       - name: Build
+        id: build
         run: |
           # качаем Bazel сами под архитектуру машины (в versions.json хеш только для arm64)
           BV=$(python3 -c 'import json;print(json.load(open("versions.json"))["bazel"].split(":")[0])')
@@ -128,11 +149,48 @@ jobs:
             --bazel="$HOME/bazel" \
             --overrideBazelVersion \
             --overrideXcodeVersion \
+            --cacheDir="$HOME/telegram-bazel-cache" \
             build \
             --configurationPath=build-system/ci-configuration.json \
             --codesigningInformationPath=build-system/fake-codesigning \
             --configuration=release_arm64 \
             --buildNumber=${{ github.run_number }}00
+
+      # Сохраняем кэш даже после ошибки: исправленная сборка продолжит, а не начнёт с нуля.
+      # Лимит GitHub — 10 ГБ на репозиторий (общий с Android), держим iOS-кэш до 6,5 ГБ.
+      - name: Trim build cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        run: |
+          python3 - <<'PY'
+          import os
+          root = os.path.expanduser("~/telegram-bazel-cache")
+          limit = int(6.5 * 1024 ** 3)
+          files = []
+          for base, _, names in os.walk(root):
+              for n in names:
+                  p = os.path.join(base, n)
+                  try:
+                      st = os.stat(p); files.append((max(st.st_atime, st.st_mtime), st.st_size, p))
+                  except OSError:
+                      pass
+          total = sum(f[1] for f in files)
+          print("кэш до: %.1f ГБ, файлов %d" % (total / 1024 ** 3, len(files)))
+          for atime, size, p in sorted(files):
+              if total <= limit:
+                  break
+              try:
+                  os.remove(p); total -= size
+              except OSError:
+                  pass
+          print("кэш после: %.1f ГБ" % (total / 1024 ** 3))
+          PY
+
+      - name: Save build cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
 
       - name: Build SideloadFix.dylib
         run: |
