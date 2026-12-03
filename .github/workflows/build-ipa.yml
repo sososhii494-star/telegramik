@@ -83,6 +83,39 @@ jobs:
           print("bundle_id:", cfg["bundle_id"])
           EOF
 
+      # Тестовые профили подписи в коде Telegram истекли 2026-10-30 (самоподписанные).
+      # Продлеваем срок и переподписываем тем же тестовым сертификатом (он действует до 2030).
+      - name: Refresh test signing profiles
+        run: |
+          set -euo pipefail
+          FC=build-system/fake-codesigning
+          OSSL=openssl
+          for c in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do [ -x "$c" ] && { OSSL=$c; break; }; done
+          echo "openssl: $($OSSL version)"
+          T=$(mktemp -d)
+          $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -legacy -out "$T/all.pem" 2>/dev/null \
+            || $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -out "$T/all.pem"
+          $OSSL x509 -in "$T/all.pem" -out "$T/cert.pem"
+          $OSSL pkey -in "$T/all.pem" -out "$T/key.pem"
+          NEW_EXP=$(date -u -v+5y +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+5 years' +%Y-%m-%dT%H:%M:%SZ)
+          n=0
+          for f in "$FC"/profiles/*.mobileprovision; do
+            $OSSL smime -inform der -verify -noverify -in "$f" -out "$T/p.plist" 2>/dev/null
+            grep -q '<key>ExpirationDate</key>' "$T/p.plist" || { echo "нет ExpirationDate в $f"; exit 1; }
+            python3 - "$T/p.plist" "$NEW_EXP" <<'PY'
+          import re, sys
+          p, exp = sys.argv[1], sys.argv[2]
+          s = open(p, encoding="utf-8").read()
+          s, k = re.subn(r"(<key>ExpirationDate</key>\s*<date>)[^<]*(</date>)", r"\g<1>%s\2" % exp, s)
+          assert k == 1
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+            $OSSL smime -sign -binary -nodetach -noattr -signer "$T/cert.pem" -inkey "$T/key.pem" -outform der -in "$T/p.plist" -out "$f"
+            n=$((n+1))
+          done
+          rm -rf "$T"
+          echo "профили продлены до $NEW_EXP: $n шт."
+
       - name: Restore Bazel cache
         uses: actions/cache@v4
         with:
