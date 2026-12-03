@@ -82,9 +82,20 @@ def calls_build(s):
     return need(s2, n if "weak_framework,ScreenCaptureKit" in s else 1, "ScreenCaptureKit (BUILD)")
 
 
+def run_features():
+    # дополнительные функции WipoGram: patches/feature_*.py (запускаются при любой версии Xcode)
+    import glob, subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(glob.glob(os.path.join(here, "feature_*.py"))):
+        r = subprocess.run([sys.executable, f], cwd=ROOT)
+        if r.returncode != 0:
+            die("не применилась доработка " + os.path.basename(f))
+
+
 def main():
     if not os.path.isfile(os.path.join(ROOT, "versions.json")):
         die("запускать из корня Telegram-iOS")
+    run_features()
     xcode = json.load(open(os.path.join(ROOT, "versions.json")))["xcode"]
     if not xcode.startswith("27"):
         print("xcode26_compat: версия Telegram рассчитана на Xcode %s — правки не нужны" % xcode)
