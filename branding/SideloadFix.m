@@ -24,6 +24,6 @@ __attribute__((constructor)) static void SideloadFixInit(void) {
     Method m = class_getInstanceMethod([NSFileManager class],
                                        @selector(containerURLForSecurityApplicationGroupIdentifier:));
     if (m) {
-        orig_containerURL = (void *)method_setImplementation(m, (IMP)fixed_containerURL);
+        orig_containerURL = (NSURL *(*)(id, SEL, NSString *))method_setImplementation(m, (IMP)fixed_containerURL);
     }
 }
