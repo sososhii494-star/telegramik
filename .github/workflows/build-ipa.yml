@@ -43,12 +43,25 @@ jobs:
       - name: Select Xcode and free disk space
         run: |
           WANT=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
-          echo "Проект хочет Xcode $WANT"; ls -d /Applications/Xcode*.app
-          if [ -d "/Applications/Xcode_${WANT}.app" ]; then XC="/Applications/Xcode_${WANT}.app"
-          else XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "::warning::Xcode $WANT нет, беру $XC"; fi
-          sudo xcode-select -s "$XC"
+          echo "Проект хочет Xcode $WANT"; ls -ld /Applications/Xcode*.app
+          if [ -d "/Applications/Xcode_${WANT}.app" ]; then CAND="/Applications/Xcode_${WANT}.app"
+          else
+            CAND=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|_rc|release.candidate' | sort -V | tail -1)
+            echo "::warning::Xcode $WANT нет на GitHub, беру $CAND (+ patches/xcode26_compat.py)"
+          fi
+          # Часть Xcode_*.app в образе GitHub — символические ссылки. Берём НАСТОЯЩУЮ папку,
+          # иначе ниже можно удалить её саму и остаться без Xcode.
+          XC=$(cd "$CAND" && pwd -P)
+          echo "Выбран: $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
-          for x in /Applications/Xcode_*.app; do [ "$x" = "$XC" ] || sudo rm -rf "$x"; done
+          for x in /Applications/Xcode_*.app; do
+            [ -L "$x" ] && continue                          # ссылки не трогаем
+            [ "$(cd "$x" && pwd -P)" = "$XC" ] && continue   # выбранный Xcode не трогаем
+            sudo rm -rf "$x"
+          done
+          xcodebuild -version                                # проверка: Xcode на месте
           sudo rm -rf ~/Library/Android /usr/local/share/dotnet /usr/local/lib/node_modules \
                       ~/.dotnet ~/.ghcup /opt/hostedtoolcache || true
           xcrun simctl delete all || true
