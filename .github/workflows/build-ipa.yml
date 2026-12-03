@@ -1,0 +1,175 @@
+name: Build WipoGram
+
+on:
+  workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
+    inputs:
+      tg_ref:
+        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.0 — официальный релиз, собирается на Xcode 26"
+        required: false
+        default: "886c8f1f11cd714bf7d5516f480caa315ecae01a"
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+
+    steps:
+      # Код Telegram берём из официального репозитория на закреплённом коммите:
+      # master требует Xcode 27, а на GitHub пока максимум Xcode 26.6.
+      - name: Checkout Telegram-iOS
+        uses: actions/checkout@v4
+        with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: ${{ inputs.tg_ref || '886c8f1f11cd714bf7d5516f480caa315ecae01a' }}
+          submodules: false
+          fetch-depth: 1
+
+      - name: Checkout WipoGram files
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+          fetch-depth: 1
+          sparse-checkout: |
+            branding
+            patches
+
+      - name: Copy WipoGram files
+        run: |
+          cp -R wipo/branding .
+          if [ -d wipo/patches ]; then rm -rf patches; cp -R wipo/patches .; fi
+          rm -rf wipo
+          test -f branding/server_rsa.pub || { echo "::error::Нет branding/server_rsa.pub — скачай ключ (bat, пункт 3) и загрузи в папку branding"; exit 1; }
+
+      - name: Select Xcode and free disk space
+        run: |
+          WANT=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          echo "Проект хочет Xcode $WANT"; ls -d /Applications/Xcode*.app
+          if [ -d "/Applications/Xcode_${WANT}.app" ]; then XC="/Applications/Xcode_${WANT}.app"
+          else XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "::warning::Xcode $WANT нет, беру $XC"; fi
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          for x in /Applications/Xcode_*.app; do [ "$x" = "$XC" ] || sudo rm -rf "$x"; done
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet /usr/local/lib/node_modules \
+                      ~/.dotnet ~/.ghcup /opt/hostedtoolcache || true
+          xcrun simctl delete all || true
+          df -h /
+
+      - name: Checkout submodules
+        run: |
+          # относительные ссылки в .gitmodules (../tgcalls.git) в форке не существуют
+          sed -i '' -E 's#url *= *\.\./#url = https://github.com/TelegramMessenger/#' .gitmodules
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 -j 8 || git submodule update --init --recursive -j 8
+
+      - name: Apply WipoGram branding
+        env:
+          WIPO_SERVER_IP: ${{ vars.SERVER_IP || '2.26.81.136' }}
+          WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
+        run: python3 branding/apply.py
+
+      - name: Create configuration
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          cfg = json.load(open("build-system/appstore-configuration.json"))
+          if os.environ.get("API_ID"):   cfg["api_id"] = os.environ["API_ID"]
+          if os.environ.get("API_HASH"): cfg["api_hash"] = os.environ["API_HASH"]
+          cfg.update({"enable_siri": False, "enable_icloud": False,
+                      "is_appstore_build": "false", "premium_iap_product_id": ""})
+          json.dump(cfg, open("build-system/ci-configuration.json", "w"), indent=2)
+          print("bundle_id:", cfg["bundle_id"])
+          EOF
+
+      # Тестовые профили подписи в коде Telegram истекли 2026-10-30 (самоподписанные).
+      # Продлеваем срок и переподписываем тем же тестовым сертификатом (он действует до 2030).
+      - name: Refresh test signing profiles
+        run: |
+          set -euo pipefail
+          FC=build-system/fake-codesigning
+          OSSL=openssl
+          for c in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do [ -x "$c" ] && { OSSL=$c; break; }; done
+          echo "openssl: $($OSSL version)"
+          T=$(mktemp -d)
+          $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -legacy -out "$T/all.pem" 2>/dev/null \
+            || $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -out "$T/all.pem"
+          $OSSL x509 -in "$T/all.pem" -out "$T/cert.pem"
+          $OSSL pkey -in "$T/all.pem" -out "$T/key.pem"
+          NEW_EXP=$(date -u -v+5y +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+5 years' +%Y-%m-%dT%H:%M:%SZ)
+          n=0
+          for f in "$FC"/profiles/*.mobileprovision; do
+            $OSSL smime -inform der -verify -noverify -in "$f" -out "$T/p.plist" 2>/dev/null
+            grep -q '<key>ExpirationDate</key>' "$T/p.plist" || { echo "нет ExpirationDate в $f"; exit 1; }
+            python3 - "$T/p.plist" "$NEW_EXP" <<'PY'
+          import re, sys
+          p, exp = sys.argv[1], sys.argv[2]
+          s = open(p, encoding="utf-8").read()
+          s, k = re.subn(r"(<key>ExpirationDate</key>\s*<date>)[^<]*(</date>)", r"\g<1>%s\2" % exp, s)
+          assert k == 1
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+            $OSSL smime -sign -binary -nodetach -signer "$T/cert.pem" -inkey "$T/key.pem" -outform der -in "$T/p.plist" -out "$f"
+            n=$((n+1))
+          done
+          rm -rf "$T"
+          echo "профили продлены до $NEW_EXP: $n шт."
+
+      - name: Build
+        run: |
+          # качаем Bazel сами под архитектуру машины (в versions.json хеш только для arm64)
+          BV=$(python3 -c 'import json;print(json.load(open("versions.json"))["bazel"].split(":")[0])')
+          case "$(uname -m)" in arm64) ARCH=darwin-arm64 ;; *) ARCH=darwin-x86_64 ;; esac
+          curl -fL --retry 3 -o "$HOME/bazel" "https://github.com/bazelbuild/bazel/releases/download/${BV}/bazel-${BV}-${ARCH}"
+          chmod +x "$HOME/bazel"; "$HOME/bazel" --version
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --bazel="$HOME/bazel" \
+            --overrideBazelVersion \
+            --overrideXcodeVersion \
+            build \
+            --configurationPath=build-system/ci-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber=${{ github.run_number }}00
+
+      - name: Build SideloadFix.dylib
+        run: |
+          mkdir -p out
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc \
+            -miphoneos-version-min=15.0 -framework Foundation \
+            -install_name @rpath/SideloadFix.dylib \
+            branding/SideloadFix.m -o out/SideloadFix.dylib
+
+      - name: Collect IPA
+        run: |
+          IPA=$(ls bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa 2>/dev/null | head -1)
+          [ -n "$IPA" ] || IPA=$(find -L bazel-bin bazel-out -name Telegram.ipa 2>/dev/null | head -1)
+          [ -n "$IPA" ] || { echo "::error::IPA не найден"; exit 1; }
+          # Бесплатный Apple ID: максимум 10 App ID в неделю, а у Telegram ~10 расширений
+          # (виджет, «Поделиться», уведомления, Apple Watch) — каждое съедает App ID.
+          # Убираем их: остаётся только само приложение (1 App ID).
+          IPA=$(cd "$(dirname "$IPA")" && pwd)/$(basename "$IPA")
+          rm -rf ipa && mkdir ipa && cd ipa
+          unzip -q "$IPA"
+          APP=$(ls -d Payload/*.app | head -1)
+          echo "Убираю из $APP:"; ls "$APP/PlugIns" "$APP/Extensions" "$APP/Watch" 2>/dev/null || true
+          rm -rf "$APP/PlugIns" "$APP/Extensions" "$APP/Watch"
+          # Свой идентификатор: ph.telegra.Telegraph принадлежит Telegram, бесплатный Apple ID его не получит.
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')
+          BID="com.${OWNER}.wipogram"
+          plutil -replace CFBundleIdentifier -string "$BID" "$APP/Info.plist"
+          echo "bundle id: $(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+          zip -qry "$GITHUB_WORKSPACE/out/WipoGram.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          ls -lh out
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: WipoGram
+          path: |
+            out/WipoGram.ipa
+            out/SideloadFix.dylib
+          retention-days: 14
