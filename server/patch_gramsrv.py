@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-numbers"
+WIPO_PATCH_VERSION = "2026-12-05-drop"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -879,3 +879,15 @@ ORDER BY n LIMIT 1`, giftID, start, revision.SupplyTotal).Scan(&num)"""
     u_ = u_.replace(old, new)
     open(up, "w", encoding="utf-8").write(u_)
     print("номера NFT: общие на все выпуски подарка, без повторов")
+
+# 17. Список официальных подарков для бота: признаки «аукционный» и «только Premium» (дроп всех без аукционных).
+ap = os.path.join(root, "internal/adminapi/server.go")
+a_ = open(ap, encoding="utf-8").read()
+if '"auction": item.Auction' not in a_:
+    old = '''		"limited": item.Limited, "sold_out": item.SoldOut,'''
+    if a_.count(old) != 1:
+        die("adminapi/server.go: не нашёл список официальных подарков")
+    a_ = a_.replace(old, old + '''
+		"auction": item.Auction, "require_premium": item.RequirePremium,''')
+    open(ap, "w", encoding="utf-8").write(a_)
+    print("список официальных подарков: видно аукционные и Premium")
