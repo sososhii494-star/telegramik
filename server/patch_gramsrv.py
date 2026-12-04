@@ -664,65 +664,178 @@ if not os.path.exists(fp):
     print("крафт до 4 NFT и пересчёт маркета: включены")
 
 
-# 14. Новый аккаунт сразу вступает в @wipochat и подписывается на @wipodev
-#     (список меняется переменной TELESRV_WIPO_AUTOJOIN, через запятую).
+# 14. Все аккаунты автоматически в @wipochat и @wipodev: новые — сразу при регистрации,
+#     уже зарегистрированные — фоновым проходом (раз в 10 минут, каждому один раз).
 WIPO_AUTOJOIN_GO = r"""package rpc
 
-// WipoGram: a freshly registered account joins the public chat and channel at once
-// (TELESRV_WIPO_AUTOJOIN, default "wipochat,wipodev"). Done before auth.signUp returns,
-// so the first chat list the app loads already contains them.
+// WipoGram: every account joins the public chat and channel automatically
+// (TELESRV_WIPO_AUTOJOIN, default "wipochat,wipodev"):
+//   - a new account joins right in auth.signUp, before the app loads its chat list;
+//   - existing accounts are joined by a background pass every 10 minutes. Each account is
+//     joined to each channel once (wipo_autojoin_done), so someone who leaves stays out.
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
+
+	"telesrv/internal/domain"
 )
 
+var wipoAutoJoinLoopOnce sync.Once
+
+func wipoAutoJoinNames() []string {
+	raw := os.Getenv("TELESRV_WIPO_AUTOJOIN")
+	if raw == "" {
+		raw = "wipochat,wipodev"
+	}
+	var out []string
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@")))
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func wipoAutoJoinPrepare(ctx context.Context) bool {
+	db := wipoCardDB()
+	if db == nil {
+		return false
+	}
+	_, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS wipo_autojoin_done (
+user_id bigint NOT NULL,
+channel_id bigint NOT NULL,
+done_at timestamptz NOT NULL DEFAULT now(),
+PRIMARY KEY (user_id, channel_id))`)
+	return err == nil
+}
+
+func (r *Router) wipoAutoJoinChannelIDs(ctx context.Context) []int64 {
+	db := wipoCardDB()
+	if db == nil {
+		return nil
+	}
+	var ids []int64
+	for _, name := range wipoAutoJoinNames() {
+		var channelID int64
+		err := db.QueryRow(ctx, `SELECT c.id FROM channels c
+WHERE NOT c.deleted AND (lower(c.username)=$1 OR c.id=(SELECT pu.peer_id FROM peer_usernames pu
+  WHERE pu.username_lower=$1 AND pu.peer_type='channel' AND pu.active LIMIT 1))
+LIMIT 1`, name).Scan(&channelID)
+		if err != nil || channelID <= 0 {
+			r.log.Warn("wipo autojoin: channel not found: @" + name)
+			continue
+		}
+		ids = append(ids, channelID)
+	}
+	return ids
+}
+
+// wipoJoinOne joins userID to channelID and tells the user's devices. Already a member,
+// banned or join-request channels are skipped. Returns true when the pass is finished for
+// this pair (joined, already inside or banned).
+func (r *Router) wipoJoinOne(ctx context.Context, userID, channelID int64) bool {
+	res, err := r.deps.Channels.JoinChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
+	if err != nil {
+		if errors.Is(err, domain.ErrUserAlreadyParticipant) || errors.Is(err, domain.ErrChannelUserBanned) {
+			return true
+		}
+		r.log.Warn("wipo autojoin: join failed: " + err.Error())
+		return errors.Is(err, domain.ErrInviteRequestSent)
+	}
+	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
+	r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
+	r.pushChannelUpdates(ctx, userID, res.Channel.ID, append(append([]int64(nil), res.Recipients...), userID), func(viewerUserID int64) *tg.Updates {
+		return r.channelOperationUpdates(ctx, viewerUserID, res)
+	})
+	return true
+}
+
+func wipoAutoJoinMark(ctx context.Context, userID, channelID int64) {
+	if db := wipoCardDB(); db != nil {
+		_, _ = db.Exec(ctx, `INSERT INTO wipo_autojoin_done(user_id, channel_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, userID, channelID)
+	}
+}
+
+// wipoAutoJoin runs inside auth.signUp for the new account.
 func (r *Router) wipoAutoJoin(parent context.Context, userID int64) {
+	r.wipoStartAutoJoinLoop()
 	if r.deps.Channels == nil || userID <= 0 {
 		return
 	}
-	db := wipoCardDB()
-	if db == nil {
-		return
-	}
-	names := os.Getenv("TELESRV_WIPO_AUTOJOIN")
-	if names == "" {
-		names = "wipochat,wipodev"
-	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
 	defer cancel()
-	for _, name := range strings.Split(names, ",") {
-		name = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@")))
-		if name == "" {
-			continue
+	if !wipoAutoJoinPrepare(ctx) {
+		return
+	}
+	for _, channelID := range r.wipoAutoJoinChannelIDs(ctx) {
+		if r.wipoJoinOne(ctx, userID, channelID) {
+			wipoAutoJoinMark(ctx, userID, channelID)
 		}
-		var channelID int64
-		if err := db.QueryRow(ctx, `SELECT peer_id FROM peer_usernames WHERE username_lower=$1 AND peer_type='channel' AND active`, name).Scan(&channelID); err != nil || channelID <= 0 {
-			r.log.Warn("wipo autojoin: channel not found: " + name)
-			continue
-		}
-		res, err := r.deps.Channels.JoinChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
+	}
+}
+
+func (r *Router) wipoStartAutoJoinLoop() {
+	if os.Getenv("TELESRV_POSTGRES_DSN") == "" {
+		return
+	}
+	wipoAutoJoinLoopOnce.Do(func() {
+		go func() {
+			time.Sleep(45 * time.Second)
+			for {
+				r.wipoAutoJoinSweep()
+				time.Sleep(10 * time.Minute)
+			}
+		}()
+	})
+}
+
+func (r *Router) wipoAutoJoinSweep() {
+	db := wipoCardDB()
+	if db == nil || r.deps.Channels == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	if !wipoAutoJoinPrepare(ctx) {
+		return
+	}
+	for _, channelID := range r.wipoAutoJoinChannelIDs(ctx) {
+		rows, err := db.Query(ctx, `SELECT u.id FROM users u
+WHERE NOT u.is_bot AND u.deleted_at IS NULL AND u.id <> 777000
+  AND NOT EXISTS (SELECT 1 FROM wipo_autojoin_done d WHERE d.user_id=u.id AND d.channel_id=$1)
+ORDER BY u.id LIMIT 1000`, channelID)
 		if err != nil {
-			r.log.Warn("wipo autojoin: join failed: " + name + ": " + err.Error())
 			continue
 		}
-		r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
-		r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
-		r.pushChannelUpdates(ctx, userID, res.Channel.ID, append(append([]int64(nil), res.Recipients...), userID), func(viewerUserID int64) *tg.Updates {
-			return r.channelOperationUpdates(ctx, viewerUserID, res)
-		})
+		var users []int64
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				users = append(users, id)
+			}
+		}
+		rows.Close()
+		for _, userID := range users {
+			if r.wipoJoinOne(ctx, userID, channelID) {
+				wipoAutoJoinMark(ctx, userID, channelID)
+			}
+		}
 	}
 }
 """
 ap = os.path.join(root, "internal/rpc/wipo_autojoin.go")
-if not os.path.exists(ap):
-    open(ap, "w", encoding="utf-8").write(WIPO_AUTOJOIN_GO)
-    up = os.path.join(root, "internal/rpc/auth.go")
-    u_ = open(up, encoding="utf-8").read()
+open(ap, "w", encoding="utf-8").write(WIPO_AUTOJOIN_GO)
+up = os.path.join(root, "internal/rpc/auth.go")
+u_ = open(up, encoding="utf-8").read()
+if "r.wipoAutoJoin(ctx, u.ID)" not in u_:
     old = """	r.bindSessionUser(ctx, u.ID)
 	r.enqueueLoginMessageBootstrap(ctx, loginMessage)
 	return &tg.AuthAuthorization{User: r.tgSelfUserWithUsernames(ctx, u)}, nil
@@ -731,4 +844,17 @@ if not os.path.exists(ap):
         die("auth.go: не нашёл регистрацию")
     u_ = u_.replace(old, old.replace("	r.enqueueLoginMessageBootstrap(ctx, loginMessage)\n", "	r.enqueueLoginMessageBootstrap(ctx, loginMessage)\n	r.wipoAutoJoin(ctx, u.ID)\n"))
     open(up, "w", encoding="utf-8").write(u_)
-    print("автовступление в @wipochat и @wipodev: включено")
+rp = os.path.join(root, "internal/rpc/router.go")
+rr = open(rp, encoding="utf-8").read()
+if "r.wipoStartAutoJoinLoop()" not in rr:
+    old = """	r.dispatcher = d
+	return r
+}"""
+    if rr.count(old) != 1:
+        die("router.go: не нашёл конец New")
+    rr = rr.replace(old, """	r.dispatcher = d
+	r.wipoStartAutoJoinLoop()
+	return r
+}""")
+    open(rp, "w", encoding="utf-8").write(rr)
+print("автовступление в @wipochat и @wipodev: новые сразу, остальные фоном")
