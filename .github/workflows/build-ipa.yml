@@ -1,29 +1,27 @@
-name: Build WipoGram server
+name: Build WipoGram
 
-# Готовый образ сервера gramsrv со всеми правками WipoGram собирается здесь (быстро, много памяти),
-# а VPS его только скачивает (пункты 1 и 7 в bat: 2-5 минут вместо 15-40).
 on:
-  workflow_dispatch:
+  workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
-      gramsrv_ref:
-        description: "Версия gramsrv (ветка или коммит). Обычно main"
+      tg_ref:
+        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.3 — протокол 234 (его поддерживает gramsrv), баланс в профиле"
         required: false
-        default: "main"
-
-permissions:
-  contents: write
+        default: "d24ec1290f47ab5c993e2e95bb094b07c3862e57"
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    runs-on: macos-26
+    timeout-minutes: 360
+
     steps:
-      - name: Checkout gramsrv
+      # Код Telegram берём из официального репозитория на закреплённом коммите.
+      # 13.3 рассчитан на Xcode 27; на GitHub максимум 26.6 — см. шаг Xcode 26 compatibility.
+      - name: Checkout Telegram-iOS
         uses: actions/checkout@v4
         with:
-          repository: iamxvbaba/gramsrv
-          ref: ${{ inputs.gramsrv_ref || 'main' }}
-          path: gramsrv
+          repository: TelegramMessenger/Telegram-iOS
+          ref: ${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}
+          submodules: false
           fetch-depth: 1
 
       - name: Checkout WipoGram files
@@ -32,51 +30,232 @@ jobs:
           path: wipo
           fetch-depth: 1
           sparse-checkout: |
-            server
+            branding
+            patches
 
-      - name: Apply WipoGram patches
-        id: meta
+      - name: Copy WipoGram files
         run: |
-          python3 wipo/server/patch_gramsrv.py gramsrv
-          git -C gramsrv rev-parse HEAD > commit.txt
-          echo "gramsrv: $(cat commit.txt)"
-          echo "commit=$(cat commit.txt)" >> "$GITHUB_OUTPUT"
+          cp -R wipo/branding .
+          if [ -d wipo/patches ]; then rm -rf patches; cp -R wipo/patches .; fi
+          rm -rf wipo
+          test -f branding/server_rsa.pub || { echo "::error::Нет branding/server_rsa.pub — скачай ключ (bat, пункт 3) и загрузи в папку branding"; exit 1; }
 
-      - uses: docker/setup-buildx-action@v3
-
-      # Кэш слоёв Go-сборки между запусками: повторная сборка — минуты.
-      - name: Build image
-        uses: docker/build-push-action@v6
-        with:
-          context: gramsrv
-          file: gramsrv/Dockerfile
-          target: server
-          load: true
-          tags: wipogram/server:latest
-          build-args: |
-            VCS_REF=${{ steps.meta.outputs.commit }}
-            VCS_BRANCH=${{ inputs.gramsrv_ref || 'main' }}
-            VCS_TREE_STATE=wipogram
-          cache-from: type=gha,scope=wipogram-server
-          cache-to: type=gha,scope=wipogram-server,mode=max
-
-      - name: Pack image
+      - name: Select Xcode and free disk space
         run: |
-          docker save wipogram/server:latest | gzip -1 > wipogram-server.tar.gz
-          ls -lh wipogram-server.tar.gz
-
-      # Публикуем как релиз репозитория: скачивается VPS без логина и токенов.
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=wipogram-server
-          NOTE="Готовый образ сервера WipoGram. gramsrv $(cat commit.txt). Собран $(date -u '+%Y-%m-%d %H:%M UTC')."
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTE"
+          WANT=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
+          echo "Проект хочет Xcode $WANT"; ls -ld /Applications/Xcode*.app
+          if [ -d "/Applications/Xcode_${WANT}.app" ]; then CAND="/Applications/Xcode_${WANT}.app"
           else
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
+            CAND=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|_rc|release.candidate' | sort -V | tail -1)
+            echo "::warning::Xcode $WANT нет на GitHub, беру $CAND (+ patches/xcode26_compat.py)"
           fi
-          # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz --clobber
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
+          # Часть Xcode_*.app в образе GitHub — символические ссылки. Берём НАСТОЯЩУЮ папку,
+          # иначе ниже можно удалить её саму и остаться без Xcode.
+          XC=$(cd "$CAND" && pwd -P)
+          echo "Выбран: $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          xcodebuild -version
+          for x in /Applications/Xcode_*.app; do
+            [ -L "$x" ] && continue                          # ссылки не трогаем
+            [ "$(cd "$x" && pwd -P)" = "$XC" ] && continue   # выбранный Xcode не трогаем
+            sudo rm -rf "$x"
+          done
+          xcodebuild -version                                # проверка: Xcode на месте
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet /usr/local/lib/node_modules \
+                      ~/.dotnet ~/.ghcup /opt/hostedtoolcache || true
+          xcrun simctl delete all || true
+          df -h /
+
+      - name: Checkout submodules
+        run: |
+          # относительные ссылки в .gitmodules (../tgcalls.git) в форке не существуют
+          sed -i '' -E 's#url *= *\.\./#url = https://github.com/TelegramMessenger/#' .gitmodules
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 -j 8 || git submodule update --init --recursive -j 8
+
+      - name: Apply WipoGram branding
+        env:
+          WIPO_SERVER_IP: ${{ vars.SERVER_IP || '2.26.81.136' }}
+          WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
+        run: python3 branding/apply.py
+
+      # 13.1+ рассчитан на Xcode 27: убираем 3 необязательных места с API iOS 27
+      # (демонстрация экрана ScreenCaptureKit, вырезы iPhone Duo, отладочная SIM-проверка).
+      - name: Xcode 26 compatibility
+        run: python3 patches/xcode26_compat.py
+
+      # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
+      - name: Speed up build
+        run: python3 patches/speedup.py
+
+      - name: Create configuration
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          cfg = json.load(open("build-system/appstore-configuration.json"))
+          if os.environ.get("API_ID"):   cfg["api_id"] = os.environ["API_ID"]
+          if os.environ.get("API_HASH"): cfg["api_hash"] = os.environ["API_HASH"]
+          cfg.update({"enable_siri": False, "enable_icloud": False,
+                      "is_appstore_build": "false", "premium_iap_product_id": ""})
+          json.dump(cfg, open("build-system/ci-configuration.json", "w"), indent=2)
+          print("bundle_id:", cfg["bundle_id"])
+          EOF
+
+      # Тестовые профили подписи в коде Telegram истекли 2026-10-30 (самоподписанные).
+      # Продлеваем срок и переподписываем тем же тестовым сертификатом (он действует до 2030).
+      - name: Refresh test signing profiles
+        run: |
+          set -euo pipefail
+          FC=build-system/fake-codesigning
+          OSSL=openssl
+          for c in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do [ -x "$c" ] && { OSSL=$c; break; }; done
+          echo "openssl: $($OSSL version)"
+          T=$(mktemp -d)
+          $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -legacy -out "$T/all.pem" 2>/dev/null \
+            || $OSSL pkcs12 -in "$FC/certs/SelfSigned.p12" -passin pass: -nodes -out "$T/all.pem"
+          $OSSL x509 -in "$T/all.pem" -out "$T/cert.pem"
+          $OSSL pkey -in "$T/all.pem" -out "$T/key.pem"
+          NEW_EXP=$(date -u -v+5y +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+5 years' +%Y-%m-%dT%H:%M:%SZ)
+          n=0
+          for f in "$FC"/profiles/*.mobileprovision; do
+            $OSSL smime -inform der -verify -noverify -in "$f" -out "$T/p.plist" 2>/dev/null
+            grep -q '<key>ExpirationDate</key>' "$T/p.plist" || { echo "нет ExpirationDate в $f"; exit 1; }
+            python3 - "$T/p.plist" "$NEW_EXP" <<'PY'
+          import re, sys
+          p, exp = sys.argv[1], sys.argv[2]
+          s = open(p, encoding="utf-8").read()
+          s, k = re.subn(r"(<key>ExpirationDate</key>\s*<date>)[^<]*(</date>)", r"\g<1>%s\2" % exp, s)
+          assert k == 1
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+            $OSSL smime -sign -binary -nodetach -signer "$T/cert.pem" -inkey "$T/key.pem" -outform der -in "$T/p.plist" -out "$f"
+            n=$((n+1))
+          done
+          rm -rf "$T"
+          echo "профили продлены до $NEW_EXP: $n шт."
+
+      # Кэш сборки: следующая сборка пересобирает только изменённое.
+      # Ключ уникален для каждого запуска (кэш на GitHub неизменяемый), берётся самый свежий.
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          restore-keys: |
+            bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-
+            bazel-ios-
+
+      - name: Build
+        id: build
+        run: |
+          # качаем Bazel сами под архитектуру машины (в versions.json хеш только для arm64)
+          BV=$(python3 -c 'import json;print(json.load(open("versions.json"))["bazel"].split(":")[0])')
+          case "$(uname -m)" in arm64) ARCH=darwin-arm64 ;; *) ARCH=darwin-x86_64 ;; esac
+          curl -fL --retry 3 -o "$HOME/bazel" "https://github.com/bazelbuild/bazel/releases/download/${BV}/bazel-${BV}-${ARCH}"
+          chmod +x "$HOME/bazel"; "$HOME/bazel" --version
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          # если компилятор Swift падает на каком-то модуле — отключаем для него оптимизацию
+          # и продолжаем сборку тут же (всё уже собранное остаётся, заново ничего не собирается)
+          python3 patches/onone.py --known
+          RC=1
+          for TRY in 1 2 3 4 5 6; do
+            echo "=== сборка, попытка $TRY ==="
+            set +e
+            python3 -u build-system/Make/Make.py \
+              --bazel="$HOME/bazel" \
+              --overrideBazelVersion \
+              --overrideXcodeVersion \
+              --cacheDir="$HOME/telegram-bazel-cache" \
+              build \
+              --configurationPath=build-system/ci-configuration.json \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration=release_arm64 \
+              --buildNumber=${{ github.run_number }}00 2>&1 | tee build.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            [ "$RC" -eq 0 ] && break
+            python3 patches/onone.py build.log || break
+            echo "::warning::Компилятор Swift упал — для этого модуля оптимизация отключена, продолжаю сборку"
+          done
+          exit "$RC"
+
+      # Сохраняем кэш даже после ошибки: исправленная сборка продолжит, а не начнёт с нуля.
+      # Лимит GitHub — 10 ГБ на репозиторий; кэш в архиве сжимается примерно вдвое, поэтому держим
+      # до 14 ГБ несжатого. Старые кэши (в т.ч. Android) GitHub при переполнении удаляет сам.
+      - name: Trim build cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        run: |
+          python3 - <<'PY'
+          import os
+          root = os.path.expanduser("~/telegram-bazel-cache")
+          limit = int(14 * 1024 ** 3)
+          files = []
+          for base, _, names in os.walk(root):
+              for n in names:
+                  p = os.path.join(base, n)
+                  try:
+                      st = os.stat(p); files.append((max(st.st_atime, st.st_mtime), st.st_size, p))
+                  except OSError:
+                      pass
+          total = sum(f[1] for f in files)
+          print("кэш до: %.1f ГБ, файлов %d" % (total / 1024 ** 3, len(files)))
+          for atime, size, p in sorted(files):
+              if total <= limit:
+                  break
+              try:
+                  os.remove(p); total -= size
+              except OSError:
+                  pass
+          print("кэш после: %.1f ГБ" % (total / 1024 ** 3))
+          PY
+
+      - name: Save build cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+
+      - name: Build SideloadFix.dylib
+        run: |
+          mkdir -p out
+          xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc \
+            -miphoneos-version-min=15.0 -framework Foundation \
+            -install_name @rpath/SideloadFix.dylib \
+            branding/SideloadFix.m -o out/SideloadFix.dylib
+
+      - name: Collect IPA
+        run: |
+          IPA=$(ls bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa 2>/dev/null | head -1)
+          [ -n "$IPA" ] || IPA=$(find -L bazel-bin bazel-out -name Telegram.ipa 2>/dev/null | head -1)
+          [ -n "$IPA" ] || { echo "::error::IPA не найден"; exit 1; }
+          # Бесплатный Apple ID: максимум 10 App ID в неделю, а у Telegram ~10 расширений
+          # (виджет, «Поделиться», уведомления, Apple Watch) — каждое съедает App ID.
+          # Убираем их: остаётся только само приложение (1 App ID).
+          IPA=$(cd "$(dirname "$IPA")" && pwd)/$(basename "$IPA")
+          rm -rf ipa && mkdir ipa && cd ipa
+          unzip -q "$IPA"
+          APP=$(ls -d Payload/*.app | head -1)
+          echo "Убираю из $APP:"; ls "$APP/PlugIns" "$APP/Extensions" "$APP/Watch" 2>/dev/null || true
+          rm -rf "$APP/PlugIns" "$APP/Extensions" "$APP/Watch"
+          # Свой идентификатор: ph.telegra.Telegraph принадлежит Telegram, бесплатный Apple ID его не получит.
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr -cd 'a-zA-Z0-9' | tr 'A-Z' 'a-z')
+          BID="com.${OWNER}.wipogram"
+          plutil -replace CFBundleIdentifier -string "$BID" "$APP/Info.plist"
+          echo "bundle id: $(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+          zip -qry "$GITHUB_WORKSPACE/out/WipoGram.ipa" Payload
+          cd "$GITHUB_WORKSPACE"
+          ls -lh out
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: WipoGram
+          path: |
+            out/WipoGram.ipa
+            out/SideloadFix.dylib
+          retention-days: 14
