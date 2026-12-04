@@ -10,6 +10,11 @@ import os
 import re
 import sys
 
+try:  # консоль Windows (cp1252) не умеет русский
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 SERVER_IP = os.environ.get("WIPO_SERVER_IP", "2.26.81.136").strip()
 SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
 
