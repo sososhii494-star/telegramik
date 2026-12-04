@@ -503,3 +503,232 @@ if "wipo: stars history in status" not in p_:
 	if r.deps.Stars == nil {""")
     open(pp, "w", encoding="utf-8").write(p_)
     print("Мои звёзды: история операций видна")
+
+
+# 10. NFT-статус в шапке лички и в профиле. iOS прячет статус у «подозрительных» (не контакт, плашка
+#     «Заблокировать»). Для людей с галочкой, верификацией или надетым NFT сервер не шлёт флаг «Заблокировать»
+#     — статус виден, а вместо плашки «Заблокировать/Добавить» показывается плашка верификации.
+WIPO_TRUST_GO = """package rpc
+
+import (
+	"context"
+	"time"
+
+	"telesrv/internal/domain"
+)
+
+// wipoTrustedPeerSettings drops block_contact for verified peers and peers wearing a status,
+// so official clients do not treat their chat as suspicious (which hides the emoji status).
+func (r *Router) wipoTrustedPeerSettings(ctx context.Context, viewerID int64, peer domain.Peer, settings domain.PeerSettings) domain.PeerSettings {
+	if peer.Type != domain.PeerTypeUser || !settings.BlockContact || r.deps.Users == nil || peer.ID == viewerID {
+		return settings
+	}
+	u, found, err := r.deps.Users.ByID(ctx, viewerID, peer.ID)
+	if err != nil || !found {
+		return settings
+	}
+	trusted := u.Verified || u.EmojiStatusActiveAt(time.Now().Unix())
+	if !trusted {
+		if _, ok := r.peerBotVerification(ctx, peer); ok {
+			trusted = true
+		}
+	}
+	if trusted {
+		settings.BlockContact = false
+	}
+	return settings
+}
+"""
+tp_ = os.path.join(root, "internal/rpc/wipo_trust.go")
+if not os.path.exists(tp_):
+    open(tp_, "w", encoding="utf-8").write(WIPO_TRUST_GO)
+    mp = os.path.join(root, "internal/rpc/messages_dialogs.go")
+    m = open(mp, encoding="utf-8").read()
+    old = """	settings, err = r.connectedBusinessBotPeerSettings(ctx, userID, peer, settings)
+	if err != nil {
+		return domain.PeerSettings{}, err
+	}
+	return settings, nil"""
+    if m.count(old) != 1:
+        die("messages_dialogs.go: не нашёл buildPeerSettingsProjection")
+    m = m.replace(old, old.replace("	return settings, nil", "	return r.wipoTrustedPeerSettings(ctx, userID, peer, settings), nil"))
+    open(mp, "w", encoding="utf-8").write(m)
+    cp_ = os.path.join(root, "internal/rpc/contacts.go")
+    c_ = open(cp_, encoding="utf-8").read()
+    old = """func (r *Router) recordPeerSettingsForUser(ctx context.Context, stateAuthKeyID [8]byte, userID int64, peer domain.Peer, settings domain.PeerSettings, excludeAuthKeyID [8]byte, excludeSessionID int64) error {
+"""
+    if c_.count(old) != 1:
+        die("contacts.go: не нашёл recordPeerSettingsForUser")
+    c_ = c_.replace(old, old + "	settings = r.wipoTrustedPeerSettings(ctx, userID, peer, settings)\n")
+    open(cp_, "w", encoding="utf-8").write(c_)
+    print("NFT в шапке лички и профиле: виден")
+
+# 11. Карта Money: двигать наклейки можно сколько угодно (раньше 5 сохранений в минуту -> откат)
+lt = os.path.join(root, "internal/rpc/wallet_longtail.go")
+l_ = open(lt, encoding="utf-8").read()
+if 'r.walletCaller(ctx, "card-stickers", 5)' in l_:
+    l_ = l_.replace('r.walletCaller(ctx, "card-stickers", 5)', 'r.walletCaller(ctx, "card-stickers", 240)')
+    open(lt, "w", encoding="utf-8").write(l_)
+    print("карта Money: перетаскивание без лимита")
+
+# 12. Маркет: снятый с продажи подарок, у которого люди выставили NFT, показывается в магазине
+#     распроданным с плиткой «Перепродажа» (как в Telegram), без кнопок в боте.
+sp_ = os.path.join(root, "internal/store/postgres/star_gift.go")
+g_ = open(sp_, encoding="utf-8").read()
+if "wipo: resale tile" not in g_:
+    old = """const starGiftCatalogSelect = `
+SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
+       r.limited, r.sold_out, r.birthday, r.require_premium, r.support_only,
+       r.limited_per_user, r.peer_color_available, r.auction,
+       c.availability_remains, r.availability_total, c.availability_resale,
+       c.first_sale_date, c.last_sale_date, c.resell_min_stars,"""
+    if g_.count(old) != 1:
+        die("star_gift.go: не нашёл выборку каталога")
+    g_ = g_.replace(old, """// wipo: resale tile — a disabled gift with live listings is shown sold out with its resale market.
+const starGiftCatalogSelect = `
+SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
+       (r.limited OR (NOT c.enabled AND c.availability_resale > 0)), (r.sold_out OR (NOT c.enabled AND c.availability_resale > 0)), r.birthday, r.require_premium, r.support_only,
+       r.limited_per_user, r.peer_color_available, r.auction,
+       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) THEN c.availability_remains ELSE 0 END,
+       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR r.availability_total > 0 THEN r.availability_total
+            ELSE GREATEST(1, (SELECT count(*) FROM peer_star_gifts p WHERE p.gift_id = c.gift_id))::int END,
+       c.availability_resale,
+       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR c.first_sale_date > 0 THEN c.first_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
+       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR c.last_sale_date > 0 THEN c.last_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
+       c.resell_min_stars,""")
+    old = "		query += ` WHERE c.enabled`"
+    if g_.count(old) != 1:
+        die("star_gift.go: не нашёл фильтр включённых подарков")
+    g_ = g_.replace(old, "		query += ` WHERE (c.enabled OR (c.availability_resale > 0 AND c.resell_min_stars > 0))`")
+    open(sp_, "w", encoding="utf-8").write(g_)
+    print("маркет: распроданные с перепродажей видны плиткой")
+
+
+# 13. Фоновое обслуживание раз в 30 минут: крафт включён у всех NFT подарков с крафтом
+#     (можно класть 1–4 NFT одного подарка), плитка «Перепродажа» пересчитана по всем лотам.
+WIPO_FIXES_GO = r"""package rpc
+
+// WipoGram: background upkeep every 30 min: every NFT of a craftable gift can be crafted
+//     (1–4 of the same gift), and the resale tile in the gift shop counts all listings.
+
+import (
+	"context"
+	"os"
+	"strconv"
+	"time"
+)
+
+func init() {
+	go func() {
+		time.Sleep(30 * time.Second)
+		for {
+			wipoMaintenance()
+			time.Sleep(30 * time.Minute)
+		}
+	}()
+}
+
+func wipoMaintenance() {
+	db := wipoCardDB()
+	if db == nil {
+		return
+	}
+	chance := 250
+	if v, err := strconv.Atoi(os.Getenv("TELESRV_STARGIFT_CRAFT_CHANCE_PERMILLE")); err == nil && v > 0 && v <= 1000 {
+		chance = v
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, _ = db.Exec(ctx, `UPDATE unique_star_gifts u SET craft_chance_permille=$1, updated_at=now()
+WHERE u.craft_chance_permille=0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''
+  AND EXISTS (SELECT 1 FROM star_gift_collectible_models m WHERE m.collectible_revision_id=u.collectible_revision_id AND m.crafted)`, chance)
+	_, _ = db.Exec(ctx, `UPDATE peer_star_gifts p SET can_craft_at=1
+FROM unique_star_gifts u
+WHERE p.unique_gift_id=u.id AND p.can_craft_at=0 AND p.lifecycle_status='active' AND p.owner_peer_type='user'
+  AND u.craft_chance_permille>0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''`)
+	_, _ = db.Exec(ctx, `WITH agg AS (
+  SELECT c.gift_id,
+    (SELECT count(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
+      WHERE u.gift_id=c.gift_id AND NOT l.suspended) AS n,
+    COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
+      WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0) AS m
+  FROM star_gift_catalog c)
+UPDATE star_gift_catalog c SET availability_resale=agg.n, resell_min_stars=agg.m, updated_at=now()
+FROM agg WHERE agg.gift_id=c.gift_id
+  AND (c.availability_resale::bigint, c.resell_min_stars::bigint) IS DISTINCT FROM (agg.n::bigint, agg.m::bigint)`)
+}
+"""
+fp = os.path.join(root, "internal/rpc/wipo_fixes.go")
+if not os.path.exists(fp):
+    open(fp, "w", encoding="utf-8").write(WIPO_FIXES_GO)
+    print("крафт до 4 NFT и пересчёт маркета: включены")
+
+
+# 14. Новый аккаунт сразу вступает в @wipochat и подписывается на @wipodev
+#     (список меняется переменной TELESRV_WIPO_AUTOJOIN, через запятую).
+WIPO_AUTOJOIN_GO = r"""package rpc
+
+// WipoGram: a freshly registered account joins the public chat and channel at once
+// (TELESRV_WIPO_AUTOJOIN, default "wipochat,wipodev"). Done before auth.signUp returns,
+// so the first chat list the app loads already contains them.
+
+import (
+	"context"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/iamxvbaba/td/tg"
+)
+
+func (r *Router) wipoAutoJoin(parent context.Context, userID int64) {
+	if r.deps.Channels == nil || userID <= 0 {
+		return
+	}
+	db := wipoCardDB()
+	if db == nil {
+		return
+	}
+	names := os.Getenv("TELESRV_WIPO_AUTOJOIN")
+	if names == "" {
+		names = "wipochat,wipodev"
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
+	defer cancel()
+	for _, name := range strings.Split(names, ",") {
+		name = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@")))
+		if name == "" {
+			continue
+		}
+		var channelID int64
+		if err := db.QueryRow(ctx, `SELECT peer_id FROM peer_usernames WHERE username_lower=$1 AND peer_type='channel' AND active`, name).Scan(&channelID); err != nil || channelID <= 0 {
+			r.log.Warn("wipo autojoin: channel not found: " + name)
+			continue
+		}
+		res, err := r.deps.Channels.JoinChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
+		if err != nil {
+			r.log.Warn("wipo autojoin: join failed: " + name + ": " + err.Error())
+			continue
+		}
+		r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
+		r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
+		r.pushChannelUpdates(ctx, userID, res.Channel.ID, append(append([]int64(nil), res.Recipients...), userID), func(viewerUserID int64) *tg.Updates {
+			return r.channelOperationUpdates(ctx, viewerUserID, res)
+		})
+	}
+}
+"""
+ap = os.path.join(root, "internal/rpc/wipo_autojoin.go")
+if not os.path.exists(ap):
+    open(ap, "w", encoding="utf-8").write(WIPO_AUTOJOIN_GO)
+    up = os.path.join(root, "internal/rpc/auth.go")
+    u_ = open(up, encoding="utf-8").read()
+    old = """	r.bindSessionUser(ctx, u.ID)
+	r.enqueueLoginMessageBootstrap(ctx, loginMessage)
+	return &tg.AuthAuthorization{User: r.tgSelfUserWithUsernames(ctx, u)}, nil
+}"""
+    if u_.count(old) != 1:
+        die("auth.go: не нашёл регистрацию")
+    u_ = u_.replace(old, old.replace("	r.enqueueLoginMessageBootstrap(ctx, loginMessage)\n", "	r.enqueueLoginMessageBootstrap(ctx, loginMessage)\n	r.wipoAutoJoin(ctx, u.ID)\n"))
+    open(up, "w", encoding="utf-8").write(u_)
+    print("автовступление в @wipochat и @wipodev: включено")
