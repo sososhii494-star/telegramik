@@ -505,63 +505,9 @@ if "wipo: stars history in status" not in p_:
     print("Мои звёзды: история операций видна")
 
 
-# 10. NFT-статус в шапке лички и в профиле. iOS прячет статус у «подозрительных» (не контакт, плашка
-#     «Заблокировать»). Для людей с галочкой, верификацией или надетым NFT сервер не шлёт флаг «Заблокировать»
-#     — статус виден, а вместо плашки «Заблокировать/Добавить» показывается плашка верификации.
-WIPO_TRUST_GO = """package rpc
-
-import (
-	"context"
-	"time"
-
-	"telesrv/internal/domain"
-)
-
-// wipoTrustedPeerSettings drops block_contact for verified peers and peers wearing a status,
-// so official clients do not treat their chat as suspicious (which hides the emoji status).
-func (r *Router) wipoTrustedPeerSettings(ctx context.Context, viewerID int64, peer domain.Peer, settings domain.PeerSettings) domain.PeerSettings {
-	if peer.Type != domain.PeerTypeUser || !settings.BlockContact || r.deps.Users == nil || peer.ID == viewerID {
-		return settings
-	}
-	u, found, err := r.deps.Users.ByID(ctx, viewerID, peer.ID)
-	if err != nil || !found {
-		return settings
-	}
-	trusted := u.Verified || u.EmojiStatusActiveAt(time.Now().Unix())
-	if !trusted {
-		if _, ok := r.peerBotVerification(ctx, peer); ok {
-			trusted = true
-		}
-	}
-	if trusted {
-		settings.BlockContact = false
-	}
-	return settings
-}
-"""
-tp_ = os.path.join(root, "internal/rpc/wipo_trust.go")
-if not os.path.exists(tp_):
-    open(tp_, "w", encoding="utf-8").write(WIPO_TRUST_GO)
-    mp = os.path.join(root, "internal/rpc/messages_dialogs.go")
-    m = open(mp, encoding="utf-8").read()
-    old = """	settings, err = r.connectedBusinessBotPeerSettings(ctx, userID, peer, settings)
-	if err != nil {
-		return domain.PeerSettings{}, err
-	}
-	return settings, nil"""
-    if m.count(old) != 1:
-        die("messages_dialogs.go: не нашёл buildPeerSettingsProjection")
-    m = m.replace(old, old.replace("	return settings, nil", "	return r.wipoTrustedPeerSettings(ctx, userID, peer, settings), nil"))
-    open(mp, "w", encoding="utf-8").write(m)
-    cp_ = os.path.join(root, "internal/rpc/contacts.go")
-    c_ = open(cp_, encoding="utf-8").read()
-    old = """func (r *Router) recordPeerSettingsForUser(ctx context.Context, stateAuthKeyID [8]byte, userID int64, peer domain.Peer, settings domain.PeerSettings, excludeAuthKeyID [8]byte, excludeSessionID int64) error {
-"""
-    if c_.count(old) != 1:
-        die("contacts.go: не нашёл recordPeerSettingsForUser")
-    c_ = c_.replace(old, old + "	settings = r.wipoTrustedPeerSettings(ctx, userID, peer, settings)\n")
-    open(cp_, "w", encoding="utf-8").write(c_)
-    print("NFT в шапке лички и профиле: виден")
+# 10. (убрано) — сервер больше не трогает флаг «Заблокировать»: в Telegram из него же берётся
+#     «заблокирован ли собеседник», и без него в каждой личке появлялось «Разблокировать».
+#     NFT у незнакомцев теперь показывает само приложение (patches/feature_status_always.py).
 
 # 11. Карта Money: двигать наклейки можно сколько угодно (раньше 5 сохранений в минуту -> откат)
 lt = os.path.join(root, "internal/rpc/wallet_longtail.go")
