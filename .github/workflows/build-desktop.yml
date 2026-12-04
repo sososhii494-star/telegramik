@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 360
     env:
       TG_REF: ${{ inputs.tg_ref || 'v7.4.7' }}
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: "1"
       PREPARE_PATH: "Telegram/build/prepare/prepare.py"
     defaults:
       run:
