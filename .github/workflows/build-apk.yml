@@ -1,0 +1,154 @@
+name: Build WipoGram Android
+
+on:
+  workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram Android -> Run workflow
+    inputs:
+      tg_ref:
+        description: "Версия Telegram Android (коммит/ветка). По умолчанию 13.3.1 — протокол 234, его поддерживает gramsrv (13.4+ уже на 235-236)"
+        required: false
+        default: "5fc363df8fdccbe9bf636a4be1a958c2832f3cd5"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/local/lib/node_modules || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Checkout Telegram Android
+        uses: actions/checkout@v4
+        with:
+          repository: DrKLO/Telegram
+          ref: ${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}
+          submodules: false
+          fetch-depth: 1
+
+      - name: Checkout submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 -j 8 || git submodule update --init --recursive -j 8
+
+      - name: Checkout WipoGram files
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+          fetch-depth: 1
+          sparse-checkout: |
+            branding
+            android
+
+      - name: Copy WipoGram files
+        run: |
+          rm -rf branding && cp -R wipo/branding . && cp -R wipo/android ./wipo-android && rm -rf wipo
+          test -f branding/server_rsa.pub || { echo "::error::Нет branding/server_rsa.pub"; exit 1; }
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK, NDK, CMake
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -1)
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36" >/dev/null
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Apply WipoGram branding
+        env:
+          WIPO_SERVER_IP: ${{ vars.SERVER_IP || '2.26.81.136' }}
+          WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
+        run: |
+          python3 -m pip install --quiet pillow
+          # имя пакета Android (меняется в одном месте — здесь; после смены старое приложение не обновится поверх)
+          WIPO_PACKAGE="com.wipogram.me" python3 wipo-android/apply_android.py
+
+      # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.
+      # Ключ уникален для запуска, восстанавливается самый свежий.
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.ccache
+            ~/.gradle/caches/build-cache-1
+          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+          restore-keys: |
+            android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-
+            android-
+
+      - name: Build APK
+        id: build
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_MAXSIZE: 2500M
+          CCACHE_COMPILERCHECK: content
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+        run: |
+          # ccache ускоряет повторные сборки; если не поставился — собираем без него
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update -qq >/dev/null 2>&1 || true
+            sudo apt-get install -y -qq ccache >/dev/null 2>&1 || true
+          fi
+          if command -v ccache >/dev/null; then ccache -z; else
+            echo "::warning::ccache не установился — сборка без кэша C/C++"
+            unset CMAKE_C_COMPILER_LAUNCHER CMAKE_CXX_COMPILER_LAUNCHER
+          fi
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon --build-cache :TMessagesProj_App:assembleAfatRelease --stacktrace
+          command -v ccache >/dev/null && ccache -s || true
+
+      # Сохраняем и после ошибки: исправленная сборка продолжит, а не начнёт с нуля.
+      - name: Save build cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.ccache
+            ~/.gradle/caches/build-cache-1
+          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          APK=$(find TMessagesProj_App/build/outputs/apk -name '*.apk' | grep -i release | head -1)
+          [ -n "$APK" ] || { echo "::error::APK не найден"; find TMessagesProj_App/build/outputs -maxdepth 4; exit 1; }
+          cp "$APK" out/WipoGram.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging out/WipoGram.apk | grep -E "^package:|application-label:" || true
+          ls -lh out
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: WipoGram-Android
+          path: out/WipoGram.apk
+          retention-days: 14
+
+      # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
+      - name: Publish download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=wipogram-android
+          NOTE="WipoGram Android — последняя сборка: $(date -u '+%Y-%m-%d %H:%M UTC'), запуск #${{ github.run_number }}."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTE"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram Android" --notes "$NOTE" --prerelease
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/WipoGram.apk --clobber
+          for f in out/WipoGram.apk; do echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename $f)"; done
