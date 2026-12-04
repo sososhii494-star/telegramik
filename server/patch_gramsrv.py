@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-drop"
+WIPO_PATCH_VERSION = "2026-12-05-catalog"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -891,3 +891,13 @@ if '"auction": item.Auction' not in a_:
 		"auction": item.Auction, "require_premium": item.RequirePremium,''')
     open(ap, "w", encoding="utf-8").write(a_)
     print("список официальных подарков: видно аукционные и Premium")
+
+# 18. Каталог подарков: лимит 500 -> 20000 (дроп всех подарков упирался в «catalog full»).
+import re as _re
+dp = os.path.join(root, "internal/domain/star_gift.go")
+d_ = open(dp, encoding="utf-8").read()
+d2 = _re.sub(r"(MaxStarGiftCatalogSize\s+=\s*)\d+", lambda m: m.group(1) + "20000", d_, count=1)
+if d2 == d_ and "= 20000" not in d_:
+    die("star_gift.go: не нашёл MaxStarGiftCatalogSize")
+open(dp, "w", encoding="utf-8").write(d2)
+print("каталог подарков: до 20000")
