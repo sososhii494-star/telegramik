@@ -184,3 +184,37 @@ if "wipo: spent minus refunds" not in r:
             AND reason IN ('gift', 'bot_refund')), 0),""")
     open(rp, "w", encoding="utf-8").write(r)
     print("рейтинг: только траты звёзд минус возвраты/обмены")
+
+# 6. Крафт: кнопка только у владельца. Раньше без AI-крафта сервер стирал крафт у своих NFT
+#    владельца, а чужим зрителям его показывал (и у них была ошибка).
+cp = os.path.join(root, "internal/rpc/payments_star_gifts.go")
+c = open(cp, encoding="utf-8").read()
+if "wipo: craft owner-only" not in c:
+    old = """		if !allowed {
+			for i := range gifts {
+				gift := &gifts[i]
+				if gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: viewerUserID}) {
+					continue
+				}
+				gift.CanCraftAt = 0
+				if gift.Unique != nil {
+					gift.Unique.CraftChancePermille = 0
+				}
+			}
+		} else {"""
+    if c.count(old) != 1:
+        die("payments_star_gifts.go: не нашёл проекцию крафта")
+    c = c.replace(old, """		if !allowed {
+			// wipo: craft owner-only — official craft stays from the DB entitlement
+		} else {""")
+    old2 = """	catalog, err := r.resolveStarGiftCatalog(ctx, gifts)"""
+    if c.count(old2) < 1:
+        die("payments_star_gifts.go: не нашёл resolveStarGiftCatalog")
+    c = c.replace(old2, """	for i := range gifts {
+		if gifts[i].Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: viewerUserID}) {
+			gifts[i].CanCraftAt = 0
+		}
+	}
+""" + old2, 1)
+    open(cp, "w", encoding="utf-8").write(c)
+    print("крафт: только у владельца")
