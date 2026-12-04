@@ -241,6 +241,20 @@ def patch_icon():
     print("иконка заменена")
 
 
+def patch_verification_bar():
+    # плашка «Верифицировано …» (Major, Hold) в чате показывается всегда, а не один раз
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
+    s = read(p)
+    if "WipoGram: verification bar" in s:
+        return
+    old = '|| preferences.getBoolean("dialog_bar_botver" + did, true)) ?'
+    if s.count(old) != 1:
+        die("ChatActivity: плашка верификации — шаблон найден %d раз" % s.count(old))
+    s = s.replace(old, '|| true /* WipoGram: verification bar always */) ?')
+    write(p, s)
+    print("плашка верификации: всегда")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -251,4 +265,5 @@ if __name__ == "__main__":
     patch_account_type()
     patch_names()
     patch_icon()
+    patch_verification_bar()
     print("готово")
