@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-04-unblock"
+WIPO_PATCH_VERSION = "2026-12-05-numbers"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -834,3 +834,48 @@ func init() {
 }
 ''')
 print("версия патча: " + WIPO_PATCH_VERSION)
+
+# 16. Номера NFT общие на весь подарок: у нескольких выпусков одного официального подарка (дропы) номера
+#     больше не повторяются — выдал себе #1, следующий человек получит #2, а не ещё один #1.
+up = os.path.join(root, "internal/store/postgres/star_gift_upgrade.go")
+u_ = open(up, encoding="utf-8").read()
+if "wipo: shared numbering" not in u_:
+    old = """	var num int
+	err := tx.QueryRow(ctx, `
+WITH reserved AS (
+    SELECT num FROM unique_star_gifts WHERE gift_id=$1
+    UNION
+    SELECT gift_num FROM peer_star_gifts WHERE gift_id=$1 AND gift_num>0 AND unique_gift_id IS NULL
+)
+SELECT n FROM generate_series($2::int, $3::int) AS n
+WHERE NOT EXISTS (SELECT 1 FROM reserved r WHERE r.num=n)
+ORDER BY n LIMIT 1`, giftID, start, revision.SupplyTotal).Scan(&num)"""
+    if u_.count(old) != 1:
+        die("star_gift_upgrade.go: не нашёл выдачу номера NFT")
+    new = """	var num int
+	// wipo: shared numbering — one number space for every catalog release of the same official gift
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wipo-nft-num:' || COALESCE(
+  (SELECT r.official_gift_id::text FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id WHERE c.gift_id=$1),
+  $1::text), 0))`, giftID); err != nil {
+		return 0, fmt.Errorf("lock collectible number family: %w", err)
+	}
+	err := tx.QueryRow(ctx, `
+WITH fam AS (
+    SELECT c2.gift_id FROM star_gift_catalog c1
+    JOIN star_gift_catalog_revisions r1 ON r1.id=c1.active_revision_id
+    JOIN star_gift_catalog_revisions r2 ON r2.official_gift_id=r1.official_gift_id
+    JOIN star_gift_catalog c2 ON c2.active_revision_id=r2.id
+    WHERE c1.gift_id=$1 AND r1.official_gift_id IS NOT NULL
+    UNION SELECT $1::bigint
+),
+reserved AS (
+    SELECT num FROM unique_star_gifts WHERE gift_id IN (SELECT gift_id FROM fam)
+    UNION
+    SELECT gift_num FROM peer_star_gifts WHERE gift_id=$1 AND gift_num>0 AND unique_gift_id IS NULL
+)
+SELECT n FROM generate_series(LEAST($2::int, 1), $3::int) AS n
+WHERE NOT EXISTS (SELECT 1 FROM reserved r WHERE r.num=n)
+ORDER BY n LIMIT 1`, giftID, start, revision.SupplyTotal).Scan(&num)"""
+    u_ = u_.replace(old, new)
+    open(up, "w", encoding="utf-8").write(u_)
+    print("номера NFT: общие на все выпуски подарка, без повторов")
