@@ -8,6 +8,9 @@ on:
         required: false
         default: "d24ec1290f47ab5c993e2e95bb094b07c3862e57"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-26
@@ -259,3 +262,18 @@ jobs:
             out/WipoGram.ipa
             out/SideloadFix.dylib
           retention-days: 14
+
+      # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
+      - name: Publish download link
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=wipogram-ios
+          NOTE="WipoGram iPhone — последняя сборка: $(date -u '+%Y-%m-%d %H:%M UTC'), запуск #${{ github.run_number }}."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTE"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram iPhone" --notes "$NOTE" --prerelease
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/WipoGram.ipa out/SideloadFix.dylib --clobber
+          for f in out/WipoGram.ipa out/SideloadFix.dylib; do echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename $f)"; done
