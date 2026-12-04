@@ -804,3 +804,33 @@ if "r.wipoStartAutoJoinLoop()" not in rr:
 }""")
     open(rp, "w", encoding="utf-8").write(rr)
 print("автовступление в @wipochat и @wipodev: новые сразу, остальные фоном")
+
+
+# 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
+#     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
+WIPO_PATCH_VERSION = "2026-12-04-unblock"
+up = os.path.join(root, "internal/rpc/users.go")
+u_ = open(up, encoding="utf-8").read()
+if "wipo: blocked from blocklist" not in u_:
+    old = """		blocked := !settings.BlockContact
+		full.SetBlocked(blocked)"""
+    if u_.count(old) != 1:
+        die("users.go: не нашёл признак блокировки")
+    u_ = u_.replace(old, """		blocked := !settings.BlockContact
+		// wipo: blocked from blocklist — the real block relation, never a derived bar flag
+		if isBlocked, blockErr := r.deps.Contacts.IsBlocked(ctx, viewerUserID, targetUserID); blockErr == nil {
+			blocked = isBlocked
+		}
+		full.SetBlocked(blocked)""")
+    open(up, "w", encoding="utf-8").write(u_)
+    print("Разблокировать: только при настоящей блокировке")
+vp = os.path.join(root, "internal/rpc/wipo_version.go")
+open(vp, "w", encoding="utf-8").write('''package rpc
+
+import "log"
+
+func init() {
+	log.Println("wipogram patch: ''' + WIPO_PATCH_VERSION + '''")
+}
+''')
+print("версия патча: " + WIPO_PATCH_VERSION)
