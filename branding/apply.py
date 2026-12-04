@@ -9,7 +9,7 @@
   * исправление сборки TDLib (C++ под iOS arm64)
   * патчи из patches/*.patch
 """
-import json, os, re, shutil, subprocess, sys
+import glob, json, os, re, shutil, subprocess, sys
 
 APP_NAME = "WipoGram"
 SERVER_IP = os.environ.get("WIPO_SERVER_IP") or "2.26.81.136"
@@ -158,6 +158,36 @@ def patch_td():
     print("TDLib: C++ под iOS arm64")
 
 
+# «Telegram» в тексте интерфейса -> WipoGram (только видимый текст: не ключи, не ссылки,
+# не @имена, не идентификаторы вроде TelegramTips / telegram.org / Telegram.app).
+BRAND_RE = re.compile(r"(?:(?<=\\n)|(?<=__)|(?<![A-Za-z0-9_@/.:-]))Telegram(?![A-Za-z0-9_]|\.(?:org|me|com|app|dog)\b|://)")
+
+
+def brand_text(value):
+    return BRAND_RE.sub(APP_NAME, value)
+
+
+def patch_strings():
+    """Localizable.strings во всех *.lproj: заменить только значения ("key" = "value";), в т.ч. многострочные."""
+    total = files = 0
+    entry_re = re.compile(r'("(?:[^"\\]|\\.)*"\s*=\s*")((?:[^"\\]|\\.)*)("\s*;)', re.S)
+    for path in glob.glob(os.path.join(ROOT, "Telegram/Telegram-iOS/*.lproj/Localizable.strings")):
+        raw = open(path, "rb").read()
+        enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8"
+        text = raw.decode(enc)
+        count = [0]
+
+        def repl(m):
+            new = brand_text(m.group(2))
+            count[0] += m.group(2).count("Telegram") - new.count("Telegram")
+            return m.group(1) + new + m.group(3)
+
+        text2 = entry_re.sub(repl, text)
+        if count[0]:
+            open(path, "w", encoding=enc).write(text2)
+            total += count[0]; files += 1
+    print("надписи интерфейса: заменено «Telegram» -> %s: %d (файлов %d)" % (APP_NAME, total, files))
+
 def apply_patches():
     pdir = os.path.join(ROOT, "patches")
     if not os.path.isdir(pdir):
@@ -172,6 +202,7 @@ if __name__ == "__main__":
     if not os.path.exists(os.path.join(TG, "BUILD")):
         die("запускай из корня репозитория Telegram-iOS")
     patch_name()
+    patch_strings()
     patch_server()
     patch_rsa()
     patch_td()

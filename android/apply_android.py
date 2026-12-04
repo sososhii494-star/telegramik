@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""WipoGram для Android: правит исходники Telegram Android (DrKLO/Telegram) под свой сервер.
+
+Запускается из корня репозитория Telegram Android (так делает build-apk.yml).
+Переменные окружения:
+  WIPO_SERVER_IP    IP сервера (по умолчанию 2.26.81.136)
+  WIPO_SERVER_PORT  MTProto-порт (по умолчанию 2398)
+  WIPO_PACKAGE      имя пакета (по умолчанию com.wipogram.app)
+  WIPO_APP_NAME     название (по умолчанию WipoGram)
+Ключ сервера: branding/server_rsa.pub, иконка: branding/AppIcon.png.
+"""
+import base64, glob, hashlib, json, os, re, sys
+
+ROOT = os.getcwd()
+BRANDING = os.path.join(ROOT, "branding")
+SERVER_IP = os.environ.get("WIPO_SERVER_IP", "2.26.81.136").strip()
+SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
+PACKAGE = os.environ.get("WIPO_PACKAGE", "com.wipogram.app").strip()
+APP_NAME = os.environ.get("WIPO_APP_NAME", "WipoGram").strip()
+ABIS = ["armeabi-v7a", "arm64-v8a"]   # x86 для телефонов не нужен, а сборку удваивает
+
+
+def die(msg):
+    print("ОШИБКА:", msg)
+    sys.exit(1)
+
+
+def read(p):
+    with open(os.path.join(ROOT, p), encoding="utf-8") as f:
+        return f.read()
+
+
+def write(p, s):
+    with open(os.path.join(ROOT, p), "w", encoding="utf-8") as f:
+        f.write(s)
+
+
+def sub_exact(s, pattern, repl, count, what, flags=0):
+    s2, n = re.subn(pattern, repl, s, flags=flags)
+    if n != count:
+        die("%s: ожидалось замен %d, получилось %d — исходники Telegram изменились" % (what, count, n))
+    return s2
+
+
+# ---------- ключ сервера и его отпечаток (как в Handshake.cpp: младшие 8 байт SHA1 от TL n,e)
+def tl_bytes(b):
+    out = bytes([len(b)]) + b if len(b) < 254 else bytes([254]) + len(b).to_bytes(3, "little") + b
+    return out + b"\0" * ((-len(out)) % 4)
+
+
+def der_int(buf, i):
+    if buf[i] != 0x02:
+        die("ключ: ожидалось INTEGER в DER")
+    i += 1
+    l = buf[i]; i += 1
+    if l & 0x80:
+        k = l & 0x7f; l = int.from_bytes(buf[i:i + k], "big"); i += k
+    return int.from_bytes(buf[i:i + l], "big"), i + l
+
+
+def key_and_fingerprint():
+    path = os.path.join(BRANDING, "server_rsa.pub")
+    if not os.path.isfile(path):
+        die("нет branding/server_rsa.pub")
+    pem = open(path, encoding="utf-8").read().replace("\r", "").strip()
+    if "BEGIN RSA PUBLIC KEY" not in pem:
+        die("server_rsa.pub должен быть в формате BEGIN RSA PUBLIC KEY")
+    der = base64.b64decode("".join(l for l in pem.splitlines() if "-----" not in l))
+    i = 2 if der[1] < 0x80 else 2 + (der[1] & 0x7f)
+    n, i = der_int(der, i)
+    e, _ = der_int(der, i)
+    nb = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    eb = e.to_bytes((e.bit_length() + 7) // 8, "big")
+    fp = int.from_bytes(hashlib.sha1(tl_bytes(nb) + tl_bytes(eb)).digest()[12:20], "little")
+    return pem, fp
+
+
+def patch_handshake():
+    p = "TMessagesProj/jni/tgnet/Handshake.cpp"
+    s = read(p)
+    pem, fp = key_and_fingerprint()
+    lines = pem.split("\n")
+    indent = " " * 50
+    # каждый из двух ключей (боевой и тестовый) -> наш
+    pat = r'serverPublicKeys\.emplace_back\((?:\s*"[^"]*")+\s*\);\s*serverPublicKeysFingerprints\.push_back\(0x[0-9a-fA-F]+\);'
+    body = "\n".join(
+        ('serverPublicKeys.emplace_back("' if k == 0 else indent + '"') + l + ('\\n"' if k < len(lines) - 1 else '");')
+        for k, l in enumerate(lines))
+    repl = body + "\n" + " " * 20 + "serverPublicKeysFingerprints.push_back(0x%016x);" % fp
+    s = sub_exact(s, pat, lambda m: repl, 2, "Handshake.cpp ключи")
+    write(p, s)
+    print("ключ сервера вшит, отпечаток 0x%016x" % fp)
+
+
+def patch_datacenters():
+    p = "TMessagesProj/jni/tgnet/ConnectionsManager.cpp"
+    s = read(p)
+    start = s.find("void ConnectionsManager::initDatacenters() {")
+    end = s.find("\nvoid ConnectionsManager::", start + 10)
+    if start < 0 or end < 0:
+        die("ConnectionsManager.cpp: не найден initDatacenters()")
+    block = s[start:end]
+    # IPv6-адреса Telegram убираем, IPv4 -> наш сервер (все DC: клиент начинает с DC 2, gramsrv = DC 2)
+    block, n6 = re.subn(r'\n[ \t]*datacenter->addAddressAndPort\("[0-9a-fA-F:]+", 443, 1, ""\);', "", block)
+    block, n4 = re.subn(r'datacenter->addAddressAndPort\("\d+\.\d+\.\d+\.\d+", 443, 0, ""\);',
+                        'datacenter->addAddressAndPort("%s", %d, 0, "");' % (SERVER_IP, SERVER_PORT), block)
+    if n4 < 5 or n6 < 5:
+        die("ConnectionsManager.cpp: неожиданное число адресов (ipv4=%d, ipv6=%d)" % (n4, n6))
+    if re.search(r'"(149\.154|91\.108|95\.161)\.', block):
+        die("ConnectionsManager.cpp: остались адреса Telegram")
+    write(p, s[:start] + block + s[end:])
+    print("адреса DC -> %s:%d (ipv4 %d, ipv6 удалено %d)" % (SERVER_IP, SERVER_PORT, n4, n6))
+
+    # перебор портов 443/5222 при неудаче не нужен: на сервере открыт только наш порт
+    p = "TMessagesProj/jni/tgnet/Datacenter.h"
+    s = read(p)
+    s = sub_exact(s, r"new int32_t\[4\] \{-1, 443, 5222, -1\}", "new int32_t[4] {-1, -1, -1, -1}", 1, "Datacenter.h порты")
+    write(p, s)
+
+
+def patch_buildvars():
+    p = "TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java"
+    s = read(p)
+    s = sub_exact(s, r"public static boolean CHECK_UPDATES = true;", "public static boolean CHECK_UPDATES = false;", 1, "BuildVars CHECK_UPDATES")
+    write(p, s)
+
+
+def patch_package():
+    p = "gradle.properties"
+    s = read(p)
+    s = sub_exact(s, r"(?m)^APP_PACKAGE=.*$", "APP_PACKAGE=" + PACKAGE, 1, "gradle.properties APP_PACKAGE")
+    write(p, s)
+    # плагин google-services требует запись для имени пакета (push через Firebase всё равно не используется)
+    p = "TMessagesProj_App/google-services.json"
+    d = json.loads(read(p))
+    base = d["client"][0]
+    have = {c["client_info"]["android_client_info"]["package_name"] for c in d["client"]}
+    for suffix in ("", ".beta", ".web"):
+        name = PACKAGE + suffix
+        if name not in have:
+            c = json.loads(json.dumps(base))
+            c["client_info"]["android_client_info"]["package_name"] = name
+            d["client"].append(c)
+    write(p, json.dumps(d, indent=2))
+    # только arm-процессоры (телефоны), сборка вдвое быстрее
+    p = "TMessagesProj_App/build.gradle"
+    s = read(p)
+    s = sub_exact(s, r'abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"',
+                  "abiFilters " + ", ".join('"%s"' % a for a in ABIS), 2, "TMessagesProj_App/build.gradle abiFilters")
+    write(p, s)
+    print("пакет:", PACKAGE)
+
+
+def patch_account_type():
+    # Свой тип системного аккаунта Android, чтобы не путаться с настоящим Telegram на том же телефоне
+    files = {
+        "TMessagesProj/src/main/res/xml/auth.xml": 1,
+        "TMessagesProj/src/main/res/xml/sync_contacts.xml": 1,
+        "TMessagesProj/src/main/res/xml/auth_menu.xml": 1,
+        "TMessagesProj/src/main/java/org/telegram/messenger/ContactsController.java": None,
+    }
+    for p, cnt in files.items():
+        s = read(p)
+        s2, n = re.subn(r'"org\.telegram\.messenger"', '"%s"' % PACKAGE, s)
+        if n == 0 or (cnt is not None and n != cnt):
+            die("%s: замен типа аккаунта %d" % (p, n))
+        write(p, s2)
+    print("тип аккаунта Android:", PACKAGE)
+
+
+BRAND_RE = re.compile(r"(?:(?<=\\n)|(?<=__)|(?<![A-Za-z0-9_@/.:-]))Telegram(?![A-Za-z0-9_]|\.(?:org|me|com|app|dog)\b|://)")
+
+
+def patch_names():
+    """Название и все надписи интерфейса: «Telegram» -> WipoGram только в тексте строк
+    (не в name="...", не в ссылках telegram.org / t.me, не в @именах и идентификаторах)."""
+    files = total = found = 0
+    item_re = re.compile(r'(<(?:string|item)\b[^>]*>)(.*?)(</(?:string|item)>)', re.S)
+    for f in sorted(glob.glob(os.path.join(ROOT, "TMessagesProj/src/main/res/values*/strings.xml"))):
+        s = open(f, encoding="utf-8").read()
+        s2, k = re.subn(r'(<string name="AppName">)[^<]*(</string>)', r"\g<1>%s\2" % APP_NAME, s)
+        s2, k2 = re.subn(r'(<string name="AppNameBeta">)[^<]*(</string>)', r"\g<1>%s Beta\2" % APP_NAME, s2)
+        count = [0]
+
+        def repl(m):
+            new = BRAND_RE.sub(APP_NAME, m.group(2))
+            count[0] += m.group(2).count("Telegram") - new.count("Telegram")
+            return m.group(1) + new + m.group(3)
+
+        found += len(re.findall(r'<string name="AppName">', s))
+        s2 = item_re.sub(repl, s2)
+        if s2 != s:
+            open(f, "w", encoding="utf-8").write(s2)
+            files += 1
+            total += count[0]
+    if found == 0:
+        die("не нашёл строку AppName")
+    print("название и надписи %s: файлов %d, замен «Telegram» %d" % (APP_NAME, files, total))
+
+def patch_icon():
+    src = os.path.join(BRANDING, "AppIcon.png")
+    if not os.path.isfile(src):
+        print("AppIcon.png нет — иконка остаётся телеграмовской")
+        return
+    from PIL import Image, ImageDraw
+    icon = Image.open(src).convert("RGBA")
+    res = os.path.join(ROOT, "TMessagesProj/src/main/res")
+    sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+    for dpi, px in sizes.items():
+        d = os.path.join(res, "mipmap-" + dpi)
+        os.makedirs(d, exist_ok=True)
+        sq = icon.resize((px, px), Image.LANCZOS)
+        sq.save(os.path.join(d, "ic_launcher.png"))
+        mask = Image.new("L", (px * 4, px * 4), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, px * 4 - 1, px * 4 - 1), fill=255)
+        rnd = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+        rnd.paste(sq, (0, 0), mask.resize((px, px), Image.LANCZOS))
+        rnd.save(os.path.join(d, "ic_launcher_round.png"))
+    # адаптивная иконка (Android 8+): фон цвета краёв, иконка в безопасной зоне 72dp из 108dp
+    r, g, b, _ = icon.getpixel((icon.width // 2, 2))
+    os.makedirs(os.path.join(res, "drawable-nodpi"), exist_ok=True)
+    fg = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+    fg.paste(icon.resize((288, 288), Image.LANCZOS), (72, 72))
+    fg.save(os.path.join(res, "drawable-nodpi", "wipo_icon_fg.png"))
+    os.makedirs(os.path.join(res, "drawable"), exist_ok=True)
+    with open(os.path.join(res, "drawable", "wipo_icon_bg.xml"), "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n'
+                '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
+                '    <solid android:color="#%02x%02x%02x" />\n</shape>\n' % (r, g, b))
+    adaptive = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                '    <background android:drawable="@drawable/wipo_icon_bg" />\n'
+                '    <foreground android:drawable="@drawable/wipo_icon_fg" />\n'
+                '</adaptive-icon>\n')
+    for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
+        p = os.path.join(res, "mipmap-anydpi-v26", name)
+        if not os.path.isfile(p):
+            die("нет " + p)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(adaptive)
+    print("иконка заменена")
+
+
+if __name__ == "__main__":
+    if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
+        die("запускать из корня репозитория Telegram Android")
+    patch_handshake()
+    patch_datacenters()
+    patch_buildvars()
+    patch_package()
+    patch_account_type()
+    patch_names()
+    patch_icon()
+    print("готово")
