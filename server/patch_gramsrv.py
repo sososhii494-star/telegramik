@@ -218,3 +218,288 @@ if "wipo: craft owner-only" not in c:
 """ + old2, 1)
     open(cp, "w", encoding="utf-8").write(c)
     print("крафт: только у владельца")
+
+# 7. Маркет: плитка «Перепродажа» в магазине показывает минимальную цену любой выставленной NFT
+#    (раньше лоты дороже 10× цены подарка не учитывались, и плитка пропадала).
+lp = os.path.join(root, "internal/store/postgres/star_gift_lifecycle.go")
+l = open(lp, encoding="utf-8").read()
+if "wipo: resale floor without cap" not in l:
+    old = """ resell_min_stars=COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended
+   AND l.amount <= $2 * (SELECT r.stars FROM star_gift_catalog_revisions r WHERE r.id=c.active_revision_id)),0),"""
+    if l.count(old) != 1:
+        die("star_gift_lifecycle.go: не нашёл расчёт плитки перепродажи")
+    l = l.replace(old, """ resell_min_stars=COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended
+   AND $2::bigint > 0),0), -- wipo: resale floor without cap""")
+    open(lp, "w", encoding="utf-8").write(l)
+    print("маркет: плитка перепродажи для любых цен")
+
+
+# 8. Карта в Money: NFT-подарки на карте (до 5 шт, двигать/крутить/размер), цвет карты по фону NFT,
+#    в кошельке видны свои NFT. Карта с наклейками видна всем в профиле.
+WIPO_WALLET_CARD_GO = r"""package rpc
+
+// WipoGram: NFT gifts on the Money wallet card (as in Telegram).
+//   - wallet.getNfts lists the user's own collectible gifts, so the wallet shows them
+//     and they can be dragged onto the card;
+//   - wallet.setCardStickers stores up to 5 placed gifts (position, size, rotation)
+//     and the gift whose backdrop colours the card;
+//   - the card in the profile (userFull.wallet_card) returns them to every viewer.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"telesrv/internal/domain"
+)
+
+const wipoCardStickerLimit = 5
+
+type wipoCardSticker struct {
+	ID        int64   `json:"id"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	W         float64 `json:"w"`
+	H         float64 `json:"h"`
+	Rotation  float64 `json:"r"`
+	Radius    float64 `json:"rad"`
+	HasRadius bool    `json:"hr"`
+}
+
+var (
+	wipoCardOnce sync.Once
+	wipoCardPool *pgxpool.Pool
+)
+
+func wipoCardDB() *pgxpool.Pool {
+	wipoCardOnce.Do(func() {
+		dsn := os.Getenv("TELESRV_POSTGRES_DSN")
+		if dsn == "" {
+			return
+		}
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil {
+			return
+		}
+		cfg.MaxConns = 2
+		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			return
+		}
+		if _, err := pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS wipo_wallet_cards (
+user_id bigint PRIMARY KEY,
+stickers jsonb NOT NULL DEFAULT '[]'::jsonb,
+bg_unique_id bigint NOT NULL DEFAULT 0,
+updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+			pool.Close()
+			return
+		}
+		wipoCardPool = pool
+	})
+	return wipoCardPool
+}
+
+// wipoNftAddress is a stable raw TON-style address for a collectible gift.
+func wipoNftAddress(uniqueID int64) string {
+	sum := sha256.Sum256([]byte("wipogram-nft:" + strconv.FormatInt(uniqueID, 10)))
+	return "0:" + hex.EncodeToString(sum[:])
+}
+
+func (r *Router) wipoOwnedNfts(ctx context.Context, userID int64) []domain.UniqueStarGift {
+	if r.deps.Gifts == nil || userID <= 0 {
+		return nil
+	}
+	gifts, err := r.deps.Gifts.ListUniqueByOwner(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, 200)
+	if err != nil {
+		return nil
+	}
+	return gifts
+}
+
+func wipoNftItem(u domain.UniqueStarGift, ownerAddress string) tg.WalletNftItem {
+	item := tg.WalletNftItem{
+		Address:      wipoNftAddress(u.ID),
+		OwnerAddress: ownerAddress,
+		Index:        strconv.Itoa(u.Num),
+	}
+	item.SetName(u.Title + " #" + strconv.Itoa(u.Num))
+	item.SetGift(tgUniqueStarGift(u))
+	return item
+}
+
+func (r *Router) wipoWalletNfts(ctx context.Context, userID int64, ownerAddress string) []tg.WalletNftItem {
+	gifts := r.wipoOwnedNfts(ctx, userID)
+	out := make([]tg.WalletNftItem, 0, len(gifts))
+	for _, u := range gifts {
+		out = append(out, wipoNftItem(u, ownerAddress))
+	}
+	return out
+}
+
+func (r *Router) wipoLoadCard(ctx context.Context, userID int64) ([]wipoCardSticker, int64) {
+	db := wipoCardDB()
+	if db == nil {
+		return nil, 0
+	}
+	var raw []byte
+	var bg int64
+	if err := db.QueryRow(ctx, `SELECT stickers, bg_unique_id FROM wipo_wallet_cards WHERE user_id=$1`, userID).Scan(&raw, &bg); err != nil {
+		return nil, 0
+	}
+	var stickers []wipoCardSticker
+	_ = json.Unmarshal(raw, &stickers)
+	return stickers, bg
+}
+
+// wipoFillCard adds the stored stickers (still owned) and the background gift.
+func (r *Router) wipoFillCard(ctx context.Context, userID int64, card tg.WalletCard) tg.WalletCard {
+	stickers, bg := r.wipoLoadCard(ctx, userID)
+	if len(stickers) == 0 {
+		return card
+	}
+	owned := map[int64]domain.UniqueStarGift{}
+	for _, u := range r.wipoOwnedNfts(ctx, userID) {
+		owned[u.ID] = u
+	}
+	out := make([]tg.WalletCardSticker, 0, len(stickers))
+	for _, s := range stickers {
+		u, ok := owned[s.ID]
+		if !ok {
+			continue
+		}
+		coords := tg.MediaAreaCoordinates{X: s.X, Y: s.Y, W: s.W, H: s.H, Rotation: s.Rotation}
+		if s.HasRadius {
+			coords.SetRadius(s.Radius)
+		}
+		out = append(out, tg.WalletCardSticker{Coordinates: coords, Nft: wipoNftItem(u, card.Address)})
+		if s.ID == bg {
+			card.SetBgNftItem(wipoNftItem(u, card.Address))
+		}
+	}
+	if len(out) > 0 {
+		card.SetStickers(out)
+	}
+	return card
+}
+
+func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.WalletSetCardStickersRequest, card tg.WalletCard) (*tg.WalletCard, error) {
+	if len(req.Stickers) > wipoCardStickerLimit {
+		return nil, tgerr.New(400, "WALLET_STICKER_LIMIT_EXCEEDED")
+	}
+	byAddress := map[string]int64{}
+	for _, u := range r.wipoOwnedNfts(ctx, userID) {
+		byAddress[wipoNftAddress(u.ID)] = u.ID
+	}
+	seen := map[int64]bool{}
+	stickers := make([]wipoCardSticker, 0, len(req.Stickers))
+	for _, s := range req.Stickers {
+		id, ok := byAddress[strings.ToLower(strings.TrimSpace(s.NftAddress))]
+		if !ok {
+			return nil, tgerr.New(400, "WALLET_NFT_NOT_OWNED")
+		}
+		if seen[id] {
+			return nil, tgerr.New(400, "WALLET_STICKER_DUPLICATE")
+		}
+		seen[id] = true
+		c := s.Coordinates
+		if c.X < 0 || c.X > 100 || c.Y < 0 || c.Y > 100 || c.W <= 0 || c.W > 100 || c.H <= 0 || c.H > 100 {
+			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
+		}
+		radius, hasRadius := c.GetRadius()
+		stickers = append(stickers, wipoCardSticker{ID: id, X: c.X, Y: c.Y, W: c.W, H: c.H, Rotation: c.Rotation, Radius: radius, HasRadius: hasRadius})
+	}
+	var bg int64
+	if addr, ok := req.GetBgNftAddress(); ok && addr != "" {
+		id, found := byAddress[strings.ToLower(strings.TrimSpace(addr))]
+		if !found || !seen[id] {
+			return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
+		}
+		bg = id
+	}
+	db := wipoCardDB()
+	if db == nil {
+		return nil, internalErr()
+	}
+	raw, _ := json.Marshal(stickers)
+	if _, err := db.Exec(ctx, `INSERT INTO wipo_wallet_cards(user_id, stickers, bg_unique_id) VALUES($1,$2,$3)
+ON CONFLICT (user_id) DO UPDATE SET stickers=EXCLUDED.stickers, bg_unique_id=EXCLUDED.bg_unique_id, updated_at=now()`,
+		userID, raw, bg); err != nil {
+		return nil, internalErr()
+	}
+	out := r.wipoFillCard(ctx, userID, card)
+	return &out, nil
+}
+"""
+wp = os.path.join(root, "internal/rpc/wipo_wallet_card.go")
+if not os.path.exists(wp):
+    open(wp, "w", encoding="utf-8").write(WIPO_WALLET_CARD_GO)
+    gp = os.path.join(root, "internal/rpc/widgets.go")
+    g = open(gp, encoding="utf-8").read()
+    old = "	return tg.WalletCard{Address: link.Address, Balance: balance}, true"
+    if g.count(old) != 1:
+        die("widgets.go: не нашёл карту кошелька")
+    g = g.replace(old, "	return r.wipoFillCard(ctx, userID, tg.WalletCard{Address: link.Address, Balance: balance}), true")
+    open(gp, "w", encoding="utf-8").write(g)
+    tp = os.path.join(root, "internal/rpc/wallet_longtail.go")
+    t = open(tp, encoding="utf-8").read()
+    old = "		return &tg.WalletCard{Address: link.Address, Balance: balance}, nil\n	})"
+    if t.count(old) != 1:
+        die("wallet_longtail.go: не нашёл setCardStickers")
+    t = t.replace(old, "		return r.wipoSetCardStickers(ctx, uid, req, tg.WalletCard{Address: link.Address, Balance: balance})\n	})")
+    open(tp, "w", encoding="utf-8").write(t)
+    np_ = os.path.join(root, "internal/rpc/wallet_nfts.go")
+    nn = open(np_, encoding="utf-8").read()
+    old = """	nftService, ok := r.deps.Wallet.(WalletNFTService)"""
+    if nn.count(old) != 1:
+        die("wallet_nfts.go: не нашёл getNfts")
+    nn = nn.replace(old, """	if req.Offset == "" && r.deps.Wallet != nil {
+		if link, _, linked, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && linked {
+			if items := r.wipoWalletNfts(ctx, uid, link.Address); len(items) > 0 {
+				return &tg.WalletNftItems{Items: items}, nil
+			}
+		}
+	}
+""" + old)
+    open(np_, "w", encoding="utf-8").write(nn)
+    print("карта Money: NFT-наклейки и цвет по NFT")
+
+# 9. «Мои звёзды»: история трат, пополнений, подарков и т.д. сразу на экране (и для GRAM)
+pp = os.path.join(root, "internal/rpc/payments.go")
+p_ = open(pp, encoding="utf-8").read()
+if "wipo: stars history in status" not in p_:
+    old = """	bal, err := r.deps.Stars.GetBalance(ctx, userID)
+	if err != nil {
+		return nil, starsErr(err)
+	}
+	return emptyStarsStatus(&tg.StarsAmount{Amount: bal.Balance}), nil
+}"""
+    if p_.count(old) != 1:
+        die("payments.go: не нашёл getStarsStatus")
+    p_ = p_.replace(old, """	// wipo: stars history in status — the Stars screen takes its first page from here
+	return r.onPaymentsGetStarsTransactions(ctx, &tg.PaymentsGetStarsTransactionsRequest{Peer: req.Peer, Limit: 25})
+}""")
+    old = """		balance, err := r.deps.Gifts.TonBalance(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		return emptyStarsStatus(&tg.StarsTonAmount{Amount: balance}), nil
+	}
+	if r.deps.Stars == nil {"""
+    if p_.count(old) != 1:
+        die("payments.go: не нашёл TON-статус")
+    p_ = p_.replace(old, """		tonReq := &tg.PaymentsGetStarsTransactionsRequest{Peer: req.Peer, Limit: 25}
+		tonReq.SetTon(true)
+		return r.onPaymentsGetStarsTransactions(ctx, tonReq)
+	}
+	if r.deps.Stars == nil {""")
+    open(pp, "w", encoding="utf-8").write(p_)
+    print("Мои звёзды: история операций видна")
