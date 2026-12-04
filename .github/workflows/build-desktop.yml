@@ -1,0 +1,167 @@
+name: Build WipoGram Desktop
+
+on:
+  workflow_dispatch:      # Actions -> Build WipoGram Desktop -> Run workflow
+    inputs:
+      tg_ref:
+        description: "Версия Telegram Desktop. v7.4.7 — протокол 234, как у iOS 13.3 и Android 13.3.1 (его поддерживает gramsrv)"
+        required: false
+        default: "v7.4.7"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wipogram-desktop
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 360
+    env:
+      TG_REF: ${{ inputs.tg_ref || 'v7.4.7' }}
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Free disk space
+        shell: pwsh
+        run: |
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "C:\ghcup", "C:\Program Files\LLVM", "C:\vcpkg", "C:\selenium", "C:\Program Files\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB free' -f ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Checkout WipoGram files
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+          fetch-depth: 1
+          sparse-checkout: |
+            branding
+            desktop
+
+      - name: Checkout Telegram Desktop
+        uses: actions/checkout@v4
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ env.TG_REF }}
+          submodules: recursive
+          path: TBuild\tdesktop
+
+      - name: Apply WipoGram changes
+        run: python wipo\desktop\apply_desktop.py %TBUILD%\tdesktop wipo\branding
+
+      - name: First set up
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/tdesktop/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake || true
+          echo "$(sha256sum $TBUILD/tdesktop/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+          git config --global user.email "wipo@example.com"
+          git config --global user.name "WipoGram"
+
+      - uses: Eden-CI/msvc-dev-cmd@master
+        name: Native Tools Command Prompt
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: "14.44"
+
+      - name: NuGet sources
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      # Библиотеки (Qt, ffmpeg, openssl...) собираются один раз и хранятся в кэше GitHub.
+      # Первый раз это 3-5 часов; если не успело — кэш всё равно сохраняется, следующий запуск продолжит с места остановки.
+      - name: Restore ThirdParty cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: wipo-win-third-party-${{ env.CACHE_KEY }}
+          restore-keys: wipo-win-third-party-
+
+      - name: Restore Libraries cache
+        id: libs
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: wipo-win-libs-${{ env.CACHE_KEY }}
+          restore-keys: wipo-win-libs-
+
+      - name: Libraries
+        id: prepare
+        timeout-minutes: 300
+        continue-on-error: true
+        run: |
+          set CARGO_INCREMENTAL=0
+          %TBUILD%\tdesktop\Telegram\build\prepare\win.bat silent
+
+      - name: Save Libraries cache (even if not finished)
+        if: always() && steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: wipo-win-libs-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save ThirdParty cache
+        if: always() && steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: wipo-win-third-party-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Libraries not finished yet
+        if: steps.prepare.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::error::Библиотеки ещё собираются (первый раз это несколько часов). Прогресс сохранён — просто запусти сборку ещё раз, она продолжит."
+          exit 1
+
+      - name: Build WipoGram Desktop
+        run: |
+          cd %TBUILD%\tdesktop\Telegram
+          call configure.bat x64 ^
+          -D TDESKTOP_API_ID=611335 ^
+          -D TDESKTOP_API_HASH=d524b414d21f4d37f08684c1df41ac9c ^
+          -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+          -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
+          -D CMAKE_CONFIGURATION_TYPES=Release
+          cmake --build ..\out --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "$env:TBUILD\tdesktop\out\Release"
+          New-Item -ItemType Directory -Force -Path pkg\WipoGram | Out-Null
+          Copy-Item "$out\Telegram.exe" "pkg\WipoGram\WipoGram.exe"
+          Get-ChildItem $out -Filter *.dll | Copy-Item -Destination pkg\WipoGram
+          Compress-Archive -Path pkg\WipoGram -DestinationPath WipoGram-Desktop-win64.zip -Force
+          Get-Item WipoGram-Desktop-win64.zip | Format-List Name,Length
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=wipogram-desktop
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram Desktop" --notes "WipoGram для Windows" --prerelease
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" WipoGram-Desktop-win64.zip --clobber
+          echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/WipoGram-Desktop-win64.zip"
