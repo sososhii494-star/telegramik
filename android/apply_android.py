@@ -255,6 +255,28 @@ def patch_verification_bar():
     print("плашка верификации: всегда")
 
 
+def patch_wallet_card():
+    # карта в Money: до 5 NFT, «Сменить цвет» (цвет + узор карты) от любого NFT-подарка
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
+    if not os.path.isfile(os.path.join(ROOT, p)):
+        print("карта Money: нет в этой версии — пропускаю")
+        return
+    s = read(p)
+    if "WipoGram: card colour" in s:
+        return
+    edits = [
+        ("    private static final int MAX_CARD_STICKERS = 10;", "    private static final int MAX_CARD_STICKERS = 5; // WipoGram"),
+        ("        if (TextUtils.isEmpty(slug)) return false;\n        final int dash = slug.lastIndexOf('-');",
+         "        if (TextUtils.isEmpty(slug)) return false;\n        if (true) return true; // WipoGram: card colour from any collectible gift\n        final int dash = slug.lastIndexOf('-');"),
+    ]
+    for old, new in edits:
+        if s.count(old) != 1:
+            die("WalletGiftStickers: шаблон найден %d раз: %s" % (s.count(old), old.strip()[:50]))
+        s = s.replace(old, new)
+    write(p, s)
+    print("карта Money: до 5 NFT, цвет от любого NFT")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -266,4 +288,5 @@ if __name__ == "__main__":
     patch_names()
     patch_icon()
     patch_verification_bar()
+    patch_wallet_card()
     print("готово")
