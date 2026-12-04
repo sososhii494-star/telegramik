@@ -1,0 +1,101 @@
+name: Build WipoGram server
+
+# Готовый образ сервера gramsrv со всеми правками WipoGram собирается здесь (быстро, много памяти),
+# а VPS его только скачивает (пункты 1 и 7 в bat: 2-5 минут вместо 15-40).
+# Заодно собирается утилита giftfetch (пункт 5: скачивается за секунды вместо сборки 5-20 минут).
+on:
+  workflow_dispatch:
+    inputs:
+      gramsrv_ref:
+        description: "Версия gramsrv (ветка или коммит). Обычно main"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout gramsrv
+        uses: actions/checkout@v4
+        with:
+          repository: iamxvbaba/gramsrv
+          ref: ${{ inputs.gramsrv_ref || 'main' }}
+          path: gramsrv
+          fetch-depth: 1
+
+      - name: Checkout WipoGram files
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+          fetch-depth: 1
+          sparse-checkout: |
+            server
+
+      - name: Apply WipoGram patches
+        id: meta
+        run: |
+          # файлы правок могут лежать в папке server/ или в корне репозитория
+          for f in patch_gramsrv.py patch_giftfetch.py; do
+            if [ -f "wipo/server/$f" ]; then cp "wipo/server/$f" "$f"; elif [ -f "wipo/$f" ]; then cp "wipo/$f" "$f";
+            else echo "::error::Нет файла $f — загрузи его в папку server репозитория"; exit 1; fi
+          done
+          python3 patch_gramsrv.py gramsrv
+          git -C gramsrv rev-parse HEAD > commit.txt
+          echo "gramsrv: $(cat commit.txt)"
+          echo "commit=$(cat commit.txt)" >> "$GITHUB_OUTPUT"
+
+      # Утилита каталога подарков (пункт 5 bat) — тоже готовой
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: gramsrv/go.mod
+          cache-dependency-path: gramsrv/go.sum
+
+      - name: Build giftfetch
+        run: |
+          cp -r gramsrv /tmp/gf-src
+          python3 patch_giftfetch.py /tmp/gf-src/cmd/giftfetch/main.go
+          cd /tmp/gf-src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/giftfetch" ./cmd/giftfetch
+          ls -lh "$GITHUB_WORKSPACE/giftfetch"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Кэш слоёв Go-сборки между запусками: повторная сборка — минуты.
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: gramsrv
+          file: gramsrv/Dockerfile
+          target: server
+          load: true
+          tags: wipogram/server:latest
+          build-args: |
+            VCS_REF=${{ steps.meta.outputs.commit }}
+            VCS_BRANCH=${{ inputs.gramsrv_ref || 'main' }}
+            VCS_TREE_STATE=wipogram
+          cache-from: type=gha,scope=wipogram-server
+          cache-to: type=gha,scope=wipogram-server,mode=max
+
+      - name: Pack image
+        run: |
+          docker save wipogram/server:latest | gzip -1 > wipogram-server.tar.gz
+          ls -lh wipogram-server.tar.gz
+
+      # Публикуем как релиз репозитория: скачивается VPS без логина и токенов.
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=wipogram-server
+          NOTE="Готовый образ сервера WipoGram. gramsrv $(cat commit.txt). Собран $(date -u '+%Y-%m-%d %H:%M UTC')."
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTE"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
+          fi
+          # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
