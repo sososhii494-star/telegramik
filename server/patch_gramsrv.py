@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-give"
+WIPO_PATCH_VERSION = "2026-12-05-chainwear"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -974,3 +974,33 @@ if new not in a2:
     a2 = a2.replace(old, new, 1)
     open(ap2, "w", encoding="utf-8").write(a2)
 print("NFT в блокчейне: можно надеть")
+
+# 21. NFT в блокчейне, который лежит у тебя в WipoGram (держатель = ты): можно надеть и закрепить в профиле.
+def _wipo_sub(rel, pairs):
+    fp = os.path.join(root, rel)
+    t = open(fp, encoding="utf-8").read()
+    for old, new in pairs:
+        if new in t:
+            continue
+        if t.count(old) != 1:
+            die(rel + ": не нашёл место для NFT в блокчейне: " + old[:60])
+        t = t.replace(old, new, 1)
+    open(fp, "w", encoding="utf-8").write(t)
+_wipo_sub("internal/store/postgres/user.go", [(
+    '''gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
+			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {''',
+    '''!(gift.Owner == (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
+			(gift.OwnerAddress != "" && gift.Host == (domain.Peer{Type: domain.PeerTypeUser, ID: userID}))) ||
+			gift.Burned || expected != status.Collectible {''')])
+_wipo_sub("internal/store/postgres/star_gift.go", [
+    ("CASE WHEN p.lifecycle_status='exported' THEN 0 ELSE p.msg_id END",
+     "CASE WHEN p.lifecycle_status='exported' AND hosted.host_peer_id IS DISTINCT FROM p.owner_peer_id THEN 0 ELSE p.msg_id END"),
+    ('''WHERE p.owner_peer_type=$1 AND p.owner_peer_id=$2 AND p.lifecycle_status='active'
+	  AND (ref.msg_id=ANY($3::bigint[])''',
+     '''WHERE p.owner_peer_type=$1 AND p.owner_peer_id=$2
+	  AND (p.lifecycle_status='active' OR (p.lifecycle_status='exported' AND u.host_peer_type=$1 AND u.host_peer_id=$2 AND NOT u.burned))
+	  AND (ref.msg_id=ANY($3::bigint[])''')])
+_wipo_sub("internal/store/postgres/star_gift_collectibles.go", [(
+    "WHERE owner_peer_type=$1 AND owner_peer_id=$2 AND lifecycle_status='active' AND id=ANY($3::bigint[])",
+    "WHERE owner_peer_type=$1 AND owner_peer_id=$2 AND (lifecycle_status='active' OR (lifecycle_status='exported' AND unique_gift_id IN (SELECT id FROM unique_star_gifts WHERE host_peer_type=$1 AND host_peer_id=$2 AND NOT burned))) AND id=ANY($3::bigint[])")])
+print("NFT в блокчейне: надеть и закрепить")
