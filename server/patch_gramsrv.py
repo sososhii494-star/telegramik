@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-chainwear"
+WIPO_PATCH_VERSION = "2026-12-05-rating"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1004,3 +1004,11 @@ _wipo_sub("internal/store/postgres/star_gift_collectibles.go", [(
     "WHERE owner_peer_type=$1 AND owner_peer_id=$2 AND lifecycle_status='active' AND id=ANY($3::bigint[])",
     "WHERE owner_peer_type=$1 AND owner_peer_id=$2 AND (lifecycle_status='active' OR (lifecycle_status='exported' AND unique_gift_id IN (SELECT id FROM unique_star_gifts WHERE host_peer_type=$1 AND host_peer_id=$2 AND NOT burned))) AND id=ANY($3::bigint[])")])
 print("NFT в блокчейне: надеть и закрепить")
+
+# 22. Рейтинг: без суточной задержки и пересчёт каждую минуту — уровень растёт сразу после трат,
+#     а всем, кто уже тратил звёзды, рейтинг пересчитается из всей истории в первые минуты после запуска.
+_wipo_sub("internal/config/config.go", [
+    ('envDurationOr("TELESRV_RATING_PENDING_DELAY", 24*time.Hour)', 'envDurationOr("TELESRV_RATING_PENDING_DELAY", 0)'),
+    ('envDurationOr("TELESRV_RATING_RECOMPUTE_INTERVAL", 15*time.Minute)', 'envDurationOr("TELESRV_RATING_RECOMPUTE_INTERVAL", time.Minute)'),
+    ('envDurationOr("TELESRV_RATING_STALE_AFTER", 6*time.Hour)', 'envDurationOr("TELESRV_RATING_STALE_AFTER", 2*time.Minute)')])
+print("рейтинг: сразу, пересчёт каждую минуту")
