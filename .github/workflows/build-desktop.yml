@@ -45,6 +45,14 @@ jobs:
           Write-Host ('D: {0:N1} GB free' -f ((Get-PSDrive D).Free / 1GB))
           exit 0
 
+      # Компилятору не хватало памяти (C1060 / C3859 «out of heap space»): файл подкачки 32 ГБ на D:
+      - name: Pagefile
+        uses: al-cheb/configure-pagefile-action@v1.4
+        with:
+          minimum-size: 16GB
+          maximum-size: 32GB
+          disk-root: "D:"
+
       - name: Prepare directories
         run: |
           rem Сборка на диске D: — на C: не хватает места (ошибка LNK1180 / C1085 «нет места на диске»)
@@ -180,7 +188,7 @@ jobs:
           -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
           -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON ^
           -D CMAKE_CONFIGURATION_TYPES=Release
-          cmake --build ..\out --config Release --parallel
+          cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=3
 
       - name: Package
         shell: pwsh
