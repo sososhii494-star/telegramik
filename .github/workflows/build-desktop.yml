@@ -30,6 +30,7 @@ jobs:
       PYTHONIOENCODING: utf-8
       PYTHONUTF8: "1"
       PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+      SKIP_DUMPSYMS: "1"
     defaults:
       run:
         shell: cmd
@@ -118,6 +119,8 @@ jobs:
         continue-on-error: true
         run: |
           set CARGO_INCREMENTAL=0
+          rem dump_syms из breakpad требует ATL и Telegram не нужен — без этого этап 27/35 падает каждый раз
+          set SKIP_DUMPSYMS=1
           %TBUILD%\tdesktop\Telegram\build\prepare\win.bat silent
 
       - name: Save Libraries cache (even if not finished)
