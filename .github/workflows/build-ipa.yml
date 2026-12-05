@@ -250,6 +250,15 @@ jobs:
           BID="com.${OWNER}.wipogram"
           plutil -replace CFBundleIdentifier -string "$BID" "$APP/Info.plist"
           echo "bundle id: $(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
+          # SideloadFix встраиваем прямо в приложение: людям нужен один файл .ipa
+          mkdir -p "$APP/Frameworks"
+          cp "$GITHUB_WORKSPACE/out/SideloadFix.dylib" "$APP/Frameworks/SideloadFix.dylib"
+          EXE=$(plutil -extract CFBundleExecutable raw "$APP/Info.plist")
+          python3 "$GITHUB_WORKSPACE/branding/inject_dylib.py" "$APP/$EXE" @rpath/SideloadFix.dylib
+          otool -L "$APP/$EXE" | grep -q "@rpath/SideloadFix.dylib" || { echo "::error::SideloadFix не подключился"; exit 1; }
+          otool -l "$APP/$EXE" | grep -A2 LC_RPATH | grep -q "@executable_path/Frameworks" || \
+            install_name_tool -add_rpath @executable_path/Frameworks "$APP/$EXE"
+          echo "SideloadFix встроен в $APP"
           zip -qry "$GITHUB_WORKSPACE/out/WipoGram.ipa" Payload
           cd "$GITHUB_WORKSPACE"
           ls -lh out
@@ -260,7 +269,6 @@ jobs:
           name: WipoGram
           path: |
             out/WipoGram.ipa
-            out/SideloadFix.dylib
           retention-days: 14
 
       # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
@@ -275,5 +283,6 @@ jobs:
           else
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram iPhone" --notes "$NOTE" --prerelease
           fi
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/WipoGram.ipa out/SideloadFix.dylib --clobber
-          for f in out/WipoGram.ipa out/SideloadFix.dylib; do echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename $f)"; done
+          gh release delete-asset "$TAG" SideloadFix.dylib -R "$GITHUB_REPOSITORY" -y 2>/dev/null || true
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/WipoGram.ipa --clobber
+          for f in out/WipoGram.ipa; do echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$(basename $f)"; done
