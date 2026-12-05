@@ -7,9 +7,14 @@ on:
         description: "Версия Telegram Desktop. v7.4.7 — протокол 234, как у iOS 13.3 и Android 13.3.1 (его поддерживает gramsrv)"
         required: false
         default: "v7.4.7"
+      attempt:
+        description: "Номер попытки (ставится сам при автопродолжении, руками не трогай)"
+        required: false
+        default: "1"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: wipogram-desktop
@@ -129,11 +134,34 @@ jobs:
           path: ${{ env.TBUILD }}\ThirdParty
           key: wipo-win-third-party-${{ env.CACHE_KEY }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Libraries not finished yet
-        if: steps.prepare.outcome != 'success'
+      - name: Progress report
+        if: always()
         shell: bash
         run: |
-          echo "::error::Библиотеки ещё собираются (первый раз это несколько часов). Прогресс сохранён — просто запусти сборку ещё раз, она продолжит."
+          LIB="$LibrariesPath"; TP="$TBUILD/ThirdParty"
+          DONE_L=$(ls "$LIB/cache_keys" 2>/dev/null | wc -l); DONE_T=$(ls "$TP/cache_keys" 2>/dev/null | wc -l)
+          SIZE=$(du -sm "$LIB" 2>/dev/null | cut -f1)
+          {
+            echo "### Библиотеки: попытка ${{ inputs.attempt || '1' }}"
+            echo "Готово этапов: **$((DONE_L + DONE_T))** (всего около 30), размер библиотек: **${SIZE:-0} МБ**"
+            echo ""; echo "Готовы: $(ls "$TP/cache_keys" "$LIB/cache_keys" 2>/dev/null | grep -v ':' | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Готово этапов: $((DONE_L + DONE_T)) (всего около 30), размер ${SIZE:-0} МБ"
+          if [ "${SIZE:-0}" -gt 9500 ]; then echo "::warning::Библиотеки больше 9.5 ГБ — кэш GitHub (10 ГБ) может не сохраниться"; fi
+
+      - name: Libraries not finished — continue automatically
+        if: steps.prepare.outcome != 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=${{ inputs.attempt || '1' }}
+          if [ "$N" -lt 12 ]; then
+            gh workflow run build-desktop.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tg_ref="$TG_REF" -f attempt=$((N + 1))
+            echo "::notice::Библиотеки ещё собираются. Сам запустил продолжение (попытка $((N + 1))) — ничего нажимать не нужно."
+          else
+            echo "::error::12 попыток подряд, библиотеки так и не собрались. Пришли скриншот шага Libraries (последние строки) и Progress report."
+          fi
           exit 1
 
       - name: Build WipoGram Desktop
