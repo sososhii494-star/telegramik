@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-06-giveaway"
+WIPO_PATCH_VERSION = "2026-12-06-prepaid"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1119,3 +1119,118 @@ func (r *Router) wipoStarsGiveawayPaidWithStars(ctx context.Context, userID, for
 }
 ''')
 print("розыгрыш звёзд: оплата звёздами с баланса")
+
+# 26. «Предоплаченные розыгрыши»: работают на iPhone и Android без Apple/Google-оплаты.
+#     Канал → Бусты → «Предоплаченные розыгрыши»: N звёзд × M победителей. Запуск списывает звёзды с баланса.
+_wipo_sub("internal/rpc/premium.go", [(
+    """	if len(in.MyBoostSlots) > 0 {
+		out.SetMyBoostSlots(premiumBoostSlotIDs(in.MyBoostSlots))
+	}
+	return out
+}""",
+    """	if len(in.MyBoostSlots) > 0 {
+		out.SetMyBoostSlots(premiumBoostSlotIDs(in.MyBoostSlots))
+	}
+	out.SetPrepaidGiveaways(wipoPrepaidStarsGiveaways(time.Now()))
+	return out
+}""")])
+_wipo_sub("internal/rpc/payments.go", [(
+    "\tregisterRPC[*tg.PaymentsGetGiveawayInfoRequest](d, tlprofile.SemanticMethodPaymentsGetGiveawayInfo,",
+    """\tregisterRPC[*tg.PaymentsLaunchPrepaidGiveawayRequest](d, tlprofile.SemanticMethodPaymentsLaunchPrepaidGiveaway, func(ctx context.Context, req *tg.PaymentsLaunchPrepaidGiveawayRequest) (any, error) {
+		return r.wipoLaunchPrepaidGiveaway(ctx, req)
+	})
+	registerRPC[*tg.PaymentsGetGiveawayInfoRequest](d, tlprofile.SemanticMethodPaymentsGetGiveawayInfo,""")])
+open(os.path.join(root, "internal/rpc/wipo_prepaid_giveaway.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"context"
+	"time"
+
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+)
+
+// Каждый вариант «звёзды × победители» показывается как предоплаченный розыгрыш; id = звёзды*100 + победители.
+func wipoPrepaidStarsGiveaways(now time.Time) []tg.PrepaidGiveawayClass {
+	out := []tg.PrepaidGiveawayClass{}
+	for _, o := range devStarsGiveawayOptions() {
+		for _, w := range o.Winners {
+			out = append(out, &tg.PrepaidStarsGiveaway{
+				ID: o.Stars*100 + int64(w.Users), Stars: o.Stars, Quantity: w.Users,
+				Boosts: o.YearlyBoosts, Date: int(now.Unix()),
+			})
+		}
+	}
+	return out
+}
+
+func (r *Router) wipoLaunchPrepaidGiveaway(ctx context.Context, req *tg.PaymentsLaunchPrepaidGiveawayRequest) (tg.UpdatesClass, error) {
+	if req == nil {
+		return nil, purposeInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	stars, users := req.GiveawayID/100, int(req.GiveawayID%100)
+	var opt *tg.StarsGiveawayOption
+	for _, o := range devStarsGiveawayOptions() {
+		if o.Stars == stars {
+			for _, w := range o.Winners {
+				if w.Users == users {
+					oo := o
+					opt = &oo
+				}
+			}
+		}
+	}
+	if opt == nil {
+		return nil, tgerr.New(400, "GIVEAWAY_ID_INVALID")
+	}
+	p := &tg.InputStorePaymentStarsGiveaway{}
+	switch in := req.Purpose.(type) {
+	case *tg.InputStorePaymentStarsGiveaway:
+		if in == nil {
+			return nil, purposeInvalidErr()
+		}
+		*p = *in
+	case *tg.InputStorePaymentPremiumGiveaway:
+		if in == nil {
+			return nil, purposeInvalidErr()
+		}
+		p.BoostPeer = in.BoostPeer
+		p.OnlyNewSubscribers, p.WinnersAreVisible = in.OnlyNewSubscribers, in.WinnersAreVisible
+		p.AdditionalPeers, p.CountriesISO2, p.PrizeDescription = in.AdditionalPeers, in.CountriesISO2, in.PrizeDescription
+		p.RandomID, p.UntilDate = in.RandomID, in.UntilDate
+	default:
+		return nil, purposeInvalidErr()
+	}
+	p.Stars, p.Users, p.Currency, p.Amount = opt.Stars, users, opt.Currency, opt.Amount
+	if p.BoostPeer == nil {
+		p.BoostPeer = req.Peer
+	}
+	if p.RandomID == 0 {
+		p.RandomID = time.Now().UnixNano()
+	}
+	if p.UntilDate <= int(time.Now().Unix()) {
+		p.UntilDate = int(time.Now().Add(24 * time.Hour).Unix())
+	}
+	form, err := r.starsGiveawayPaymentForm(ctx, userID, p)
+	if err != nil {
+		return nil, err
+	}
+	fs, ok := form.(*tg.PaymentsPaymentFormStars)
+	if !ok {
+		return nil, internalErr()
+	}
+	res, err := r.wipoStarsGiveawayPaidWithStars(ctx, userID, fs.FormID, p)
+	if err != nil {
+		return nil, err
+	}
+	if out, ok := res.(*tg.PaymentsPaymentResult); ok {
+		return out.Updates, nil
+	}
+	return &tg.Updates{Date: int(time.Now().Unix())}, nil
+}
+''')
+print("предоплаченные розыгрыши звёзд: запуск со звёздного баланса")
