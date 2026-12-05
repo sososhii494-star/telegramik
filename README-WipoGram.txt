@@ -1,0 +1,9 @@
+WipoGram — всё для GitHub (репозиторий sososhii494-star/telegramik)
+
+Залить: https://github.com/sososhii494-star/telegramik/upload/main
+перетащить папки  branding  patches  android  server  (и .github, если браузер даёт) -> Commit changes.
+
+Сборки (Actions):
+  Build WipoGram server  — сервер + giftfetch (потом bat пункт 1: 2-5 минут)
+  Build WipoGram         — iPhone IPA (13.3, имя WipoGram, переключатель «Старый вид профиля»)
+  Build WipoGram Android — APK com.wipogram.me

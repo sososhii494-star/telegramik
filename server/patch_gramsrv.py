@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-rating"
+WIPO_PATCH_VERSION = "2026-12-05-channels"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1012,3 +1012,39 @@ _wipo_sub("internal/config/config.go", [
     ('envDurationOr("TELESRV_RATING_RECOMPUTE_INTERVAL", 15*time.Minute)', 'envDurationOr("TELESRV_RATING_RECOMPUTE_INTERVAL", time.Minute)'),
     ('envDurationOr("TELESRV_RATING_STALE_AFTER", 6*time.Hour)', 'envDurationOr("TELESRV_RATING_STALE_AFTER", 2*time.Minute)')])
 print("рейтинг: сразу, пересчёт каждую минуту")
+
+# 23. Розыгрыш звёзд: проверка оплаты сверялась со старыми ценами, а клиент видел новые —
+#     кнопка «Начать розыгрыш» вечно крутилась. Теперь проверка по тем же вариантам, что показаны.
+_wipo_sub("internal/rpc/payments_star_gifts.go", [(
+    "\tfor _, option := range devStarsGiveawayOptions() {\n\t\tif option.Stars != purpose.Stars",
+    "\tfor _, option := range append(r.starsGiveawayOptions(), devStarsGiveawayOptions()...) {\n\t\tif option.Stars != purpose.Stars")])
+print("розыгрыш звёзд: цены совпадают")
+
+# 24. NFT на канал: клиент шлёт inputEmojiStatusCollectible — сервер всегда отвечал EMOJI_STATUS_INVALID.
+#     Теперь подарок, принадлежащий админу или самому каналу (или размещённый ими в блокчейне), надевается.
+_wipo_sub("internal/rpc/channels_settings.go", [(
+    "\tstatus, err := domainChannelEmojiStatus(req.EmojiStatus)\n",
+    """\tif in, ok := req.EmojiStatus.(*tg.InputEmojiStatusCollectible); ok && r.deps.Gifts != nil && in.CollectibleID > 0 {
+		gift, found, gerr := r.deps.Gifts.UniqueByID(ctx, in.CollectibleID)
+		if gerr != nil {
+			return nil, internalErr()
+		}
+		me := domain.Peer{Type: domain.PeerTypeUser, ID: viewerUserID}
+		ch := domain.Peer{Type: domain.PeerTypeChannel, ID: view.Channel.ID}
+		mine := gift.Owner == me || gift.Owner == ch || (gift.OwnerAddress != "" && (gift.Host == me || gift.Host == ch))
+		if !found || gift.Burned || !mine {
+			return nil, tgerr400("COLLECTIBLE_INVALID")
+		}
+		col, valid := domain.CollectibleEmojiStatus(gift)
+		if !valid {
+			return nil, tgerr400("COLLECTIBLE_INVALID")
+		}
+		plain := &tg.EmojiStatus{DocumentID: col.DocumentID}
+		if until, ok := in.GetUntil(); ok {
+			plain.SetUntil(until)
+		}
+		req.EmojiStatus = plain
+	}
+	status, err := domainChannelEmojiStatus(req.EmojiStatus)
+""")])
+print("NFT на канал: надевается")

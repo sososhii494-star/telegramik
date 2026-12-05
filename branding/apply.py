@@ -206,6 +206,7 @@ if __name__ == "__main__":
     patch_server()
     patch_rsa()
     patch_td()
+    subprocess.check_call([sys.executable, os.path.join(HERE, "links_domain.py"), ROOT])
     apply_patches()
     patch_main_icon()
     patch_png_icons()

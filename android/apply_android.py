@@ -289,4 +289,6 @@ if __name__ == "__main__":
     patch_icon()
     patch_verification_bar()
     patch_wallet_card()
+    import subprocess
+    subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
     print("готово")

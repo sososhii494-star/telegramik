@@ -88,6 +88,8 @@ def main():
             s = s.replace(old, new)
         return s
     edit(ver, fix_ver)
+    import subprocess
+    subprocess.check_call([sys.executable, os.path.join(branding, "links_domain.py"), root])
     print("WipoGram Desktop: сервер %s:%d, ключ сервера, своё имя и папка данных" % (SERVER_IP, SERVER_PORT))
 
 
