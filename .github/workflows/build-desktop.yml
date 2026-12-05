@@ -41,12 +41,16 @@ jobs:
         run: |
           Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "C:\ghcup", "C:\Program Files\LLVM", "C:\vcpkg", "C:\selenium", "C:\Program Files\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_* -Recurse -Force -ErrorAction SilentlyContinue
-          Write-Host ('{0:N1} GB free' -f ((Get-PSDrive C).Free / 1GB))
+          Write-Host ('C: {0:N1} GB free' -f ((Get-PSDrive C).Free / 1GB))
+          Write-Host ('D: {0:N1} GB free' -f ((Get-PSDrive D).Free / 1GB))
           exit 0
 
       - name: Prepare directories
         run: |
-          mkdir %userprofile%\TBuild\Libraries
+          rem Сборка на диске D: — на C: не хватает места (ошибка LNK1180 / C1085 «нет места на диске»)
+          rem пути остаются прежними (C:\Users\...\TBuild), чтобы подошли библиотеки из кэша, но сами файлы лежат на D:
+          mkdir D:\TBuild\Libraries
+          mklink /j %userprofile%\TBuild D:\TBuild
           mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
