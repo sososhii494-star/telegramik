@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-catalog"
+WIPO_PATCH_VERSION = "2026-12-05-give"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -901,3 +901,76 @@ if d2 == d_ and "= 20000" not in d_:
     die("star_gift.go: не нашёл MaxStarGiftCatalogSize")
 open(dp, "w", encoding="utf-8").write(d2)
 print("каталог подарков: до 20000")
+
+import re
+# 19. Выдача из админки (бот) работает и для подарков, скрытых из магазина (enabled=false):
+#     раньше было «400 gift … not found». Покупка людьми по-прежнему только для включённых.
+sp = os.path.join(root, "internal/app/stargifts/service.go")
+s_ = open(sp, encoding="utf-8").read()
+if "GiftByIDAnyState" not in s_:
+    anchor = "func (s *Service) GiftRevisionByID("
+    if anchor not in s_:
+        die("stargifts/service.go: не нашёл GiftRevisionByID")
+    s_ = s_.replace(anchor, '''// GiftByIDAnyState (WipoGram) — как GiftByID, но находит и подарки, убранные из магазина.
+// Нужен только админской выдаче.
+func (s *Service) GiftByIDAnyState(ctx context.Context, id int64) (domain.StarGift, bool, error) {
+	if gift, ok, err := s.GiftByID(ctx, id); err != nil || ok {
+		return gift, ok, err
+	}
+	type anyState interface {
+		CatalogGiftAnyState(context.Context, int64) (domain.StarGift, bool, error)
+	}
+	if st, ok := any(s.store).(anyState); ok {
+		return st.CatalogGiftAnyState(ctx, id)
+	}
+	return domain.StarGift{}, false, nil
+}
+
+''' + anchor, 1)
+    open(sp, "w", encoding="utf-8").write(s_)
+helper = '''
+
+// wipoGiftAnyState: админская выдача видит и подарки, убранные из магазина.
+func wipoGiftAnyState(ctx context.Context, g any, id int64) (domain.StarGift, bool, error) {
+	type anyState interface {
+		GiftByIDAnyState(context.Context, int64) (domain.StarGift, bool, error)
+	}
+	if a, ok := g.(anyState); ok {
+		return a.GiftByIDAnyState(ctx, id)
+	}
+	type plain interface {
+		GiftByID(context.Context, int64) (domain.StarGift, bool, error)
+	}
+	if p, ok := g.(plain); ok {
+		return p.GiftByID(ctx, id)
+	}
+	return domain.StarGift{}, false, nil
+}
+'''
+for rel, old, new in (("internal/admin/service.go", "gift, found, err := s.gifts.GiftByID(ctx, req.GiftID)", "gift, found, err := wipoGiftAnyState(ctx, s.gifts, req.GiftID)"),
+                      ("internal/rpc/payments_star_gifts_admin.go", "gift, ok, err := r.deps.Gifts.GiftByID(ctx, grant.GiftID)", "gift, ok, err := wipoGiftAnyState(ctx, r.deps.Gifts, grant.GiftID)")):
+    fp = os.path.join(root, rel)
+    t_ = open(fp, encoding="utf-8").read()
+    if "wipoGiftAnyState(ctx" in t_:
+        continue
+    if old not in t_:
+        die(rel + ": не нашёл поиск подарка для выдачи")
+    t_ = t_.replace(old, new, 1)
+    open(fp, "w", encoding="utf-8").write(t_)
+    hp = os.path.join(os.path.dirname(fp), "wipo_gift_anystate.go")
+    if not os.path.exists(hp):
+        pkg = re.search(r"^package (\w+)", t_, re.M).group(1)
+        open(hp, "w", encoding="utf-8").write('package %s\n\nimport (\n\t"context"\n\n\t"telesrv/internal/domain"\n)%s' % (pkg, helper))
+print("выдача подарков: работает и для убранных из магазина")
+
+# 20. NFT в блокчейне можно носить (статус у имени), как в Telegram: держатель в WipoGram = владелец статуса.
+ap2 = os.path.join(root, "internal/rpc/account.go")
+a2 = open(ap2, encoding="utf-8").read()
+old = 'if !found || gift.Owner != owner || gift.Burned || gift.OwnerAddress != "" {'
+new = 'if !found || gift.Burned || !(gift.Owner == owner || (gift.OwnerAddress != "" && gift.Host == owner)) {'
+if new not in a2:
+    if a2.count(old) != 1:
+        die("rpc/account.go: не нашёл проверку статуса-NFT")
+    a2 = a2.replace(old, new, 1)
+    open(ap2, "w", encoding="utf-8").write(a2)
+print("NFT в блокчейне: можно надеть")
