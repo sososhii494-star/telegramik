@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-05-channels"
+WIPO_PATCH_VERSION = "2026-12-06-giveaway"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1048,3 +1048,74 @@ _wipo_sub("internal/rpc/channels_settings.go", [(
 	status, err := domainChannelEmojiStatus(req.EmojiStatus)
 """)])
 print("NFT на канал: надевается")
+
+# 25. Розыгрыш звёзд оплачивается звёздами с баланса создателя (а не картой, которой нет):
+#     форма — paymentFormStars (XTR), оплата — payments.sendStarsForm: списываем звёзды и запускаем розыгрыш.
+_wipo_sub("internal/rpc/payments_star_gifts.go", [
+    ("""	if err := r.devPaymentsErr(); err != nil {
+		return nil, err
+	}
+	now := int(r.clock.Now().Unix())
+	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
+		Kind: domain.StarsPurchaseGiveaway,""",
+     """	now := int(r.clock.Now().Unix())
+	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
+		Kind: domain.StarsPurchaseGiveaway,"""),
+    ("""	return r.devStarsFiatPaymentForm(buyerUserID, form,
+		"Stars giveaway", "Launch a Stars giveaway",
+		[]domain.User{domain.OfficialSystemUser()}), nil
+}""",
+     """	return &tg.PaymentsPaymentFormStars{
+		FormID: form.FormID, BotID: domain.OfficialSystemUserID,
+		Title: "Розыгрыш звёзд", Description: fmt.Sprintf("Призовой фонд %d звёзд спишется с вашего баланса", purpose.Stars),
+		Invoice: tg.Invoice{Currency: domain.PremiumCurrencyStars, Prices: []tg.LabeledPrice{{Label: "Розыгрыш", Amount: purpose.Stars}}},
+		Users: r.tgUsersForViewer(buyerUserID, []domain.User{domain.OfficialSystemUser()}),
+	}, nil
+}"""),
+    ("""	if _, ok := req.Invoice.(*tg.InputInvoiceStars); ok {
+		return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+	}""",
+     """	if inv, ok := req.Invoice.(*tg.InputInvoiceStars); ok {
+		if purpose, giveaway := starsGiveawayPurpose(inv); giveaway {
+			return r.wipoStarsGiveawayPaidWithStars(ctx, userID, req.FormID, purpose)
+		}
+		return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+	}"""),
+])
+open(os.path.join(root, "internal/rpc/wipo_giveaway_stars.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"context"
+
+	"github.com/iamxvbaba/td/tg"
+
+	"telesrv/internal/domain"
+)
+
+// wipoStarsGiveawayPaidWithStars: розыгрыш оплачивается звёздами создателя.
+func (r *Router) wipoStarsGiveawayPaidWithStars(ctx context.Context, userID, formID int64, purpose *tg.InputStorePaymentStarsGiveaway) (tg.PaymentsPaymentResultClass, error) {
+	if r.deps.Stars == nil {
+		return nil, notImplementedErr()
+	}
+	if _, _, err := r.validateStarsGiveawayPurpose(ctx, userID, purpose); err != nil {
+		return nil, err
+	}
+	sys := domain.Peer{Type: domain.PeerTypeUser, ID: domain.OfficialSystemUserID}
+	balance, err := r.deps.Stars.Debit(ctx, userID, purpose.Stars, domain.StarsReasonAdjust, sys, "Розыгрыш звёзд", "Призовой фонд розыгрыша")
+	if err != nil {
+		return nil, starsErr(err)
+	}
+	res, err := r.sendStarsGiveawayPurchase(ctx, userID, formID, purpose)
+	if err != nil {
+		_, _ = r.deps.Stars.Credit(ctx, userID, purpose.Stars, domain.StarsReasonAdjust, sys, "Возврат за розыгрыш", "Розыгрыш не запустился")
+		return nil, err
+	}
+	if out, ok := res.(*tg.PaymentsPaymentResult); ok {
+		if u, ok := out.Updates.(*tg.Updates); ok {
+			appendStarGiftBalanceUpdate(u, domain.StarGiftCurrencyStars, balance.Balance)
+		}
+	}
+	return res, nil
+}
+''')
+print("розыгрыш звёзд: оплата звёздами с баланса")
