@@ -61,6 +61,11 @@ jobs:
           cd /tmp/gf-src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/giftfetch" ./cmd/giftfetch
           ls -lh "$GITHUB_WORKSPACE/giftfetch"
 
+      - name: Build stickerfetch
+        run: |
+          cd gramsrv && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/stickerfetch" ./cmd/stickerfetch
+          ls -lh "$GITHUB_WORKSPACE/stickerfetch"
+
       - uses: docker/setup-buildx-action@v3
 
       # Кэш слоёв Go-сборки между запусками: повторная сборка — минуты.
@@ -97,5 +102,5 @@ jobs:
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
           fi
           # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch stickerfetch --clobber
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
