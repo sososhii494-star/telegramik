@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-06-prepaid"
+WIPO_PATCH_VERSION = "2026-12-06-giveaway2"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1058,7 +1058,8 @@ _wipo_sub("internal/rpc/payments_star_gifts.go", [
 	now := int(r.clock.Now().Unix())
 	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
 		Kind: domain.StarsPurchaseGiveaway,""",
-     """	now := int(r.clock.Now().Unix())
+     """	// WipoGram: розыгрыш оплачивается звёздами, карта не нужна
+	now := int(r.clock.Now().Unix())
 	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
 		Kind: domain.StarsPurchaseGiveaway,"""),
     ("""	return r.devStarsFiatPaymentForm(buyerUserID, form,
