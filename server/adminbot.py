@@ -869,11 +869,28 @@ def gift_list(chat_id, page, message_id=None):
                  [[btn("Починить улучшение подарков", "gfu", "g.cleanup", "success"), btn("Диагностика", "gdu", "g.cleanup")],
                   [btn("Ошибки подарков (лог сервера)", "sgx", "g.cleanup")],
                   [btn("Какие подарки крафтятся", "gcr", "g.cleanup")],
+                  [btn("Выровнять маркет подарков", "gal", "g.cleanup", "primary")],
                   [btn("Удалить ВСЕ подарки из магазина", "gda", "g.cleanup", "danger")], [back()]])
     PENDING[chat_id] = {"kind": "gift_search", "target": "card"}
     screen(chat_id, "%s<b>Подарки</b> (всего %d, в продаже %d)\nНажми на подарок или <b>напиши название</b> для поиска:"
            % (em("msg.gift"), len(items), on), {"inline_keyboard": rows}, message_id)
 
+
+SHOP_ALIGN_SQL = """WITH k AS (
+  SELECT c.gift_id, r.stars,
+    CASE WHEN r.require_premium THEN 3
+         WHEN r.limited AND r.sold_out THEN 4
+         WHEN r.limited THEN 2 ELSE 1 END AS grp
+  FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id),
+o AS (SELECT gift_id, row_number() OVER (ORDER BY grp, stars, gift_id) AS rn FROM k)
+UPDATE star_gift_catalog c SET sort_order=o.rn*10, updated_at=now() FROM o WHERE o.gift_id=c.gift_id"""
+
+
+def shop_align():
+    """Ровный маркет подарков (как в Telegram): обычные безлимитные (мишки, розы...) по цене -> лимитные по цене ->
+    премиум подряд -> распроданные (перепродажа/маркет) по цене. Сервер перечитывает каталог."""
+    sql(SHOP_ALIGN_SQL)  # триггер star_gift_catalog_changed сам обновляет каталог на сервере
+    return len(catalog())
 
 def gift_card(chat_id, gid, message_id=None):
     g = next((x for x in catalog() if x["id"] == gid), None)
@@ -1567,6 +1584,9 @@ COMMIT;""" % {"g": n(0)})
     # --- подарки ---
     if a == "gl":
         return gift_list(chat_id, n(0), mid)
+    if a == "gal":
+        cnt = shop_align()
+        return done(chat_id, "Маркет подарков выровнен (%d шт.).\nПорядок: обычные безлимитные по цене → лимитные по цене → премиум → распроданные (маркет/перепродажа).\nЗакрой и открой окно подарков в приложении." % cnt, kb([back("gl:0")]), mid)
     if a == "g":
         return gift_card(chat_id, n(0), mid)
     if a == "gt":
@@ -3636,8 +3656,47 @@ def rent_mine(uid):
 FROM wipo_rentals WHERE (owner_id=%d OR renter_id=%d) AND status IN ('listed','rented') ORDER BY id DESC""" % (uid, uid, uid))
 
 
+def giveaway_draw():
+    """Розыгрыши звёзд: в срок выбираем случайных победителей среди подписчиков и начисляем им звёзды
+    (на сервере розыгрыш сам не разыгрывается). Один раз на розыгрыш: таблица wipo_giveaway_winners."""
+    sql("CREATE TABLE IF NOT EXISTS wipo_giveaway_winners (giveaway_id bigint, user_id bigint, stars bigint, "
+        "paid boolean DEFAULT false, PRIMARY KEY (giveaway_id, user_id))")
+    for g in qjson("SELECT id, buyer_user_id, channel_id, users, per_user_stars, created_at, "
+                   "COALESCE((purpose_json->>'only_new_subscribers')::boolean,false) AS only_new, "
+                   "COALESCE((SELECT title FROM channels WHERE id=channel_id),'') AS title "
+                   "FROM stars_giveaways WHERE state='active' AND until_date <= extract(epoch from now())::int LIMIT 5"):
+        gid = int(g["id"])
+        if not sql("SELECT 1 FROM wipo_giveaway_winners WHERE giveaway_id=%d LIMIT 1" % gid):
+            new = "AND m.joined_at >= %d" % int(g["created_at"]) if g["only_new"] else ""
+            sql("""INSERT INTO wipo_giveaway_winners (giveaway_id, user_id, stars)
+SELECT %d, m.user_id, %d FROM channel_members m JOIN users u ON u.id=m.user_id
+WHERE m.channel_id=%d AND m.status='active' AND NOT u.is_bot AND u.deleted_at IS NULL AND m.user_id<>%d AND m.user_id NOT IN (777000, 42777) %s
+ORDER BY random() LIMIT %d ON CONFLICT DO NOTHING""" % (gid, int(g["per_user_stars"]), int(g["channel_id"]),
+                                                       int(g["buyer_user_id"]), new, max(1, int(g["users"]))))
+        winners = qjson("SELECT user_id, stars FROM wipo_giveaway_winners WHERE giveaway_id=%d AND NOT paid" % gid)
+        for w in winners:
+            ok, _ = act("/v1/accounts/grant-stars", {"user_id": int(w["user_id"]), "amount": int(w["stars"])})
+            if ok:
+                sql("UPDATE wipo_giveaway_winners SET paid=true WHERE giveaway_id=%d AND user_id=%d" % (gid, int(w["user_id"])))
+        if sql("SELECT 1 FROM wipo_giveaway_winners WHERE giveaway_id=%d AND NOT paid LIMIT 1" % gid):
+            continue  # повторим в следующий проход
+        all_w = qjson("SELECT user_id FROM wipo_giveaway_winners WHERE giveaway_id=%d" % gid)
+        if all_w:
+            act("/v1/broadcasts/create", {"message": "🎉 Вы выиграли в розыгрыше канала «%s»! На ваш баланс зачислено %d ⭐."
+                                          % (g["title"] or "канал", int(g["per_user_stars"])),
+                                          "target_mode": "selected", "user_ids": [int(x["user_id"]) for x in all_w]})
+        else:  # никого нет — звёзды возвращаются организатору
+            act("/v1/accounts/grant-stars", {"user_id": int(g["buyer_user_id"]), "amount": int(g["per_user_stars"]) * max(1, int(g["users"]))})
+        sql("UPDATE stars_giveaways SET state='completed' WHERE id=%d" % gid)
+        log("giveaway", gid, "winners", len(all_w))
+
+
 def rent_keeper():
     while True:
+        try:
+            giveaway_draw()
+        except Exception as e:  # noqa: BLE001
+            log("giveaway", repr(e))
         try:
             for r in qjson("SELECT id FROM wipo_shop_orders WHERE status='paid' AND paid_at < now()-interval '2 minutes' LIMIT 5"):
                 shop_fulfill(int(r["id"]))
