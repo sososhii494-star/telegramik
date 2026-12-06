@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-06-giveaway2"
+WIPO_PATCH_VERSION = "2026-12-06-chanbar"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1235,3 +1235,115 @@ func (r *Router) wipoLaunchPrepaidGiveaway(ctx context.Context, req *tg.Payments
 }
 ''')
 print("предоплаченные розыгрыши звёзд: запуск со звёздного баланса")
+
+# 27. Уровни канала не мешают: эмодзи-статус/NFT, обои, цвета, фон — доступны с любого уровня
+#     (иначе клиент просил «уровень N», т.к. уровень канала не передаётся).
+_LVL = ",".join('"%s_%s_level_min":0' % (p, k) for p in ("channel", "group") for k in (
+    "emoji_status", "wallpaper", "custom_wallpaper", "bg_icon", "profile_bg_icon", "color",
+    "restrict_sponsored", "autotranslation", "emoji_stickers", "transcribe"))
+_wipo_sub("internal/app/help/service.go", [
+    ('"factcheck_length_limit":1024`', '"factcheck_length_limit":1024,' + _LVL + '`'),
+    ("const defaultAppConfigHash = 37 ", "const defaultAppConfigHash = 4137 "),
+])
+print("уровни канала: без ограничений")
+
+# 28. NFT-статус канала хранится как NFT (с фоном и узором), а не как простой эмодзи — не «слетает».
+_wipo_sub("internal/rpc/convert_users.go", [(
+    """func tgChannelEmojiStatus(status domain.ChannelEmojiStatus) tg.EmojiStatusClass {
+	if status.Empty() {
+		return nil
+	}
+""",
+    """func tgChannelEmojiStatus(status domain.ChannelEmojiStatus) tg.EmojiStatusClass {
+	if status.Empty() {
+		return nil
+	}
+	if col, ok := wipoChanCollectibleFor(status.DocumentID); ok {
+		return tgUserEmojiStatusValue(domain.UserEmojiStatus{DocumentID: col.DocumentID, Until: status.Until, Collectible: col})
+	}
+""")])
+_wipo_sub("internal/rpc/channels_settings.go", [(
+    """		plain := &tg.EmojiStatus{DocumentID: col.DocumentID}""",
+    """		wipoChanCollectibleRemember(col)
+		plain := &tg.EmojiStatus{DocumentID: col.DocumentID}""")])
+open(os.path.join(root, "internal/rpc/wipo_channel_collectible.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"telesrv/internal/domain"
+)
+
+// NFT, надетые на каналы: document_id модели -> полный NFT-статус. Хранится в /var/lib/telesrv.
+var wipoChanColMu sync.Mutex
+
+var wipoChanColByDoc map[int64]domain.EmojiStatusCollectible
+
+func wipoChanColPath() string {
+	dir := os.Getenv("WIPO_STATE_DIR")
+	if dir == "" {
+		dir = "/var/lib/telesrv"
+	}
+	return filepath.Join(dir, "wipo_channel_collectibles.json")
+}
+
+func wipoChanColLoad() {
+	if wipoChanColByDoc != nil {
+		return
+	}
+	wipoChanColByDoc = map[int64]domain.EmojiStatusCollectible{}
+	if raw, err := os.ReadFile(wipoChanColPath()); err == nil {
+		var list []domain.EmojiStatusCollectible
+		if json.Unmarshal(raw, &list) == nil {
+			for _, c := range list {
+				if c.DocumentID != 0 {
+					wipoChanColByDoc[c.DocumentID] = c
+				}
+			}
+		}
+	}
+}
+
+func wipoChanCollectibleRemember(c domain.EmojiStatusCollectible) {
+	if c.DocumentID == 0 {
+		return
+	}
+	wipoChanColMu.Lock()
+	defer wipoChanColMu.Unlock()
+	wipoChanColLoad()
+	wipoChanColByDoc[c.DocumentID] = c
+	list := make([]domain.EmojiStatusCollectible, 0, len(wipoChanColByDoc))
+	for _, v := range wipoChanColByDoc {
+		list = append(list, v)
+	}
+	if raw, err := json.Marshal(list); err == nil {
+		tmp := wipoChanColPath() + ".tmp"
+		if os.WriteFile(tmp, raw, 0o644) == nil {
+			_ = os.Rename(tmp, wipoChanColPath())
+		}
+	}
+}
+
+func wipoChanCollectibleFor(documentID int64) (domain.EmojiStatusCollectible, bool) {
+	if documentID == 0 {
+		return domain.EmojiStatusCollectible{}, false
+	}
+	wipoChanColMu.Lock()
+	wipoChanColLoad()
+	c, ok := wipoChanColByDoc[documentID]
+	wipoChanColMu.Unlock()
+	return c, ok && c.CollectibleID != 0
+}
+''')
+print("NFT-статус канала: показывается как NFT")
+
+# 29. В каналах нет плашки «Верифицировано …» поверх закрепа (значок у имени канала остаётся).
+_wipo_sub("internal/rpc/bot_verification_projection.go", [(
+    """	if value, ok := r.peerBotVerification(ctx, domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}); ok {
+		full.SetBotVerification(value)
+	}""",
+    """	// WipoGram: без плашки верификации в каналах — закреп виден всем""")])
+print("каналы: плашка верификации убрана")
