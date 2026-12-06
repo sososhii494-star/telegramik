@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-06-chanbar"
+WIPO_PATCH_VERSION = "2026-12-06-iosjoin"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1347,3 +1347,41 @@ _wipo_sub("internal/rpc/bot_verification_projection.go", [(
 	}""",
     """	// WipoGram: без плашки верификации в каналах — закреп виден всем""")])
 print("каналы: плашка верификации убрана")
+
+# 30. iOS 13.3 подписывается на канал новым запросом channels.joinChannel#416cb50c (flags + channel),
+#     сервер его не знал -> «канал недоступен». Переводим в обычный channels.joinChannel#7f6a1e22.
+_wipo_sub("internal/mtprotoedge/inbound_layer_rpc.go", [(
+    """	b := &bin.Buffer{Buf: body}
+	var (
+		request tlprofile.Admission
+		err     error
+	)
+	if state.Origin != LayerProfileUnknown {""",
+    """	body = wipoRewriteJoinChannel(body)
+	b := &bin.Buffer{Buf: body}
+	var (
+		request tlprofile.Admission
+		err     error
+	)
+	if state.Origin != LayerProfileUnknown {""")])
+open(os.path.join(root, "internal/mtprotoedge/wipo_join_channel.go"), "w", encoding="utf-8").write('''package mtprotoedge
+
+import "encoding/binary"
+
+// channels.joinChannel#416cb50c flags:# for_news:flags.0?true channel:InputChannel (iOS 13.3)
+// -> channels.joinChannel#7f6a1e22 channel:InputChannel. Обёртки (invokeWithLayer и т.п.) длину не хранят.
+func wipoRewriteJoinChannel(body []byte) []byte {
+	for off := 0; off+12 <= len(body); off += 4 {
+		if binary.LittleEndian.Uint32(body[off:]) != 0x416cb50c {
+			continue
+		}
+		out := make([]byte, 0, len(body)-4)
+		out = append(out, body[:off]...)
+		out = binary.LittleEndian.AppendUint32(out, 0x7f6a1e22)
+		out = append(out, body[off+8:]...)
+		return out
+	}
+	return body
+}
+''')
+print("iOS: подписка на канал работает")
