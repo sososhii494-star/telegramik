@@ -48,7 +48,7 @@ mkdir -p "$SEED/telegram_default_stickers_export"
 "$BIN" -timeout 30m "$SEED" reactions effects
 "$BIN" -timeout 40m "$SEED/telegram_default_stickers_export" \
   animated_emoji animated_emoji_animations emoji_generic_animations \
-  emoji_default_statuses emoji_channel_default_statuses emoji_default_topic_icons \
+  emoji_default_statuses emoji_channel_default_statuses emoji_default_topic_icons premium_gifts ton_gifts \
   "dice:🎲" "dice:🎯" "dice:🏀" "dice:⚽" "dice:🎳" "dice:🎰"
 chmod -R a+rX "$SEED"
 N=$(find "$SEED/telegram_reactions_export" -type f 2>/dev/null | wc -l)
