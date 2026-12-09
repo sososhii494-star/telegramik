@@ -808,7 +808,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-06-iosjoin"
+WIPO_PATCH_VERSION = "2026-12-09-big"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1385,3 +1385,124 @@ func wipoRewriteJoinChannel(body []byte) []byte {
 }
 ''')
 print("iOS: подписка на канал работает")
+
+# 31. Передача канала/группы: приложения сначала спрашивают «можно ли» (пустой пароль, на iPhone ещё и
+#     пустой peer). Сервер отвечал PEER_ID_INVALID / неверный пароль -> передача не начиналась.
+#     Теперь как в Telegram: нет 2FA -> PASSWORD_MISSING (приложение предложит включить), есть -> спросит пароль.
+_wipo_sub("internal/rpc/channels_legacy_chat.go", [(
+    """	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	channelID, err := r.channelIDFromLegacyInputPeerChecked(ctx, userID, req.Peer)
+	if err != nil {
+		return nil, err
+	}
+	if req.Password == nil {
+		return nil, passwordHashInvalidErr()
+	}""",
+    """	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if _, empty := req.Password.(*tg.InputCheckPasswordEmpty); req.Password == nil || empty {
+		// WipoGram: предварительная проверка передачи владения
+		if r.deps.Account != nil {
+			if state, perr := r.deps.Account.RevenueWithdrawalPasswordState(ctx, userID); perr == nil && !state.HasPassword {
+				return nil, wipoPasswordMissingErr()
+			}
+		}
+		return nil, passwordHashInvalidErr()
+	}
+	channelID, err := r.channelIDFromLegacyInputPeerChecked(ctx, userID, req.Peer)
+	if err != nil {
+		return nil, err
+	}
+	if req.Password == nil {
+		return nil, passwordHashInvalidErr()
+	}""")])
+open(os.path.join(root, "internal/rpc/wipo_errors.go"), "w", encoding="utf-8").write('''package rpc
+
+import "github.com/iamxvbaba/td/tgerr"
+
+func wipoPasswordMissingErr() error { return tgerr.New(400, "PASSWORD_MISSING") }
+''')
+print("передача канала: проверка как в Telegram")
+
+# 32. Звёзды канала (платные реакции, подарки): владелец видит баланс в управлении каналом и выводит
+#     себе на аккаунт сразу, без внешнего сайта и без ожидания 24 часа (нужен облачный пароль).
+_wipo_sub("internal/rpc/convert_channels_core.go", [(
+    "		CanViewStats: !ch.Monoforum && channelMemberIsAdmin(view.Self),\n",
+    "		CanViewStats: !ch.Monoforum && channelMemberIsAdmin(view.Self),\n"
+    "		CanViewStarsRevenue: !ch.Monoforum && view.Self.Role == domain.ChannelRoleCreator, // WipoGram\n")])
+_wipo_sub("internal/rpc/payments.go", [
+    ("""	issuer, withdrawalAvailable := r.deps.Gifts.(channelRevenueWithdrawalIssuer)
+	stats.Status.WithdrawalEnabled = isCreator && balance > 0 && withdrawalAvailable && issuer.ChannelRevenueWithdrawalAvailable()""",
+     """	_, withdrawalAvailable := r.deps.Gifts.(channelRevenueWalletWithdrawer) // WipoGram
+	stats.Status.WithdrawalEnabled = isCreator && balance > 0 && withdrawalAvailable"""),
+    ("const revenueWithdrawalFreshness = 24 * time.Hour", "const revenueWithdrawalFreshness = 0 * time.Hour // WipoGram"),
+    ("""	issuer, ok := r.deps.Gifts.(channelRevenueWithdrawalIssuer)
+	if !ok || !issuer.ChannelRevenueWithdrawalAvailable() {
+		return nil, tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
+	}""",
+     """	issuer, ok := r.deps.Gifts.(channelRevenueWalletWithdrawer) // WipoGram: сразу владельцу
+	if !ok {
+		return nil, tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
+	}"""),
+    ("""	issued, err := issuer.IssueChannelRevenueWithdrawal(ctx, domain.ChannelRevenueWithdrawalRequest{
+		ChannelID: owner.ID, CreatorUserID: userID, Currency: currency, Amount: amount,
+		PasswordChangedAt: passwordState.PasswordChangedAt, AuthKeyID: authKeyID,
+		AuthorizationCreatedAt: authorization.CreatedAt, Date: int(now.Unix()),
+	})""",
+     """	issued, err := issuer.WithdrawChannelRevenueToWallet(ctx, domain.ChannelRevenueWalletWithdrawalRequest{
+		ChannelID: owner.ID, CreatorUserID: userID, Currency: currency, Amount: amount,
+		Date: int(now.Unix()),
+	})
+	if err == nil {
+		issued.URL = "tg://settings"
+	}"""),
+])
+print("звёзды канала: баланс и вывод владельцу")
+
+# 33. Пост канала в чате обсуждения закрепляется автоматически (как в Telegram).
+_wipo_sub("internal/store/postgres/channel_message_send.go", [
+    ("""				Forward:      &domain.MessageForward{From: domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, Date: req.Date, ChannelPost: msgID, SavedFrom: domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, SavedFromMsgID: msgID},
+				Pts:          discussionPts,
+			}""",
+     """				Forward:      &domain.MessageForward{From: domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, Date: req.Date, ChannelPost: msgID, SavedFrom: domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, SavedFromMsgID: msgID},
+				Pts:          discussionPts,
+				Pinned:       true, // WipoGram: пост канала закреплён в обсуждении
+			}"""),
+    ("""			if _, err := tx.Exec(ctx, `UPDATE channels SET top_message_id = $2, pts = $3, updated_at = now() WHERE id = $1`, linked.ID, discussionMsgID, discussionPts); err != nil {""",
+     """			if _, err := tx.Exec(ctx, `WITH wipo_pin AS (UPDATE channel_messages SET pinned = true WHERE channel_id = $1 AND id = $2) UPDATE channels SET top_message_id = $2, pinned_message_id = $2, pts = $3, updated_at = now() WHERE id = $1`, linked.ID, discussionMsgID, discussionPts); err != nil {"""),
+])
+print("пост канала закрепляется в обсуждении")
+
+# 34. Рейтинг: 1 -> 2 уровень = 2 000 баллов, дальше каждый уровень ×3.
+#     Продажа (обмен на звёзды) подарка, подаренного другим человеком, снижает рейтинг дарителя, а не твой.
+_wipo_sub("internal/domain/account_rating.go", [(
+    """	n := int64(level)
+	return accountRatingLevelUnit * n * n
+}""",
+    """	// WipoGram: 1 уровень как раньше, 2 = 2000, дальше ×3 (без переполнения)
+	if level == 1 {
+		return accountRatingLevelUnit
+	}
+	v := int64(2000)
+	for i := 2; i < level; i++ {
+		if v > (1<<62)/3 {
+			return 1 << 62
+		}
+		v *= 3
+	}
+	return v
+}""")])
+_wipo_sub("internal/store/postgres/account_rating.go", [(
+    """  - COALESCE((SELECT sum(amount) FROM stars_transactions WHERE user_id = u.id AND amount > 0
+            AND reason IN ('gift', 'bot_refund')), 0),""",
+    """  - COALESCE((SELECT sum(amount) FROM stars_transactions WHERE user_id = u.id AND amount > 0
+            AND reason IN ('gift', 'bot_refund')
+            AND NOT (title = 'Star gift conversion' AND peer_type = 'user' AND peer_id > 0 AND peer_id <> u.id)), 0)
+  - COALESCE((SELECT sum(amount) FROM stars_transactions WHERE peer_type = 'user' AND peer_id = u.id AND user_id <> u.id
+            AND amount > 0 AND reason = 'gift' AND title = 'Star gift conversion'), 0), -- wipo: продажа подарка бьёт по дарителю""")])
+print("рейтинг: новые уровни и продажа подарков")
