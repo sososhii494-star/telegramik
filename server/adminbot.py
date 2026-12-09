@@ -870,6 +870,7 @@ def gift_list(chat_id, page, message_id=None):
                   [btn("Ошибки подарков (лог сервера)", "sgx", "g.cleanup")],
                   [btn("Какие подарки крафтятся", "gcr", "g.cleanup")],
                   [btn("Выровнять маркет подарков", "gal", "g.cleanup", "primary")],
+                  [btn("Остаток / убрать подарок по названию", "gstk", "g.cleanup")],
                   [btn("Удалить ВСЕ подарки из магазина", "gda", "g.cleanup", "danger")], [back()]])
     PENDING[chat_id] = {"kind": "gift_search", "target": "card"}
     screen(chat_id, "%s<b>Подарки</b> (всего %d, в продаже %d)\nНажми на подарок или <b>напиши название</b> для поиска:"
@@ -1584,6 +1585,17 @@ COMMIT;""" % {"g": n(0)})
     # --- подарки ---
     if a == "gl":
         return gift_list(chat_id, n(0), mid)
+    if a == "gstk":
+        return ask(chat_id, "stock_name", "<b>Какой подарок?</b>\nНапиши название (или часть названия):", mid)
+    if a == "gsq":
+        g = next((x for x in catalog() if x["id"] == n(0)), None)
+        if not g:
+            return done(chat_id, "Подарок не найден.", kb([back("gl:0")]), mid, ok=False)
+        now_ = ("%d из %d" % (g["remains"], g["total"])) if g["limited"] else "без лимита"
+        return ask(chat_id, "stock_qty", "<b>«%s»</b>\nСейчас в маркете: <b>%s</b>%s.\n\nНапиши:\n• <b>число</b> — сколько штук останется в продаже "
+                   "(<b>0</b> — распродан, останется только перепродажа);\n• <b>убрать</b> — убрать подарок из маркета совсем;\n"
+                   "• <b>вернуть</b> — снова показать в маркете;\n• <b>безлимит</b> — продавать без ограничения."
+                   % (esc(g["title"]), now_, "" if g["enabled"] else ", <b>сейчас скрыт</b>"), mid, gid=n(0))
     if a == "gal":
         cnt = shop_align()
         return done(chat_id, "Маркет подарков выровнен (%d шт.).\nПорядок: обычные безлимитные по цене → лимитные по цене → премиум → распроданные (маркет/перепродажа).\nЗакрой и открой окно подарков в приложении." % cnt, kb([back("gl:0")]), mid)
@@ -2569,6 +2581,38 @@ def on_input(chat_id, msg, p):
             idx = exact[0] if exact else next(i for i, x in enumerate(items) if text.lower() in x["name"].lower())
             return on_callback({"id": "", "data": "np:%d" % idx, "message": {"chat": {"id": chat_id}, "message_id": 0}})
         return nft_step(chat_id)
+    if kind == "stock_name":
+        q = text.strip().lower()
+        items = [g for g in catalog() if q and q in g["title"].lower()]
+        if not items:
+            PENDING[chat_id] = p
+            return done(chat_id, "Не нашёл подарок «%s». Напиши другое название." % esc(text), kb(cancel_row()), ok=False)
+        if len(items) == 1:
+            return on_callback({"id": "", "data": "gsq:%d" % items[0]["id"], "message": {"chat": {"id": chat_id}, "message_id": 0}})
+        return screen(chat_id, "%s<b>Найдено: %d.</b> Выбери:" % (em("msg.gift"), len(items)),
+                      {"inline_keyboard": [[btn("%s%s — %s" % ("" if g["enabled"] else "[скрыт] ", g["title"],
+                                                                ("%d шт." % g["remains"]) if g["limited"] else "безлимит"),
+                                                "gsq:%d" % g["id"])] for g in items[:40]] + [[back("gl:0")]]})
+    if kind == "stock_qty":
+        w = text.strip().lower()
+        gid = int(p["gid"])
+        if w in ("убрать", "удалить", "скрыть", "убери"):
+            sql("UPDATE star_gift_catalog SET enabled=false, updated_at=now() WHERE gift_id=%d" % gid)
+            return done(chat_id, "Подарок убран из маркета. Вернуть: та же кнопка → «вернуть».", kb([back("gl:0")]))
+        if w in ("вернуть", "показать"):
+            sql("UPDATE star_gift_catalog SET enabled=true, updated_at=now() WHERE gift_id=%d" % gid)
+            return gift_card(chat_id, gid)
+        if w in ("безлимит", "без лимита", "бесконечно"):
+            sql("""BEGIN;
+UPDATE star_gift_catalog_revisions r SET limited=false, sold_out=false, availability_total=0
+FROM star_gift_catalog c WHERE c.active_revision_id=r.id AND c.gift_id=%(g)d AND NOT r.auction;
+UPDATE star_gift_catalog SET availability_remains=0, enabled=true, updated_at=now() WHERE gift_id=%(g)d;
+COMMIT;""" % {"g": gid})
+            return gift_card(chat_id, gid)
+        if not w.isdigit():
+            PENDING[chat_id] = p
+            return done(chat_id, "Напиши число, «убрать», «вернуть» или «безлимит».", kb(cancel_row()), ok=False)
+        return on_input(chat_id, {"text": w}, {"kind": "supply", "gid": gid})
     if kind == "supply":
         if not text.isdigit():
             return done(chat_id, "Нужно целое число.", ok=False)
@@ -3691,12 +3735,48 @@ ORDER BY random() LIMIT %d ON CONFLICT DO NOTHING""" % (gid, int(g["per_user_sta
         log("giveaway", gid, "winners", len(all_w))
 
 
+_RATING_GIVER_LAST = [0]
+
+
+def rating_givers_refresh():
+    """кто-то продал подаренный подарок -> пересчитать рейтинг дарителя (раз в 5 минут)"""
+    now = time.time()
+    if now - _RATING_GIVER_LAST[0] < 300:
+        return
+    _RATING_GIVER_LAST[0] = now
+    for i in sql("SELECT DISTINCT peer_id FROM stars_transactions WHERE reason='gift' AND title='Star gift conversion' "
+                 "AND peer_type='user' AND peer_id>0 AND peer_id<>user_id AND date > extract(epoch from now())::int - 900"):
+        act("/v1/account-ratings/recompute", {"user_id": str(i)})
+
+
+RESALE_SYNC_SQL = """WITH s AS (
+  SELECT u.gift_id, count(*)::bigint AS n, COALESCE(min(l.amount) FILTER (WHERE l.currency='XTR'), 0)::bigint AS m
+  FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
+  WHERE NOT l.suspended AND NOT u.burned GROUP BY u.gift_id),
+v AS (SELECT c.gift_id, COALESCE(s.n,0) AS n, COALESCE(s.m,0) AS m FROM star_gift_catalog c LEFT JOIN s ON s.gift_id=c.gift_id)
+UPDATE star_gift_catalog c SET availability_resale=v.n, resell_min_stars=v.m, updated_at=now()
+FROM v WHERE v.gift_id=c.gift_id AND (c.availability_resale<>v.n OR c.resell_min_stars<>v.m)"""
+
+
+def resale_sync():
+    """плитка «Маркет» у подарка = реальные объявления пользователей WipoGram (кол-во и мин. цена)"""
+    sql(RESALE_SYNC_SQL)
+
+
 def rent_keeper():
     while True:
         try:
             giveaway_draw()
         except Exception as e:  # noqa: BLE001
             log("giveaway", repr(e))
+        try:
+            resale_sync()
+        except Exception as e:  # noqa: BLE001
+            log("resale sync", repr(e))
+        try:
+            rating_givers_refresh()
+        except Exception as e:  # noqa: BLE001
+            log("rating givers", repr(e))
         try:
             for r in qjson("SELECT id FROM wipo_shop_orders WHERE status='paid' AND paid_at < now()-interval '2 minutes' LIMIT 5"):
                 shop_fulfill(int(r["id"]))
@@ -4068,9 +4148,14 @@ def miniapp_keeper():
 
 def rating_recompute_all():
     """один раз после обновления: пересчитать рейтинг всем — кто уже тратил звёзды, сразу получит уровень"""
-    if STATEDATA.get("rating_v2_done"):
+    if STATEDATA.get("rating_v3_done"):
         return
     time.sleep(60)
+    try:
+        sql("CREATE INDEX IF NOT EXISTS wipo_stars_tx_conv_peer ON stars_transactions(peer_id) "
+            "WHERE reason='gift' AND title='Star gift conversion'")
+    except Exception as e:  # noqa: BLE001
+        log("rating index", repr(e))
     ids = sql("SELECT id FROM users WHERE deleted_at IS NULL AND NOT is_bot ORDER BY id")
     okn = 0
     for i in ids:
@@ -4080,7 +4165,7 @@ def rating_recompute_all():
     log("rating recompute all: %d of %d" % (okn, len(ids)))
     if okn:
         with LOCK:
-            STATEDATA["rating_v2_done"] = True
+            STATEDATA["rating_v3_done"] = True
             save_state(STATEDATA)
 
 
