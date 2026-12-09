@@ -1423,9 +1423,26 @@ _wipo_sub("internal/rpc/channels_legacy_chat.go", [(
 	}""")])
 open(os.path.join(root, "internal/rpc/wipo_errors.go"), "w", encoding="utf-8").write('''package rpc
 
-import "github.com/iamxvbaba/td/tgerr"
+import (
+	"errors"
+
+	"github.com/iamxvbaba/td/tgerr"
+	"telesrv/internal/domain"
+)
 
 func wipoPasswordMissingErr() error { return tgerr.New(400, "PASSWORD_MISSING") }
+
+// wipoWithdrawErr переводит ошибки вывода звёзд канала в понятные коды клиента.
+func wipoWithdrawErr(err error) error {
+	switch {
+	case errors.Is(err, domain.ErrChannelRevenueInsufficient):
+		return balanceTooLowErr()
+	case errors.Is(err, domain.ErrChannelRevenueWithdrawalInvalid):
+		return tgerr.New(400, "CHAT_ADMIN_REQUIRED")
+	default:
+		return tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
+	}
+}
 ''')
 print("передача канала: проверка как в Telegram")
 
@@ -1458,9 +1475,11 @@ _wipo_sub("internal/rpc/payments.go", [
 		ChannelID: owner.ID, CreatorUserID: userID, Currency: currency, Amount: amount,
 		Date: int(now.Unix()),
 	})
-	if err == nil {
-		issued.URL = "tg://settings"
-	}"""),
+	if err != nil {
+		return nil, wipoWithdrawErr(err) // WipoGram: понятная ошибка вместо INTERNAL_SERVER_ERROR
+	}
+	issued.URL = "tg://settings"
+"""),
 ])
 print("звёзды канала: баланс и вывод владельцу")
 
@@ -1484,18 +1503,16 @@ _wipo_sub("internal/domain/account_rating.go", [(
     """	n := int64(level)
 	return accountRatingLevelUnit * n * n
 }""",
-    """	// WipoGram: 1 уровень как раньше, 2 = 2000, дальше ×3 (без переполнения)
+    """	// WipoGram: 1 уровень = 25, 2 уровень = 2000, дальше каждый уровень ×1.09259.
+	// 2 000 000 баллов = 80 уровень, 100 уровень около 11.8 млн баллов.
 	if level == 1 {
 		return accountRatingLevelUnit
 	}
-	v := int64(2000)
+	v := 2000.0
 	for i := 2; i < level; i++ {
-		if v > (1<<62)/3 {
-			return 1 << 62
-		}
-		v *= 3
+		v *= 1.09259
 	}
-	return v
+	return int64(v)
 }""")])
 _wipo_sub("internal/store/postgres/account_rating.go", [(
     """  - COALESCE((SELECT sum(amount) FROM stars_transactions WHERE user_id = u.id AND amount > 0
