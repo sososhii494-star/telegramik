@@ -79,7 +79,7 @@ jobs:
 
       - name: Apply WipoGram branding
         env:
-          WIPO_SERVER_IP: ${{ vars.SERVER_IP || '2.26.81.136' }}
+          WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
           WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
         run: python3 branding/apply.py
 
