@@ -81,6 +81,9 @@ jobs:
           path: TBuild\tdesktop
 
       - name: Apply WipoGram changes
+        env:
+          WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
+          WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
         run: python wipo\desktop\apply_desktop.py %TBUILD%\tdesktop wipo\branding
 
       - name: First set up
