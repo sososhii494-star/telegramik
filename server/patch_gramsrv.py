@@ -533,19 +533,19 @@ SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
     g_ = g_.replace(old, """// wipo: resale tile — a disabled gift with live listings is shown sold out with its resale market.
 const starGiftCatalogSelect = `
 SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
-       (r.limited OR (NOT c.enabled AND c.availability_resale > 0)), (r.sold_out OR (NOT c.enabled AND c.availability_resale > 0)), r.birthday, r.require_premium, r.support_only,
+       (r.limited OR (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned)))), (r.sold_out OR (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned)))), r.birthday, r.require_premium, r.support_only,
        r.limited_per_user, r.peer_color_available, r.auction,
-       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) THEN c.availability_remains ELSE 0 END,
-       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR r.availability_total > 0 THEN r.availability_total
+       CASE WHEN NOT (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned))) THEN c.availability_remains ELSE 0 END,
+       CASE WHEN NOT (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned))) OR r.availability_total > 0 THEN r.availability_total
             ELSE GREATEST(1, (SELECT count(*) FROM peer_star_gifts p WHERE p.gift_id = c.gift_id))::int END,
        c.availability_resale,
-       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR c.first_sale_date > 0 THEN c.first_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
-       CASE WHEN NOT (NOT c.enabled AND c.availability_resale > 0) OR c.last_sale_date > 0 THEN c.last_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
+       CASE WHEN NOT (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned))) OR c.first_sale_date > 0 THEN c.first_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
+       CASE WHEN NOT (NOT c.enabled AND (c.availability_resale > 0 OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned))) OR c.last_sale_date > 0 THEN c.last_sale_date ELSE EXTRACT(EPOCH FROM c.updated_at)::int END,
        c.resell_min_stars,""")
     old = "		query += ` WHERE c.enabled`"
     if g_.count(old) != 1:
         die("star_gift.go: не нашёл фильтр включённых подарков")
-    g_ = g_.replace(old, "		query += ` WHERE (c.enabled OR (c.availability_resale > 0 AND c.resell_min_stars > 0))`")
+    g_ = g_.replace(old, "		query += ` WHERE (c.enabled OR (c.availability_resale > 0 AND c.resell_min_stars > 0) OR EXISTS (SELECT 1 FROM unique_star_gifts wu WHERE wu.gift_id = c.gift_id AND NOT wu.burned))`")
     open(sp_, "w", encoding="utf-8").write(g_)
     print("маркет: распроданные с перепродажей видны плиткой")
 
@@ -569,7 +569,7 @@ func init() {
 		time.Sleep(30 * time.Second)
 		for {
 			wipoMaintenance()
-			time.Sleep(30 * time.Minute)
+			time.Sleep(time.Minute) // WipoGram: новые NFT доступны для крафта через минуту
 		}
 	}()
 }
@@ -585,6 +585,7 @@ func wipoMaintenance() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_unique_star_gifts_gift_idx ON unique_star_gifts (gift_id) WHERE NOT burned`)
 	_, _ = db.Exec(ctx, `UPDATE unique_star_gifts u SET craft_chance_permille=$1, updated_at=now()
 WHERE u.craft_chance_permille=0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''
   AND EXISTS (SELECT 1 FROM star_gift_collectible_models m WHERE m.collectible_revision_id=u.collectible_revision_id AND m.crafted)`, chance)
@@ -716,16 +717,23 @@ func (r *Router) wipoAutoJoin(parent context.Context, userID int64) {
 	if r.deps.Channels == nil || userID <= 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 15*time.Second)
-	defer cancel()
-	if !wipoAutoJoinPrepare(ctx) {
-		return
-	}
-	for _, channelID := range r.wipoAutoJoinChannelIDs(ctx) {
-		if r.wipoJoinOne(ctx, userID, channelID) {
-			wipoAutoJoinMark(ctx, userID, channelID)
+	// Join a few seconds after the sign-up, when the app is already online and has loaded its chat
+	// list: the join then arrives as a live update and the chat and the channel appear in the list
+	// at once in every app (iOS did not show channels joined inside auth.signUp until a new post).
+	base := context.WithoutCancel(parent)
+	go func() {
+		time.Sleep(8 * time.Second)
+		ctx, cancel := context.WithTimeout(base, 30*time.Second)
+		defer cancel()
+		if !wipoAutoJoinPrepare(ctx) {
+			return
 		}
-	}
+		for _, channelID := range r.wipoAutoJoinChannelIDs(ctx) {
+			if r.wipoJoinOne(ctx, userID, channelID) {
+				wipoAutoJoinMark(ctx, userID, channelID)
+			}
+		}
+	}()
 }
 
 func (r *Router) wipoStartAutoJoinLoop() {
@@ -808,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-09-big"
+WIPO_PATCH_VERSION = "2026-12-11"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1243,8 +1251,7 @@ _LVL = ",".join('"%s_%s_level_min":0' % (p, k) for p in ("channel", "group") for
     "restrict_sponsored", "autotranslation", "emoji_stickers", "transcribe"))
 _wipo_sub("internal/app/help/service.go", [
     ('"factcheck_length_limit":1024`', '"factcheck_length_limit":1024,' + _LVL + '`'),
-    ("const defaultAppConfigHash = 37 ", "const defaultAppConfigHash = 4137 "),
-])
+])  # номер defaultAppConfigHash ставится в разделе 35
 print("уровни канала: без ограничений")
 
 # 28. NFT-статус канала хранится как NFT (с фоном и узором), а не как простой эмодзи — не «слетает».
@@ -1523,3 +1530,908 @@ _wipo_sub("internal/store/postgres/account_rating.go", [(
   - COALESCE((SELECT sum(amount) FROM stars_transactions WHERE peer_type = 'user' AND peer_id = u.id AND user_id <> u.id
             AND amount > 0 AND reason = 'gift' AND title = 'Star gift conversion'), 0), -- wipo: продажа подарка бьёт по дарителю""")])
 print("рейтинг: новые уровни и продажа подарков")
+
+# ======================================================================================
+# 35-42 (11 декабря 2026): маркет на Desktop, рейтинг с маркета через сутки, вывод звёзд
+# канала на iPhone, свои обои канала, стикеры из картинок и видео-стикеры.
+# ======================================================================================
+
+# 35. Маркет на Desktop: плитка «Перепродажа» не открывалась. Desktop без настроек
+#     stargifts_*_resale просит лоты сразу «только за звёзды» И «только за TON» — сервер отдавал
+#     пустой список. Теперь: настройки отдаются, а противоречивый запрос = лоты за звёзды.
+_wipo_sub("internal/rpc/payments_star_gift_lifecycle.go", [(
+    "\tif req.TonOnly || req.FragmentOnly {\n\t\treturn starGiftResaleEmptyPage(), nil\n\t}\n\tfilter := domain.StarGiftResaleFilter{GiftID: req.GiftID,",
+    "\tif (req.TonOnly && !req.StarsOnly) || req.FragmentOnly { // WipoGram: Desktop шлёт оба флага\n\t\treturn starGiftResaleEmptyPage(), nil\n\t}\n\tfilter := domain.StarGiftResaleFilter{GiftID: req.GiftID,")])
+_wipo_sub("internal/app/help/service.go", [(
+    'return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10)\n',
+    'return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10) +\n'
+    '\t\t`,"stargifts_stars_resale":"visible","stargifts_ton_resale":"hidden","stars_revenue_withdrawal_min":1,"stargifts_craft_attribute_permilles":[[90],[80,200],[70,190,460],[60,180,450,1000]]` // WipoGram: маркет на Desktop, вывод звёзд от 1, шансы крафта\n')])
+import re as _re
+_hp = os.path.join(root, "internal/app/help/service.go")
+_h = open(_hp, encoding="utf-8").read()
+_h2, _n = _re.subn(r"const defaultAppConfigHash = \d+ ", "const defaultAppConfigHash = 4251 ", _h, count=1)
+if _n != 1:
+    die("help/service.go: не нашёл defaultAppConfigHash")
+open(_hp, "w", encoding="utf-8").write(_h2)
+print("маркет: плитка открывается на Desktop")
+
+# 36. Рейтинг за покупку на маркете приходит через сутки: первые 24 часа он «ожидаемый»
+#     (видно в своём профиле с датой зачисления), потом зачисляется сам.
+_wipo_sub("internal/domain/account_rating.go", [(
+    "\t// Manual is the sum of admin adjustments, carried across recomputes.\n\tManual int64\n}",
+    "\t// Manual is the sum of admin adjustments, carried across recomputes.\n\tManual int64\n"
+    "\t// WipoPendingSpent / WipoPendingUntil (WipoGram): Stars spent on the gift market during the\n"
+    "\t// last 24 hours and the unix time the oldest of them reaches the visible rating.\n"
+    "\tWipoPendingSpent int64\n\tWipoPendingUntil int64\n}")])
+_wipo_sub("internal/store/postgres/account_rating.go", [
+    ("            AND reason NOT IN ('withdrawal', 'transfer', 'adjust')), 0)\n",
+     "            AND reason NOT IN ('withdrawal', 'transfer', 'adjust')\n"
+     "            AND NOT (reason = 'gift_resale' AND date > EXTRACT(EPOCH FROM $2::timestamptz) - 86400)), 0) -- wipo: маркет через сутки\n"),
+    ("  ), 0)\nFROM users u\nWHERE u.id = $1`, userID, time.Now().UTC()).Scan(",
+     "  ), 0),\n"
+     "  COALESCE((SELECT -sum(amount) FROM stars_transactions WHERE user_id = u.id AND amount < 0\n"
+     "            AND reason = 'gift_resale' AND date > EXTRACT(EPOCH FROM $2::timestamptz) - 86400), 0),\n"
+     "  (COALESCE((SELECT min(date) FROM stars_transactions WHERE user_id = u.id AND amount < 0\n"
+     "            AND reason = 'gift_resale' AND date > EXTRACT(EPOCH FROM $2::timestamptz) - 86400), 0) + 86400)::bigint\n"
+     "FROM users u\nWHERE u.id = $1`, userID, time.Now().UTC()).Scan("),
+    ("\t\t&signals.Scam, &signals.Fake, &signals.Manual,\n\t)",
+     "\t\t&signals.Scam, &signals.Fake, &signals.Manual,\n\t\t&signals.WipoPendingSpent, &signals.WipoPendingUntil,\n\t)"),
+])
+_wipo_sub("internal/app/rating/service.go", [(
+    "\tcomputed := domain.ComputeAccountRating(signals, s.weights, now)\n",
+    "\tif s.pendingDelay > 0 { // WipoGram: общая задержка рейтинга уже действует — маркет второй раз не откладываем\n"
+    "\t\tsignals.StarsSpent += signals.WipoPendingSpent\n"
+    "\t\tsignals.WipoPendingSpent = 0\n"
+    "\t}\n"
+    "\tcomputed := domain.ComputeAccountRating(signals, s.weights, now)\n"
+    "\tif signals.WipoPendingSpent > 0 && signals.WipoPendingUntil > now.Unix() { // WipoGram: маркет — через сутки\n"
+    "\t\tfull := signals\n"
+    "\t\tfull.StarsSpent += signals.WipoPendingSpent\n"
+    "\t\tif withPending := domain.ComputeAccountRating(full, s.weights, now); withPending.Stars > computed.Stars {\n"
+    "\t\t\tcomputed.PendingStars = withPending.Stars - computed.Stars\n"
+    "\t\t\tcomputed.PendingDate = time.Unix(signals.WipoPendingUntil, 0).UTC()\n"
+    "\t\t}\n"
+    "\t}\n")])
+print("рейтинг: покупки на маркете зачисляются через сутки")
+
+# 37. Вывод звёзд канала на iPhone: перед паролем iOS проверяет вывод запросом с пустым каналом
+#     и ждёт PASSWORD_HASH_INVALID, а сервер отвечал PEER_ID_INVALID -> «Произошла ошибка».
+_wipo_sub("internal/rpc/payments.go", [(
+    "\tissuer, ok := r.deps.Gifts.(channelRevenueWalletWithdrawer) // WipoGram: сразу владельцу\n"
+    "\tif !ok {\n\t\treturn nil, tgerr.New(400, \"STARS_REVENUE_WITHDRAWAL_UNAVAILABLE\")\n\t}\n"
+    "\tuserID, _, err := r.currentUserID(ctx)\n\tif err != nil {\n\t\treturn nil, internalErr()\n\t}\n",
+    "\tissuer, ok := r.deps.Gifts.(channelRevenueWalletWithdrawer) // WipoGram: сразу владельцу\n"
+    "\tif !ok {\n\t\treturn nil, tgerr.New(400, \"STARS_REVENUE_WITHDRAWAL_UNAVAILABLE\")\n\t}\n"
+    "\tuserID, _, err := r.currentUserID(ctx)\n\tif err != nil {\n\t\treturn nil, internalErr()\n\t}\n"
+    "\t// WipoGram: проверка «можно ли выводить» (iOS шлёт её с пустым каналом) — сначала пароль.\n"
+    "\tif _, isSRP := req.Password.(*tg.InputCheckPasswordSRP); !isSRP {\n"
+    "\t\tstate, err := r.deps.Account.RevenueWithdrawalPasswordState(ctx, userID)\n"
+    "\t\tif err != nil {\n\t\t\treturn nil, internalErr()\n\t\t}\n"
+    "\t\tif !state.HasPassword {\n\t\t\treturn nil, tgerr.New(400, \"PASSWORD_MISSING\")\n\t\t}\n"
+    "\t\treturn nil, passwordHashInvalidErr()\n\t}\n")])
+print("звёзды канала: вывод на iPhone без ошибки")
+
+# 38. Свои обои (картинка) для канала видны всем: account.uploadWallPaper + поиск таких обоев.
+_wipo_sub("internal/rpc/wallpaper.go", [
+    ("\t\tfound, ok := tdesktop.LookupWallPaper(input)\n\t\tif !ok {\n\t\t\treturn nil, tgerr400(\"WALLPAPER_INVALID\")\n\t\t}\n\t\twp := domainWallpaperFromTG(found)",
+     "\t\tfound, ok := tdesktop.LookupWallPaper(input)\n\t\tif !ok {\n"
+     "\t\t\tif wp, ok := wipoDomainWallpaperFromInput(input); ok { // WipoGram: свои обои\n"
+     "\t\t\t\tif hasSettings {\n\t\t\t\t\twp.Settings = domainWallpaperSettings(settings)\n\t\t\t\t}\n\t\t\t\treturn wp, nil\n\t\t\t}\n"
+     "\t\t\treturn nil, tgerr400(\"WALLPAPER_INVALID\")\n\t\t}\n\t\twp := domainWallpaperFromTG(found)"),
+    ("\tif wp.Slug != \"\" {\n\t\tif found, ok := tdesktop.LookupWallPaper(&tg.InputWallPaperSlug{Slug: wp.Slug}); ok {\n\t\t\treturn tgWallpaperWithSettings(found, wp.Settings)\n\t\t}\n\t}\n",
+     "\tif wp.Slug != \"\" {\n\t\tif found, ok := tdesktop.LookupWallPaper(&tg.InputWallPaperSlug{Slug: wp.Slug}); ok {\n\t\t\treturn tgWallpaperWithSettings(found, wp.Settings)\n\t\t}\n\t}\n"
+     "\tif found, ok := wipoTGWallpaperFor(wp); ok { // WipoGram: свои обои\n\t\treturn found\n\t}\n"),
+])
+_wipo_sub("internal/rpc/account.go", [
+    ("\tregisterRPC[*tg.AccountSaveWallPaperRequest](d, tlprofile.SemanticMethodAccountSaveWallPaper,",
+     "\tregisterRPC[*tg.AccountUploadWallPaperRequest](d, tlprofile.SemanticMethodAccountUploadWallPaper, func(ctx context.Context, req *tg.AccountUploadWallPaperRequest) (any, error) {\n"
+     "\t\treturn r.wipoUploadWallPaper(ctx, req) // WipoGram: свои обои\n\t})\n"
+     "\tregisterRPC[*tg.AccountSaveWallPaperRequest](d, tlprofile.SemanticMethodAccountSaveWallPaper,"),
+    ("\t\tfound, ok := tdesktop.LookupWallPaper(wallpaper)\n\t\tif !ok {\n\t\t\treturn nil, tgerr400(\"WALLPAPER_INVALID\")\n\t\t}\n\t\treturn found, nil",
+     "\t\tfound, ok := wipoLookupWallPaper(wallpaper) // WipoGram: и свои обои\n\t\tif !ok {\n\t\t\treturn nil, tgerr400(\"WALLPAPER_INVALID\")\n\t\t}\n\t\treturn found, nil"),
+    ("\t\t\twallpaper, ok := tdesktop.LookupWallPaper(input)\n\t\t\tif !ok {\n\t\t\t\tr.log.Debug(",
+     "\t\t\twallpaper, ok := wipoLookupWallPaper(input) // WipoGram: и свои обои\n\t\t\tif !ok {\n\t\t\t\tr.log.Debug("),
+])
+_ap = os.path.join(root, "internal/rpc/account.go")
+_a = open(_ap, encoding="utf-8").read()
+_old = "\t\tif _, ok := tdesktop.LookupWallPaper(req.Wallpaper); !ok {\n"
+if _old in _a:
+    if _a.count(_old) != 2:
+        die("account.go: ожидал 2 проверки обоев, нашёл %d" % _a.count(_old))
+    _a = _a.replace(_old, "\t\tif !wipoKnownWallPaper(req.Wallpaper) { // WipoGram: и свои обои\n")
+    open(_ap, "w", encoding="utf-8").write(_a)
+elif "wipoKnownWallPaper(req.Wallpaper)" not in _a:
+    die("account.go: не нашёл проверку обоев")
+print("обои канала: своя картинка видна всем")
+
+# 39. Видео-стикеры (WebM): загрузка паков через админку/бота (раньше видео пропускались).
+_wipo_sub("internal/app/files/sticker_admin.go", [
+    ("\tcase ext == \".json\":\n\t\t_, _, ok := lottieStickerDimensions(",
+     "\tcase ext == \".webm\" || (len(data) >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3): // WipoGram\n"
+     "\t\t_, _, _, ok := wipoWebMInfo(data)\n\t\treturn stickerMaterialMimeWebM, ok\n"
+     "\tcase ext == \".json\":\n\t\t_, _, ok := lottieStickerDimensions("),
+    ("\t\t\t{Kind: domain.DocAttrFilename, FileName: strings.TrimSpace(fileName)},\n\t\t},\n\t}\n\tif err := s.media.PutDocument(ctx, doc); err != nil {",
+     "\t\t\t{Kind: domain.DocAttrFilename, FileName: strings.TrimSpace(fileName)},\n\t\t},\n\t}\n"
+     "\tif mimeType == stickerMaterialMimeWebM { // WipoGram: видео-стикер\n"
+     "\t\tif w, h, d, ok := wipoWebMInfo(data); ok {\n"
+     "\t\t\tdoc.Attributes = append(doc.Attributes, domain.DocumentAttribute{Kind: domain.DocAttrVideo, W: w, H: h, Duration: d})\n"
+     "\t\t}\n\t}\n"
+     "\tif err := s.media.PutDocument(ctx, doc); err != nil {"),
+])
+print("стикеры: видео-паки (WebM) загружаются")
+
+# 40. @Stickers в WipoGram: фото или картинка PNG/JPG/WebP становится стикером 512px (эмодзи 100px),
+#     как в Telegram. Раньше бот принимал только готовые файлы стикеров.
+_bp = os.path.join(root, "internal/app/bots/stickersbot.go")
+_b = open(_bp, encoding="utf-8").read()
+if "wipoStickerFromPicture" not in _b:
+    _old = "\tdoc := stickersBotDocument(msg)\n\tif doc == nil || doc.ID == 0 || doc.AccessHash == 0 || !doc.IsStickerSetMaterial() {\n"
+    if _b.count(_old) != 2:
+        die("stickersbot.go: ожидал 2 приёма документа, нашёл %d" % _b.count(_old))
+    _b = _b.replace(_old, "\tdoc := s.wipoStickerFromPicture(ctx, state, msg, stickersBotDocument(msg))\n"
+                          "\tif doc == nil || doc.ID == 0 || doc.AccessHash == 0 || !doc.IsStickerSetMaterial() {\n")
+    open(_bp, "w", encoding="utf-8").write(_b)
+open(os.path.join(root, "internal/app/bots/wipo_stickers.go"), "w", encoding="utf-8").write('''package bots
+
+import (
+	"context"
+
+	"telesrv/internal/domain"
+)
+
+// wipoPictureStickerMaker is implemented by the media service (WipoGram).
+type wipoPictureStickerMaker interface {
+	WipoStickerMaterialFromMedia(ctx context.Context, media *domain.MessageMedia, maxSide int) (domain.Document, error)
+}
+
+// wipoStickerFromPicture (WipoGram): a photo or a PNG/JPEG/WebP picture sent to @Stickers is turned
+// into a WebP sticker (512px, custom emoji 100px), like the official bot does.
+func (s *Service) wipoStickerFromPicture(ctx context.Context, state domain.BotChatState, msg domain.Message, doc *domain.Document) *domain.Document {
+	if doc != nil && doc.IsStickerSetMaterial() {
+		return doc
+	}
+	maker, ok := s.stickers.(wipoPictureStickerMaker)
+	if !ok || msg.Media == nil {
+		return doc
+	}
+	side := 512
+	if stickersBotKindFromState(state) == domain.StickerSetKindEmoji {
+		side = 100
+	}
+	made, err := maker.WipoStickerMaterialFromMedia(ctx, msg.Media, side)
+	if err != nil {
+		return doc
+	}
+	return &made
+}
+''')
+print("@Stickers: картинки и фото становятся стикерами")
+
+# Новые файлы WipoGram: обои из своей картинки, стикеры из картинок, видео-стикеры.
+open(os.path.join(root, "internal/app/files/wipo_media.go"), "w", encoding="utf-8").write(r'''package files
+
+// WipoGram additions to the media service:
+//   - CreateWallpaperDocumentFromUpload: account.uploadWallPaper (a picture of your own as chat/channel
+//     wallpaper) — the document gets its image size and a thumbnail, as clients require.
+//   - WipoStickerMaterialFromMedia: a photo or a PNG/JPEG/WebP picture sent to @Stickers becomes a
+//     512px WebP sticker (100px for custom emoji), like the official bot does.
+//   - wipoWebMInfo: size and duration of a WebM video sticker (admin import of video packs).
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"math"
+	"os/exec"
+	"strings"
+	"time"
+
+	xdraw "golang.org/x/image/draw"
+
+	"telesrv/internal/domain"
+)
+
+const wipoMaxPictureBytes = 10 << 20
+
+// CreateWallpaperDocumentFromUpload turns an uploaded picture into a wallpaper document.
+func (s *Service) CreateWallpaperDocumentFromUpload(ctx context.Context, file domain.UploadedFileRef) (domain.Document, error) {
+	data, err := s.readUploadBytes(ctx, file.OwnerUserID, file.FileID, file.Parts)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if len(data) == 0 || len(data) > wipoMaxPictureBytes {
+		return domain.Document{}, domain.ErrDocumentInvalid
+	}
+	data = stripImageTrailer(data)
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > avatarSourceMaxPixels {
+		return domain.Document{}, domain.ErrDocumentInvalid
+	}
+	mimeType, fileName := "image/jpeg", "wallpaper.jpg"
+	if format == "png" {
+		mimeType, fileName = "image/png", "wallpaper.png"
+	}
+	if err := s.enforceContentBytes(data, mimeType); err != nil {
+		return domain.Document{}, err
+	}
+	objectKey, size, sum, err := s.blobs.PutReader(ctx, bytes.NewReader(data))
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if size == 0 {
+		return domain.Document{}, domain.ErrDocumentInvalid
+	}
+	docID := randomID()
+	if err := s.media.PutFileBlob(ctx, domain.FileBlob{
+		LocationKey: fmt.Sprintf("doc:%d", docID),
+		Backend:     domain.MediaBackend(s.blobs.Name()),
+		ObjectKey:   objectKey,
+		Size:        size,
+		SHA256:      sum,
+		MimeType:    mimeType,
+	}); err != nil {
+		return domain.Document{}, err
+	}
+	doc := domain.Document{
+		ID:            docID,
+		AccessHash:    randomID(),
+		FileReference: randomFileReference(),
+		Date:          int(time.Now().Unix()),
+		MimeType:      mimeType,
+		Size:          size,
+		DCID:          s.dc,
+		Attributes: []domain.DocumentAttribute{
+			{Kind: domain.DocAttrImageSize, W: cfg.Width, H: cfg.Height},
+			{Kind: domain.DocAttrFilename, FileName: fileName},
+		},
+	}
+	if src, _, err := image.Decode(bytes.NewReader(data)); err == nil {
+		tw, th := scaleDown(cfg.Width, cfg.Height, 320)
+		if tw > 0 && th > 0 {
+			dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+			xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+			var buf bytes.Buffer
+			if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err == nil {
+				if thumb, err := s.putDocumentThumb(ctx, docID, buf.Bytes()); err == nil {
+					doc.Thumbs = []domain.PhotoSize{thumb}
+				}
+			}
+		}
+	}
+	if err := s.media.PutDocument(ctx, doc); err != nil {
+		return domain.Document{}, err
+	}
+	s.cleanupMaterializedUpload(ctx, file, "wallpaper materialized")
+	return doc, nil
+}
+
+// WipoStickerMaterialFromMedia converts a picture message (photo or image document) into a WebP
+// sticker material document. maxSide is 512 for stickers and 100 for custom emoji.
+func (s *Service) WipoStickerMaterialFromMedia(ctx context.Context, media *domain.MessageMedia, maxSide int) (domain.Document, error) {
+	if media == nil {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	key := ""
+	switch {
+	case media.Kind == domain.MessageMediaKindPhoto && media.Photo != nil:
+		best := int64(-1)
+		for _, size := range media.Photo.Sizes {
+			if size.Kind != domain.PhotoSizeKindDefault || size.Type == "" {
+				continue
+			}
+			if area := int64(size.W) * int64(size.H); area > best {
+				best = area
+				key = fmt.Sprintf("photo:%d:%s", media.Photo.ID, size.Type)
+			}
+		}
+	case media.Kind == domain.MessageMediaKindDocument && media.Document != nil:
+		mt := strings.ToLower(strings.TrimSpace(media.Document.MimeType))
+		if mt == "image/png" || mt == "image/jpeg" || mt == "image/jpg" || mt == "image/webp" {
+			key = fmt.Sprintf("doc:%d", media.Document.ID)
+		}
+	}
+	if key == "" {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	blob, found, err := s.media.GetFileBlob(ctx, key)
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if !found || blob.Size <= 0 || blob.Size > wipoMaxPictureBytes {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	data, total, err := s.blobs.GetRange(ctx, blob.ObjectKey, 0, blob.Size)
+	if err != nil || total != blob.Size || int64(len(data)) != blob.Size {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > avatarSourceMaxPixels {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	if maxSide <= 0 {
+		maxSide = 512
+	}
+	w, h := cfg.Width, cfg.Height
+	if w >= h {
+		h = int(math.Max(1, math.Round(float64(h)*float64(maxSide)/float64(w))))
+		w = maxSide
+	} else {
+		w = int(math.Max(1, math.Round(float64(w)*float64(maxSide)/float64(h))))
+		h = maxSide
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, dst); err != nil {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	webp, err := wipoPNGToWebP(ctx, pngBuf.Bytes())
+	if err != nil || !isWebPData(webp) {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	return s.AdminUploadStickerMaterial(ctx, "sticker.webp", webp)
+}
+
+// wipoPNGToWebP encodes a picture as WebP with the ffmpeg shipped in the server image.
+func wipoPNGToWebP(ctx context.Context, pngData []byte) ([]byte, error) {
+	bin, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for _, quality := range []string{"90", "75", "55"} {
+		cmd := exec.CommandContext(runCtx, bin, "-hide_banner", "-loglevel", "error",
+			"-f", "png_pipe", "-i", "pipe:0", "-c:v", "libwebp", "-quality", quality,
+			"-pix_fmt", "yuva420p", "-f", "webp", "pipe:1")
+		cmd.Stdin = bytes.NewReader(pngData)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Run(); err != nil {
+			return nil, err
+		}
+		if out.Len() > 0 && out.Len() <= 500<<10 {
+			return out.Bytes(), nil
+		}
+	}
+	return nil, domain.ErrStickerSetFileInvalid
+}
+
+// wipoWebMInfo reads the frame size and duration of a WebM (Matroska) video sticker.
+func wipoWebMInfo(data []byte) (width, height int, duration float64, ok bool) {
+	if len(data) < 4 || binary.BigEndian.Uint32(data[:4]) != 0x1A45DFA3 {
+		return 0, 0, 0, false
+	}
+	timecodeScale := 1000000.0
+	rawDuration := 0.0
+	var walk func(buf []byte, depth int) bool
+	walk = func(buf []byte, depth int) bool {
+		pos := 0
+		for pos < len(buf) {
+			id, n, good := wipoEBMLVint(buf[pos:], true)
+			if !good {
+				return true
+			}
+			pos += n
+			size, n, good := wipoEBMLVint(buf[pos:], false)
+			if !good {
+				return true
+			}
+			unknown := size == (uint64(1)<<(7*uint(n)))-1
+			pos += n
+			end := len(buf)
+			if !unknown && size <= uint64(len(buf)-pos) {
+				end = pos + int(size)
+			}
+			body := buf[pos:end]
+			switch id {
+			case 0x18538067, 0x1549A966, 0x1654AE6B, 0xAE, 0xE0: // Segment, Info, Tracks, TrackEntry, Video
+				if depth < 8 && !walk(body, depth+1) {
+					return false
+				}
+			case 0x1F43B675: // Cluster: frames start, the header is done
+				return false
+			case 0x2AD7B1: // TimecodeScale
+				if v := wipoEBMLUint(body); v > 0 {
+					timecodeScale = float64(v)
+				}
+			case 0x4489: // Duration
+				switch len(body) {
+				case 4:
+					rawDuration = float64(math.Float32frombits(binary.BigEndian.Uint32(body)))
+				case 8:
+					rawDuration = math.Float64frombits(binary.BigEndian.Uint64(body))
+				}
+			case 0xB0: // PixelWidth
+				if width == 0 {
+					width = int(wipoEBMLUint(body))
+				}
+			case 0xBA: // PixelHeight
+				if height == 0 {
+					height = int(wipoEBMLUint(body))
+				}
+			}
+			pos = end
+		}
+		return true
+	}
+	walk(data, 0)
+	if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+		return 0, 0, 0, false
+	}
+	duration = rawDuration * timecodeScale / 1e9
+	if duration <= 0 || duration > 60 {
+		duration = 3
+	}
+	return width, height, duration, true
+}
+
+func wipoEBMLVint(b []byte, keepMarker bool) (uint64, int, bool) {
+	if len(b) == 0 || b[0] == 0 {
+		return 0, 0, false
+	}
+	length := 1
+	mask := byte(0x80)
+	for b[0]&mask == 0 {
+		mask >>= 1
+		length++
+	}
+	if len(b) < length {
+		return 0, 0, false
+	}
+	v := uint64(b[0])
+	if !keepMarker {
+		v = uint64(b[0] & (mask - 1))
+	}
+	for i := 1; i < length; i++ {
+		v = v<<8 | uint64(b[i])
+	}
+	return v, length, true
+}
+
+func wipoEBMLUint(b []byte) uint64 {
+	if len(b) == 0 || len(b) > 8 {
+		return 0
+	}
+	var v uint64
+	for _, c := range b {
+		v = v<<8 | uint64(c)
+	}
+	return v
+}
+''')
+open(os.path.join(root, "internal/rpc/wipo_wallpaper.go"), "w", encoding="utf-8").write(r'''package rpc
+
+// WipoGram: wallpapers made from your own picture (account.uploadWallPaper). The method was not
+// implemented, so a channel owner's custom wallpaper stayed only on their own device and the
+// subscribers never saw it. The picture is stored as a document and remembered here, so channel
+// views, service messages, updates and account.getWallPaper resolve it for everyone.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+	"github.com/jackc/pgx/v5"
+
+	"telesrv/internal/compat/tdesktop"
+	"telesrv/internal/domain"
+)
+
+type wipoWallpaperMaker interface {
+	CreateWallpaperDocumentFromUpload(ctx context.Context, file domain.UploadedFileRef) (domain.Document, error)
+}
+
+const wipoWallpaperSlugPrefix = "wipowp"
+
+var (
+	wipoWallpaperDocs  sync.Map // int64 -> domain.Document
+	wipoWallpaperMiss  sync.Map // int64 -> struct{}: not a custom wallpaper (ids are random)
+	wipoWallpaperMu    sync.Mutex
+	wipoWallpaperTblOK bool
+)
+
+func wipoWallpaperSlug(id int64) string {
+	return wipoWallpaperSlugPrefix + strconv.FormatUint(uint64(id), 36)
+}
+
+func wipoWallpaperIDFromSlug(slug string) (int64, bool) {
+	if !strings.HasPrefix(slug, wipoWallpaperSlugPrefix) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(slug[len(wipoWallpaperSlugPrefix):], 36, 64)
+	if err != nil || v == 0 {
+		return 0, false
+	}
+	return int64(v), true
+}
+
+func wipoWallpaperTable(ctx context.Context) bool {
+	pool := wipoCardDB()
+	if pool == nil {
+		return false
+	}
+	wipoWallpaperMu.Lock()
+	defer wipoWallpaperMu.Unlock()
+	if wipoWallpaperTblOK {
+		return true
+	}
+	if _, err := pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS wipo_wallpapers (
+id bigint PRIMARY KEY,
+doc jsonb NOT NULL,
+created_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		return false
+	}
+	wipoWallpaperTblOK = true
+	return true
+}
+
+func wipoSaveWallpaperDoc(ctx context.Context, doc domain.Document) bool {
+	if doc.ID == 0 || !wipoWallpaperTable(ctx) {
+		return false
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return false
+	}
+	if _, err := wipoCardDB().Exec(ctx, `INSERT INTO wipo_wallpapers (id, doc) VALUES ($1, $2::jsonb)
+ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc`, doc.ID, string(raw)); err != nil {
+		return false
+	}
+	wipoWallpaperDocs.Store(doc.ID, doc)
+	return true
+}
+
+// wipoWallpaperDoc finds a custom wallpaper by id (accessHash 0 = not checked).
+func wipoWallpaperDoc(id, accessHash int64) (domain.Document, bool) {
+	if id == 0 {
+		return domain.Document{}, false
+	}
+	if v, ok := wipoWallpaperDocs.Load(id); ok {
+		doc := v.(domain.Document)
+		return doc, accessHash == 0 || doc.AccessHash == accessHash
+	}
+	if _, miss := wipoWallpaperMiss.Load(id); miss {
+		return domain.Document{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if !wipoWallpaperTable(ctx) {
+		return domain.Document{}, false
+	}
+	var raw string
+	if err := wipoCardDB().QueryRow(ctx, `SELECT doc::text FROM wipo_wallpapers WHERE id = $1`, id).Scan(&raw); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			wipoWallpaperMiss.Store(id, struct{}{})
+		}
+		return domain.Document{}, false
+	}
+	var doc domain.Document
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc.ID != id {
+		return domain.Document{}, false
+	}
+	wipoWallpaperDocs.Store(id, doc)
+	return doc, accessHash == 0 || doc.AccessHash == accessHash
+}
+
+func wipoWallpaperDocForInput(input tg.InputWallPaperClass) (domain.Document, bool) {
+	switch in := input.(type) {
+	case *tg.InputWallPaper:
+		return wipoWallpaperDoc(in.ID, in.AccessHash)
+	case *tg.InputWallPaperSlug:
+		if id, ok := wipoWallpaperIDFromSlug(in.Slug); ok {
+			return wipoWallpaperDoc(id, 0)
+		}
+	}
+	return domain.Document{}, false
+}
+
+func wipoTGWallpaper(doc domain.Document, settings domain.WallpaperSettings) *tg.WallPaper {
+	out := &tg.WallPaper{
+		ID:         doc.ID,
+		AccessHash: doc.AccessHash,
+		Slug:       wipoWallpaperSlug(doc.ID),
+		Document:   tgDocument(doc),
+	}
+	if !settings.Empty() {
+		out.SetSettings(tgWallpaperSettings(settings))
+	}
+	return out
+}
+
+// wipoDomainWallpaperFromInput resolves a custom wallpaper for messages.setChatWallPaper.
+func wipoDomainWallpaperFromInput(input tg.InputWallPaperClass) (*domain.Wallpaper, bool) {
+	doc, ok := wipoWallpaperDocForInput(input)
+	if !ok {
+		return nil, false
+	}
+	return &domain.Wallpaper{ID: doc.ID, AccessHash: doc.AccessHash, Slug: wipoWallpaperSlug(doc.ID)}, true
+}
+
+// wipoTGWallpaperFor rebuilds the full wallpaper (with its document) for a stored channel wallpaper.
+func wipoTGWallpaperFor(wp *domain.Wallpaper) (tg.WallPaperClass, bool) {
+	if wp == nil || wp.NoFile {
+		return nil, false
+	}
+	id := wp.ID
+	if sid, ok := wipoWallpaperIDFromSlug(wp.Slug); ok {
+		id = sid
+	}
+	doc, ok := wipoWallpaperDoc(id, 0)
+	if !ok {
+		return nil, false
+	}
+	return wipoTGWallpaper(doc, wp.Settings), true
+}
+
+func wipoKnownWallPaper(input tg.InputWallPaperClass) bool {
+	if _, ok := tdesktop.LookupWallPaper(input); ok {
+		return true
+	}
+	_, ok := wipoWallpaperDocForInput(input)
+	return ok
+}
+
+func wipoLookupWallPaper(input tg.InputWallPaperClass) (tg.WallPaperClass, bool) {
+	if found, ok := tdesktop.LookupWallPaper(input); ok {
+		return found, true
+	}
+	if doc, ok := wipoWallpaperDocForInput(input); ok {
+		return wipoTGWallpaper(doc, domain.WallpaperSettings{}), true
+	}
+	return nil, false
+}
+
+var wipoWallpaperUploads sync.Map // userID -> []time.Time (uploads during the last hour)
+
+// wipoWallpaperUploadAllowed limits custom wallpaper uploads to 10 per user per hour (disk abuse).
+func wipoWallpaperUploadAllowed(userID int64, now time.Time) bool {
+	recent := make([]time.Time, 0, 10)
+	if v, ok := wipoWallpaperUploads.Load(userID); ok {
+		for _, t := range v.([]time.Time) {
+			if now.Sub(t) < time.Hour {
+				recent = append(recent, t)
+			}
+		}
+	}
+	if len(recent) >= 10 {
+		wipoWallpaperUploads.Store(userID, recent)
+		return false
+	}
+	wipoWallpaperUploads.Store(userID, append(recent, now))
+	return true
+}
+
+func (r *Router) wipoUploadWallPaper(ctx context.Context, req *tg.AccountUploadWallPaperRequest) (any, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil || userID == 0 {
+		return nil, internalErr()
+	}
+	if !wipoWallpaperUploadAllowed(userID, time.Now()) {
+		return nil, tgerr.New(420, "FLOOD_WAIT_600")
+	}
+	if req == nil || req.File == nil || r.deps.Files == nil {
+		return nil, tgerr400("WALLPAPER_FILE_INVALID")
+	}
+	maker, ok := r.deps.Files.(wipoWallpaperMaker)
+	if !ok {
+		return nil, tgerr400("WALLPAPER_FILE_INVALID")
+	}
+	ref, ok := uploadedFileRef(userID, req.File)
+	if !ok {
+		return nil, tgerr400("WALLPAPER_FILE_INVALID")
+	}
+	if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+		return nil, err
+	}
+	doc, err := maker.CreateWallpaperDocumentFromUpload(ctx, ref)
+	if err != nil {
+		return nil, mediaUploadErr(err)
+	}
+	if !wipoSaveWallpaperDoc(ctx, doc) {
+		return nil, internalErr()
+	}
+	out := wipoTGWallpaper(doc, domainWallpaperSettings(req.Settings))
+	out.Creator = true
+	return out, nil
+}
+''')
+
+# 41. Вывод звёзд канала на всех устройствах: после вывода ссылка tg://stars (Desktop и Android открывают
+#     свой баланс звёзд, iPhone такие ссылки не открывает) и всем устройствам владельца сразу приходит
+#     новый баланс канала и личный баланс звёзд (Desktop раньше показывал старую сумму).
+_wipo_sub("internal/rpc/payments.go", [(
+    '\tissued.URL = "tg://settings"\n',
+    '\tissued.URL = "tg://settings"\n'
+    '\tissued.URL = "tg://stars" // WipoGram: открыть свой баланс звёзд\n'
+    '\tr.wipoPushRevenueWithdrawn(ctx, userID, owner, currency, issued)\n')])
+open(os.path.join(root, "internal/rpc/wipo_withdraw.go"), "w", encoding="utf-8").write(r'''package rpc
+
+// WipoGram: after a channel owner withdraws the channel's Stars, every device of the owner gets the
+// new channel balance and the new personal balance at once (Desktop kept showing the old amount
+// until the screen was reopened).
+
+import (
+	"context"
+	"time"
+
+	"github.com/iamxvbaba/td/tg"
+
+	"telesrv/internal/domain"
+)
+
+func (r *Router) wipoPushRevenueWithdrawn(ctx context.Context, userID int64, channel domain.Peer, currency domain.ChannelRevenueCurrency, w domain.ChannelRevenueWithdrawal) {
+	overall := w.ChannelBalanceAfter
+	if reader, ok := r.deps.Gifts.(channelRevenueOverallReader); ok {
+		var (
+			v   int64
+			err error
+		)
+		if currency == domain.ChannelRevenueTON {
+			v, err = reader.ChannelTonOverallRevenue(ctx, channel.ID)
+		} else {
+			v, err = reader.ChannelStarsOverallRevenue(ctx, channel.ID)
+		}
+		if err == nil && v >= overall {
+			overall = v
+		}
+	}
+	var current, total tg.StarsAmountClass = &tg.StarsAmount{Amount: w.ChannelBalanceAfter}, &tg.StarsAmount{Amount: overall}
+	if currency == domain.ChannelRevenueTON {
+		current, total = &tg.StarsTonAmount{Amount: w.ChannelBalanceAfter}, &tg.StarsTonAmount{Amount: overall}
+	}
+	updates := []tg.UpdateClass{&tg.UpdateStarsRevenueStatus{
+		Peer: tgPeer(channel),
+		Status: tg.StarsRevenueStatus{
+			WithdrawalEnabled: w.ChannelBalanceAfter > 0,
+			CurrentBalance:    current,
+			AvailableBalance:  current,
+			OverallRevenue:    total,
+		},
+	}}
+	if currency != domain.ChannelRevenueTON {
+		updates = append(updates, &tg.UpdateStarsBalance{Balance: &tg.StarsAmount{Amount: w.UserBalanceAfter}})
+	}
+	r.pushUserUpdates(ctx, userID, &tg.Updates{Updates: updates, Date: int(time.Now().Unix())})
+}
+''')
+print("звёзды канала: вывод на всех устройствах, баланс обновляется сразу")
+
+# 42. Свои боты: BotFather вместе с токеном пишет адрес Bot API этого сервера и страницу с инструкцией
+#     (адрес задаёт bat, пункт 17: TELESRV_BOT_API_PUBLIC_URL).
+_wipo_sub("internal/app/bots/botfather.go", [(
+    '\treturn "\\n\\nBot API on this server: " + s.botAPIURL + "/bot<token>/<method>"\n',
+    '\treturn "\\n\\nBot API этого сервера (вместо api.telegram.org): " + s.botAPIURL + "/bot<token>/<method>" +\n'
+    '\t\t"\\nИнструкция и примеры кода для aiogram, python-telegram-bot, telebot, grammY: " + s.botAPIURL + "/" // WipoGram\n')])
+print("BotFather: адрес Bot API и инструкция")
+
+# 43. Крафт подарков одного вида: фон и узор берутся из вложенных подарков по той же таблице шансов,
+#     что показывают приложения (4 чёрных фона = 100% чёрный). Раньше сервер брал случайные.
+_wipo_sub("internal/store/postgres/star_gift_craft_auction.go", [
+    ("\t\t\tvar modelID, backdropID int64\n\t\t\tvar err error\n\t\t\tif prepared.mixed {",
+     "\t\t\tvar modelID, backdropID, wipoPatternID int64\n\t\t\tvar err error\n\t\t\tif prepared.mixed {"),
+    ("\t\t\t\tif err == nil {\n\t\t\t\t\tbackdropID, err = chooseCollectibleAttribute(ctx, tx, \"star_gift_collectible_backdrops\", revisionID)\n\t\t\t\t}\n",
+     "\t\t\t\tif err == nil { // WipoGram: фон и узор — из вложенных подарков\n\t\t\t\t\tbackdropID, wipoPatternID, err = wipoCraftInputAttributes(ctx, tx, revisionID, uniqueIDs, s.craftDraw)\n\t\t\t\t}\n"),
+    ("\t\t\tpatternID, err := chooseCollectibleAttribute(ctx, tx, \"star_gift_collectible_patterns\", revisionID)\n",
+     "\t\t\tpatternID := wipoPatternID\n\t\t\tif patternID == 0 {\n\t\t\t\tpatternID, err = chooseCollectibleAttribute(ctx, tx, \"star_gift_collectible_patterns\", revisionID)\n\t\t\t}\n"),
+])
+open(os.path.join(root, "internal/store/postgres/wipo_craft.go"), "w", encoding="utf-8").write(r'''package postgres
+
+// WipoGram: crafting gifts of one kind. The apps show the chance to inherit a backdrop or a symbol
+// from the table in app config stargifts_craft_attribute_permilles: with N gifts in the craft, an
+// attribute that k of them share is inherited with chance table[N-1][k-1] (4 black backdrops = 100%).
+// The rest of the chance is any backdrop/symbol of the collection. The server used to ignore the
+// inputs and always took a random one, so "100% Black" could give another backdrop.
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var wipoCraftAttributePermilles = [][]int{{90}, {80, 200}, {70, 190, 460}, {60, 180, 450, 1000}}
+
+func wipoCraftInputAttributes(ctx context.Context, tx pgx.Tx, revisionID int64, uniqueIDs []int64, draw func(int) (int, error)) (int64, int64, error) {
+	rows, err := tx.Query(ctx, `SELECT id, COALESCE(backdrop_attribute_id, 0), COALESCE(pattern_attribute_id, 0)
+FROM unique_star_gifts WHERE id = ANY($1::bigint[])`, uniqueIDs)
+	if err != nil {
+		return 0, 0, err
+	}
+	byID := make(map[int64][2]int64, len(uniqueIDs))
+	for rows.Next() {
+		var id, backdrop, pattern int64
+		if err := rows.Scan(&id, &backdrop, &pattern); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		byID[id] = [2]int64{backdrop, pattern}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	backdrops := make([]int64, 0, len(uniqueIDs))
+	patterns := make([]int64, 0, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		if v, ok := byID[id]; ok {
+			backdrops = append(backdrops, v[0])
+			patterns = append(patterns, v[1])
+		}
+	}
+	backdrop, err := wipoCraftPick(backdrops, draw)
+	if err != nil {
+		return 0, 0, err
+	}
+	if backdrop == 0 {
+		if backdrop, err = chooseCollectibleAttribute(ctx, tx, "star_gift_collectible_backdrops", revisionID); err != nil {
+			return 0, 0, err
+		}
+	}
+	pattern, err := wipoCraftPick(patterns, draw)
+	if err != nil {
+		return 0, 0, err
+	}
+	if pattern == 0 {
+		if pattern, err = chooseCollectibleAttribute(ctx, tx, "star_gift_collectible_patterns", revisionID); err != nil {
+			return 0, 0, err
+		}
+	}
+	return backdrop, pattern, nil
+}
+
+// wipoCraftPick returns an inherited attribute id, or 0 for "any attribute of the collection".
+func wipoCraftPick(values []int64, draw func(int) (int, error)) (int64, error) {
+	n := len(values)
+	if n == 0 || n > len(wipoCraftAttributePermilles) {
+		return 0, nil
+	}
+	counts := make(map[int64]int, n)
+	order := make([]int64, 0, n)
+	for _, v := range values {
+		if v == 0 {
+			continue
+		}
+		if counts[v] == 0 {
+			order = append(order, v)
+		}
+		counts[v]++
+	}
+	if len(order) == 0 {
+		return 0, nil
+	}
+	roll, err := draw(1000)
+	if err != nil {
+		return 0, fmt.Errorf("draw craft attribute: %w", err)
+	}
+	row := wipoCraftAttributePermilles[n-1]
+	acc := 0
+	for _, v := range order {
+		chance := 1000
+		if k := counts[v]; k <= len(row) {
+			chance = row[k-1]
+		}
+		acc += chance
+		if roll < acc {
+			return v, nil
+		}
+	}
+	return 0, nil
+}
+''')
+print("крафт: фон и узор по шансам из приложения")
+print("патч 11 декабря: применён")

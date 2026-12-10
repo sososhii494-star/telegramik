@@ -1934,9 +1934,6 @@ def import_pack(chat_id, name):
     for i, sk in enumerate(stickers):
         if added >= 120:
             break
-        if sk.get("is_video"):
-            skipped_video += 1
-            continue
         try:
             data = tg_file(sk["file_id"])
         except Exception as e:
@@ -1944,7 +1941,7 @@ def import_pack(chat_id, name):
         if not data:
             failed += 1
             continue
-        fname = "%d.%s" % (i, "tgs" if sk.get("is_animated") else "webp")
+        fname = "%d.%s" % (i, "webm" if sk.get("is_video") else "tgs" if sk.get("is_animated") else "webp")
         emo = sk.get("emoji") or "⭐"
         if set_id is None:
             for attempt in range(5):
@@ -1975,7 +1972,7 @@ def import_pack(chat_id, name):
         if (i + 1) % 5 == 0:
             progress(em("msg.ask") + "<b>Загружаю «%s»:</b> %d из %d" % (esc(title), i + 1, len(stickers)))
     if not set_id:
-        return progress(em("msg.err") + "<b>Не удалось загрузить пак.</b>\n" + esc(last_err or "нет подходящих файлов (видео-паки не поддерживаются)"))
+        return progress(em("msg.err") + "<b>Не удалось загрузить пак.</b>\n" + esc(last_err or "нет подходящих файлов"))
     link = "%s/%s/%s" % (PUBLIC_URL, "addemoji" if emoji_kind else "addstickers", short) if PUBLIC_URL else short
     tail = []
     if skipped_video:
@@ -3256,7 +3253,58 @@ def gram_move(src, dst, nano, title_src, title_dst, extra="", dst_nano=None):
 
 
 MA_ERRS = {"WIPO_NAME_TAKEN": "Это имя уже занято", "WIPO_GONE": "Объявление уже недоступно",
-           "WIPO_NOT_OWNER": "Это больше не твой актив"}
+           "WIPO_NOT_OWNER": "Это больше не твой актив", "WIPO_NOSTARS": "Недостаточно звёзд"}
+
+# ---------- обмен GRAM <-> звёзды ----------
+# 1 GRAM = 1000 звёзд при покупке звёзд; 1 звезда = 0.0009 GRAM при продаже звёзд.
+# Круг GRAM -> звёзды -> GRAM теряет 10%, поэтому бесконечного роста баланса нет.
+EX_STARS_PER_GRAM = 1000
+EX_NANO_PER_STAR = 900000
+
+
+def parse_gram_nano(raw):
+    s = str(raw or "").strip().replace(" ", "").replace(",", ".")
+    whole, _, frac = s.partition(".")
+    if not whole.isdigit() or (frac and not frac.isdigit()) or len(frac) > 9:
+        raise MAErr("Укажи сумму числом, до 9 знаков после запятой")
+    return int(whole) * 1000000000 + int((frac + "000000000")[:9])
+
+
+def stars_of(uid):
+    return int(qone("SELECT COALESCE((SELECT balance FROM stars_balances WHERE user_id=%d),0)" % uid) or 0)
+
+
+def exchange(uid, direction, raw):
+    if direction == "buy":
+        nano = parse_gram_nano(raw)
+        if nano <= 0:
+            raise MAErr("Сумма должна быть больше нуля")
+        stars = nano * EX_STARS_PER_GRAM // 1000000000
+        if stars <= 0:
+            raise MAErr("Минимум 0.001 GRAM")
+        if nano > balance(uid):
+            raise MAErr("Недостаточно GRAM на балансе")
+        extra = ("INSERT INTO stars_balances(user_id,balance,granted,updated_at) VALUES (%d,0,false,now()) ON CONFLICT (user_id) DO NOTHING;\n"
+                 "UPDATE stars_balances SET balance=balance+%d,updated_at=now() WHERE user_id=%d;\n"
+                 "INSERT INTO stars_transactions(user_id,peer_type,peer_id,amount,reason,title,description,date)\n"
+                 "VALUES (%d,'user',%d,%d,'adjust',%s,'',extract(epoch from now())::int);\n"
+                 % (uid, stars, uid, uid, uid, stars, lit("Обмен GRAM на звёзды")))
+        gram_move(uid, 0, nano, "Обмен GRAM на звёзды", "Обмен GRAM на звёзды", extra)
+    elif direction == "sell":
+        s = str(raw or "").strip()
+        if not s.isdigit() or int(s) <= 0:
+            raise MAErr("Укажи целое число звёзд")
+        stars = int(s)
+        nano = stars * EX_NANO_PER_STAR
+        extra = ("UPDATE stars_balances SET balance=balance-%d,updated_at=now() WHERE user_id=%d AND balance>=%d;\n"
+                 "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOSTARS'; END IF;\n"
+                 "INSERT INTO stars_transactions(user_id,peer_type,peer_id,amount,reason,title,description,date)\n"
+                 "VALUES (%d,'user',%d,%d,'adjust',%s,'',extract(epoch from now())::int);\n"
+                 % (stars, uid, stars, uid, uid, -stars, lit("Обмен звёзд на GRAM")))
+        gram_move(0, uid, nano, "Обмен звёзд на GRAM", "Обмен звёзд на GRAM", extra)
+    else:
+        raise MAErr("Неизвестный тип обмена")
+    return {"balance": str(balance(uid)), "stars": str(stars_of(uid))}
 
 
 def balance(uid):
@@ -3954,6 +4002,8 @@ def ma_api(uid, tgu, path, body):
     r_ = shop_api(uid, tgu, path, body)
     if r_ is not None:
         return r_
+    if path == "exchange":
+        return exchange(uid, str(body.get("dir", "")), body.get("amount", ""))
     if path == "rent_take":
         return {"until": rent_take(uid, int(body.get("id") or 0), body.get("days", 1)), "balance": str(balance(uid))}
     raise MAErr("Неизвестный запрос")
@@ -4148,7 +4198,7 @@ def miniapp_keeper():
 
 def rating_recompute_all():
     """один раз после обновления: пересчитать рейтинг всем — кто уже тратил звёзды, сразу получит уровень"""
-    if STATEDATA.get("rating_v3_done"):
+    if STATEDATA.get("rating_v4_done"):
         return
     time.sleep(60)
     try:
@@ -4165,7 +4215,7 @@ def rating_recompute_all():
     log("rating recompute all: %d of %d" % (okn, len(ids)))
     if okn:
         with LOCK:
-            STATEDATA["rating_v3_done"] = True
+            STATEDATA["rating_v4_done"] = True
             save_state(STATEDATA)
 
 

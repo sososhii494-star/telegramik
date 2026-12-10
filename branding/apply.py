@@ -4,7 +4,7 @@
 
 Делает:
   * имя приложения -> WipoGram, иконка -> branding/AppIcon.png
-  * адрес сервера -> WIPO_SERVER_IP:WIPO_SERVER_PORT (по умолчанию 2.26.81.136:2398)
+  * адрес сервера -> WIPO_SERVER_IP:WIPO_SERVER_PORT (IP — из секрета SERVER_IP в GitHub)
   * RSA-ключ сервера -> branding/server_rsa.pub
   * исправление сборки TDLib (C++ под iOS arm64)
   * патчи из patches/*.patch
@@ -12,8 +12,11 @@
 import glob, json, os, re, shutil, subprocess, sys
 
 APP_NAME = "WipoGram"
-SERVER_IP = os.environ.get("WIPO_SERVER_IP") or "2.26.81.136"
+SERVER_IP = (os.environ.get("WIPO_SERVER_IP") or "").strip()
 SERVER_PORT = os.environ.get("WIPO_SERVER_PORT") or "2398"
+if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", SERVER_IP):
+    print("ОШИБКА: не задан секрет SERVER_IP (GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret)")
+    sys.exit(1)
 ROOT = os.getcwd()
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICON = os.path.join(HERE, "AppIcon.png")
@@ -70,7 +73,7 @@ def patch_server():
     if k == 0:
         die("не нашёл порт 443 у seed-адресов в Network.swift")
     write(path, s)
-    print(f"сервер: {SERVER_IP}:{SERVER_PORT}")
+    print(f"сервер: (IP скрыт):{SERVER_PORT}")
 
 
 def objc_key_literal(pem):

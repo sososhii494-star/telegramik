@@ -3,7 +3,7 @@
 
 Запускается из корня репозитория Telegram Android (так делает build-apk.yml).
 Переменные окружения:
-  WIPO_SERVER_IP    IP сервера (по умолчанию 2.26.81.136)
+  WIPO_SERVER_IP    IP сервера (секрет SERVER_IP в GitHub)
   WIPO_SERVER_PORT  MTProto-порт (по умолчанию 2398)
   WIPO_PACKAGE      имя пакета (по умолчанию com.wipogram.app)
   WIPO_APP_NAME     название (по умолчанию WipoGram)
@@ -13,8 +13,11 @@ import base64, glob, hashlib, json, os, re, sys
 
 ROOT = os.getcwd()
 BRANDING = os.path.join(ROOT, "branding")
-SERVER_IP = os.environ.get("WIPO_SERVER_IP", "2.26.81.136").strip()
+SERVER_IP = os.environ.get("WIPO_SERVER_IP", "").strip()
 SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
+if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", SERVER_IP):
+    print("ОШИБКА: не задан секрет SERVER_IP (GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret)")
+    sys.exit(1)
 PACKAGE = os.environ.get("WIPO_PACKAGE", "com.wipogram.app").strip()
 APP_NAME = os.environ.get("WIPO_APP_NAME", "WipoGram").strip()
 ABIS = ["armeabi-v7a", "arm64-v8a"]   # x86 для телефонов не нужен, а сборку удваивает
@@ -109,7 +112,7 @@ def patch_datacenters():
     if re.search(r'"(149\.154|91\.108|95\.161)\.', block):
         die("ConnectionsManager.cpp: остались адреса Telegram")
     write(p, s[:start] + block + s[end:])
-    print("адреса DC -> %s:%d (ipv4 %d, ipv6 удалено %d)" % (SERVER_IP, SERVER_PORT, n4, n6))
+    print("адреса DC -> сервер (IP скрыт):%d (ipv4 %d, ipv6 удалено %d)" % (SERVER_PORT, n4, n6))
 
     # перебор портов 443/5222 при неудаче не нужен: на сервере открыт только наш порт
     p = "TMessagesProj/jni/tgnet/Datacenter.h"

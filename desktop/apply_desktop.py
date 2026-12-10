@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WipoGram Desktop: правки Telegram Desktop (tdesktop v7.4.7, протокол 234) под сервер WipoGram.
-  * все DC -> WIPO_SERVER_IP:WIPO_SERVER_PORT (по умолчанию 2.26.81.136:2398), IPv6 выключен;
+  * все DC -> WIPO_SERVER_IP:WIPO_SERVER_PORT (IP — из секрета SERVER_IP в GitHub), IPv6 выключен;
   * RSA-ключ сервера из branding/server_rsa.pub;
   * не ходит за «запасными» адресами настоящего Telegram (special config);
   * своё имя и своя папка данных («WipoGram Desktop») — не мешает обычному Telegram Desktop.
@@ -15,8 +15,11 @@ try:  # консоль Windows (cp1252) не умеет русский
 except Exception:  # noqa: BLE001
     pass
 
-SERVER_IP = os.environ.get("WIPO_SERVER_IP", "2.26.81.136").strip()
+SERVER_IP = os.environ.get("WIPO_SERVER_IP", "").strip()
 SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
+if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", SERVER_IP):
+    print("ОШИБКА: не задан секрет SERVER_IP (GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret)")
+    sys.exit(1)
 
 
 def die(msg):
@@ -90,7 +93,7 @@ def main():
     edit(ver, fix_ver)
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(branding, "links_domain.py"), root])
-    print("WipoGram Desktop: сервер %s:%d, ключ сервера, своё имя и папка данных" % (SERVER_IP, SERVER_PORT))
+    print("WipoGram Desktop: сервер (IP скрыт):%d, ключ сервера, своё имя и папка данных" % SERVER_PORT)
 
 
 if __name__ == "__main__":
