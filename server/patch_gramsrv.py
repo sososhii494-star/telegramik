@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-11c"
+WIPO_PATCH_VERSION = "2026-12-12"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2557,4 +2557,17 @@ _wipo_sub("internal/rpc/channels_invites.go", [(
     "		ParticipantsCount: res.Channel.ParticipantsCount,\n	}",
     "		ParticipantsCount: wipoBoostCount(res.Channel.ID, res.Channel.ParticipantsCount),\n	}")])
 print("накрутка подписчиков: включена")
+
+# 46. Android вылетал на экране «Баланс»/статистики канала: график с 0–1 точкой (новый канал)
+#     читается Android-клиентом за пределами массива. Меньше двух точек — «недостаточно данных».
+_wipo_sub("internal/rpc/stats.go", [(
+    """func (r *Router) statsGraph(days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {
+	graph := statsGraphJSON{""",
+    """func (r *Router) statsGraph(days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {
+	// WipoGram: Android indexes x[0] and xPercentage[1] unguarded — never ship fewer than 2 points.
+	if len(days) < 2 || len(series) == 0 {
+		return &tg.StatsGraphError{Error: "Not enough data to display."}
+	}
+	graph := statsGraphJSON{""")])
+print("графики статистики: защита Android от пустых данных")
 print("патч 11 декабря: применён")

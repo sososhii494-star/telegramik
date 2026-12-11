@@ -765,6 +765,127 @@ body:after{opacity:.06}
 .pstats{margin:0 0 12px!important;max-width:none!important}
 .pstats .stat{cursor:pointer}
 .gv-acts .ga span{font-size:12px}
+
+/* ===== кошелёк v2: профиль, плитки «Операции» и «Пополнить» ===== */
+.top .chip{flex:0 0 auto!important;width:auto!important;max-width:none!important;margin-left:auto!important}
+.top .chip,.schip{background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.13)!important;backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 6px 20px -8px rgba(0,0,0,.6)!important;border-radius:999px!important;color:#fff;padding:8px 13px!important}
+.wprof{border-radius:26px;padding:16px;background:linear-gradient(180deg,rgba(255,255,255,.075),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.1)}
+.wp-top{display:flex;align-items:center;gap:12px;min-width:0}
+.wp-ava{position:relative;width:58px;height:58px;flex:none;border-radius:16px;overflow:hidden;display:grid;place-items:center;background:linear-gradient(135deg,#3a7bff,#8b5cff);font-size:24px;font-weight:800}
+.wp-ava img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.wp-id{flex:1;min-width:0}
+.wp-name{font-size:20px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wp-ph{display:inline-block;margin-top:6px;padding:3px 9px;border-radius:9px;font-size:12.5px;font-weight:800;color:#ffd35c;background:rgba(255,196,0,.14);box-shadow:inset 0 0 0 1px rgba(255,200,40,.35);font-variant-numeric:tabular-nums}
+.wp-ph[hidden]{display:none}
+.wp-orders{flex:none;display:grid;grid-template-columns:auto auto;align-items:center;gap:0 10px;padding:9px 10px 9px 13px;border-radius:16px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);text-align:left}
+.wp-orders span{grid-column:1;font-size:12px;color:var(--tx3);font-weight:600}
+.wp-orders b{grid-column:1;display:flex;align-items:center;gap:5px;font-size:18px}
+.wp-orders b svg{width:15px;height:15px;opacity:.8}
+.wp-orders i{grid-column:2;grid-row:1/3;color:var(--tx3);display:flex}.wp-orders i svg{width:16px;height:16px}
+.wp-stats{display:grid;grid-template-columns:1.1fr .9fr 1.2fr;gap:8px;margin-top:16px}
+.wp-stats div{min-width:0}
+.wp-stats b{display:block;font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wp-stats span{font-size:12px;color:var(--tx3);font-weight:600}
+.wtiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.wt{position:relative;isolation:isolate;overflow:hidden;min-height:168px;border-radius:24px;padding:16px 12px 14px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:3px;text-align:center;color:#fff;transition:transform .15s}
+.wt:active{transform:scale(.97)}
+.wt b{font-size:17px;font-weight:800;letter-spacing:-.01em;position:relative}
+.wt small{font-size:12px;font-weight:700;opacity:.85;position:relative}
+.wt.ops{background:radial-gradient(120% 90% at 50% 120%,#1fd37a 0%,#0b7a45 42%,#06301d 100%);box-shadow:0 18px 40px -22px rgba(31,211,122,.9),inset 0 0 0 1px rgba(120,255,180,.22)}
+.dpat{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+.wt-dim{position:absolute;inset:0;z-index:-1;background:radial-gradient(90% 70% at 50% 38%,transparent 0%,rgba(0,0,0,.35) 70%),linear-gradient(180deg,rgba(0,0,0,.35),transparent 45%,rgba(0,0,0,.25))}
+.wt-ring{position:absolute;top:22px;left:50%;transform:translateX(-50%);width:58px;height:58px;border-radius:50%;display:grid;place-items:center;
+  background:rgba(255,255,255,.14);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.18),0 8px 24px -8px rgba(0,0,0,.5)}
+.wt-ring .gem{width:28px;height:28px;filter:brightness(0) invert(1) drop-shadow(0 2px 6px rgba(0,0,0,.3))}
+.wt-ring.sm{position:static;transform:none;width:48px;height:48px;flex:none;background:linear-gradient(135deg,#1fd37a,#0b7a45)}
+.wt-ring.sm .gem{width:24px;height:24px}
+.wt.gold{background:radial-gradient(120% 90% at 50% 115%,#ffe08a 0%,#f2b021 40%,#9a5a00 100%);color:#2a1700;box-shadow:0 18px 40px -22px rgba(255,190,40,.95),inset 0 0 0 1px rgba(255,236,170,.45)}
+.wt.gold small{opacity:.8}
+.wt-shine{position:absolute;inset:-40% -60%;z-index:-1;background:linear-gradient(115deg,transparent 40%,rgba(255,255,255,.35) 50%,transparent 60%);animation:shine 4.5s ease-in-out infinite}
+@keyframes shine{0%,60%{transform:translateX(-35%)}100%{transform:translateX(35%)}}
+.wt-duo{display:block;position:absolute;top:20px;left:50%;transform:translateX(-50%);width:76px;height:60px}
+.wt-duo .gem{position:absolute;width:42px;height:42px;border-radius:50%;padding:7px;background-origin:content-box;box-shadow:0 6px 18px -6px rgba(80,40,0,.6)}
+.wt-duo .lg-gram{left:2px;top:4px;background-color:#1b2433;box-shadow:0 0 0 3px #ffd766,0 6px 18px -6px rgba(80,40,0,.6)}
+.wt-duo .lg-star{right:2px;bottom:0;width:36px;height:36px;padding:6px;background-color:#2a1700;box-shadow:0 0 0 3px #ffd766,0 6px 18px -6px rgba(80,40,0,.6)}
+.wt-duo.lg{position:relative;top:0;left:0;transform:none;margin:4px auto 6px;width:96px;height:76px}
+.wt-duo.lg .lg-gram{width:54px;height:54px;padding:9px}.wt-duo.lg .lg-star{width:46px;height:46px;padding:8px}
+.opshead{display:flex;align-items:center;gap:12px;margin:4px 0 16px}
+.opshead>div{flex:1;min-width:0}.opshead h3{margin:0;font-size:22px}.opshead p{margin:2px 0 0;color:var(--tx3);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opscp{width:42px;height:42px;border-radius:14px;background:rgba(255,255,255,.08);display:grid;place-items:center}.opscp svg{width:18px;height:18px}
+.opsgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.opb{display:flex;flex-direction:column;align-items:flex-start;gap:12px;padding:16px;border-radius:20px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);text-align:left;transition:transform .15s,background .2s}
+.opb:active{transform:scale(.97);background:rgba(255,255,255,.1)}
+.opb span{width:40px;height:40px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#1fd37a,#0b8a4e);color:#fff}
+.opb span svg{width:20px;height:20px}
+.opb b{font-size:15px}
+.tuhead{text-align:center;margin-bottom:12px}.tuhead h3{margin:0;font-size:22px}.tuhead p{margin:4px 0 0;color:var(--tx3);font-size:13px}
+.turate{display:flex;align-items:center;justify-content:center;gap:6px;margin:12px auto 4px;padding:8px 14px;width:max-content;max-width:100%;border-radius:999px;font-size:13.5px;font-weight:700;
+  color:#ffd35c;background:rgba(255,196,0,.12);box-shadow:inset 0 0 0 1px rgba(255,200,40,.35)}
+.turate b{color:#fff}
+.tuhint{font-size:12.5px;color:var(--tx3);margin:6px 2px 0;font-weight:600}.tuhint.bad{color:var(--bad)}
+.btn.gold{background:linear-gradient(135deg,#ffd766,#f0a51c)!important;color:#2a1700!important;font-weight:800;box-shadow:0 10px 26px -12px rgba(255,190,40,.9)}
+.btn.gold:disabled{opacity:.45;box-shadow:none}
+@media (max-width:370px){.wp-stats b{font-size:15px}.wt{min-height:154px}.wt-ring{width:52px;height:52px}.wt b{font-size:15.5px}.wt small{font-size:11px}.wp-name{font-size:18px}.wp-ava{width:50px;height:50px}}
+@media (min-width:900px){.wt{min-height:190px}}
+
+/* ===== карточки, кнопки и категории v2 ===== */
+.ptile{min-width:0}.ptile b,.ptile span{overflow-wrap:anywhere}
+.grid:has(>.gcard){grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:10px!important}
+@media (min-width:600px){.grid:has(>.gcard){grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:12px!important}}
+@media (min-width:900px){.grid:has(>.gcard){grid-template-columns:repeat(5,minmax(0,1fr))!important}}
+@media (min-width:1200px){.grid:has(>.gcard){grid-template-columns:repeat(6,minmax(0,1fr))!important}}
+.gcard{padding:5px 5px 8px!important;border-radius:22px!important;background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.025))!important;
+  border:1px solid rgba(255,255,255,.1)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 14px 30px -20px rgba(0,0,0,.95)!important;
+  backdrop-filter:blur(14px) saturate(160%);-webkit-backdrop-filter:blur(14px) saturate(160%);transition:transform .15s,border-color .2s}
+.gcard:active{transform:scale(.97)}
+.gcard .tile{aspect-ratio:3/4!important;border-radius:17px!important;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)!important}
+.gcard .tile .lot{width:78%;height:62%}
+.gcard .tile.txt .tlogo{width:44%}
+.gcard .tpill{font-size:clamp(10px,2.9vw,14px);padding:5px 9px}
+.gcard .tsub{font-size:9px;bottom:6%}
+.gcard .gmeta{padding:7px 4px 0!important;min-height:0!important}
+.gcard .gmeta b{font-size:13px}.gcard .gmeta span{font-size:11px}
+.gcard .pbtn{margin:7px 0 0!important;padding:9px 4px!important;font-size:13px!important;border-radius:12px!important}
+.gcard .ribbon{transform:scale(.82);transform-origin:top right}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.025))!important;border:1px solid rgba(255,255,255,.1)!important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12)!important;border-radius:22px!important}
+.card .art{aspect-ratio:3/4!important;border-radius:18px 18px 0 0!important}
+/* категории (вкладки) — стекло */
+.seg2,.seg{background:rgba(255,255,255,.06)!important;border:1px solid rgba(255,255,255,.1)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)!important;
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);padding:4px!important}
+.seg2 button,.seg button{color:rgba(255,255,255,.72)!important;font-weight:800}
+.seg2 button.on,.seg button.on{background:linear-gradient(180deg,#fff,#e9eef7)!important;color:#05070c!important;box-shadow:0 6px 16px -8px rgba(255,255,255,.6)!important}
+.quick button{background:rgba(255,255,255,.06)!important;border:1px solid rgba(255,255,255,.12)!important;box-shadow:none!important;font-weight:800;transition:transform .12s,background .2s}
+.quick button:active{transform:scale(.95);background:rgba(255,255,255,.14)!important}
+/* донат: список покупок на кошельке */
+#wdon .list{background:transparent!important;box-shadow:none!important;border:0!important;display:grid;gap:8px;overflow:visible}
+#wdon .prow{border-radius:20px!important;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,.025))!important;
+  border:1px solid rgba(255,255,255,.1)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.1)!important;padding:12px!important;transition:transform .15s}
+#wdon .prow:active{transform:scale(.98)}
+#wdon .prow .pic{border-radius:15px!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 8px 18px -10px var(--c)!important}
+#wdon .prow .t b{font-size:15.5px}#wdon .prow .t span{font-size:12.5px;color:#aeb6c4}
+/* кнопки */
+.btn{transition:transform .12s,filter .2s}.btn:active{transform:scale(.97);filter:brightness(1.08)}
+.btn.sec{background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.12)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)!important;color:#fff!important}
+.btn.dng{background:rgba(255,77,106,.14)!important;color:#ff6b84!important;box-shadow:inset 0 0 0 1px rgba(255,77,106,.35)!important}
+/* статистика профиля — кнопки */
+.wp-stats button{text-align:left;padding:0;min-width:0;border-radius:12px;transition:opacity .15s}.wp-stats button:active{opacity:.6}
+.wp-stats button span{display:block}
+
+/* «Пополнить» — прозрачная, с разлетающимися логотипами GRAM */
+.wt.gold{background:linear-gradient(160deg,rgba(255,206,84,.24) 0%,rgba(255,170,30,.12) 45%,rgba(120,70,0,.18) 100%)!important;color:#fff!important;
+  border:1px solid rgba(255,214,110,.38);backdrop-filter:blur(18px) saturate(170%);-webkit-backdrop-filter:blur(18px) saturate(170%);
+  box-shadow:inset 0 1px 0 rgba(255,236,170,.35),0 18px 40px -24px rgba(255,190,40,.9)!important}
+.wt.gold small{color:#ffd35c;opacity:1}
+.wt.gold .wt-dim{background:radial-gradient(90% 70% at 50% 36%,transparent 0%,rgba(0,0,0,.22) 75%),linear-gradient(180deg,rgba(0,0,0,.18),transparent 50%,rgba(0,0,0,.2))}
+.wt.gold .wt-shine{opacity:.45}
+.gpat{position:absolute;inset:0;z-index:-2;pointer-events:none}
+.gpat .gem{position:absolute;height:auto;aspect-ratio:1;filter:brightness(0) invert(1)}
+.wt.ops{background:linear-gradient(160deg,rgba(40,220,130,.26) 0%,rgba(20,150,85,.14) 45%,rgba(0,60,30,.22) 100%)!important;
+  border:1px solid rgba(110,255,180,.32);backdrop-filter:blur(18px) saturate(170%);-webkit-backdrop-filter:blur(18px) saturate(170%);
+  box-shadow:inset 0 1px 0 rgba(170,255,210,.3),0 18px 40px -24px rgba(31,211,122,.9)!important}
+.wt.ops small{color:#7dffbf;opacity:1}
 </style>
 </head>
 <body>
@@ -918,7 +1039,7 @@ function shell(){
   const fnav = `<nav class="fnav">
     <button class="fbtn games" id="nav-games">${IC.games}<span>Игры</span></button>
     <div class="fpill">${[["wallet","Кошелёк",IC.wallet],["assets","Активы",IC.gift],["shop","Маркет",IC.shop],["rent","Аренда",IC.key],["leaders","Лидеры",IC.crown]].map(([k,t,i])=>`<button class="fit" data-tab="${k}">${i}<span>${t}</span></button>`).join("")}</div>
-    <button class="fbtn ava" data-tab="profile" id="nav-ava"><b>${ini}</b><img alt="" src="ava?s=${encodeURIComponent(TOKEN)}" onerror="this.remove()"></button>
+    <button class="fbtn ava" data-tab="profile" id="nav-ava"><b>${ini}</b><img alt="" src="${esc(myAva())}" onerror="avaFail(this)"></button>
   </nav>`;
   $("#root").innerHTML = `<div class="app"><nav class="side">${top}${schip}</nav><main>${top}
     ${["wallet","assets","shop","rent","leaders","profile"].map(k=>`<section class="view" id="v-${k}"></section>`).join("")}</main></div>${fnav}`;
@@ -934,7 +1055,7 @@ function go(tab, first){
   ({wallet:vWallet, assets:vAssets, shop:vShop, rent:vRent, leaders:vLeaders, profile:vProfile})[tab]();
   window.scrollTo({top:0});
 }
-function setBal(b){ S.me.balance=b; const c=$("#chipbal"); if(c) c.textContent=gram(b); if(S.tab==="wallet" && $("#herobal")) vWallet(); }
+function setBal(b){ S.me.balance=b; const c=$("#chipbal"); if(c) c.textContent=gram(b); }
 
 function cardHtml(m){
   const c=m.card||{}, w=m.wallet, bg=c.bg;
@@ -955,29 +1076,104 @@ function cardHtml(m){
       <div class="tag">#${esc(tag)}</div>
     </div></div>`;
 }
+function myAva(){ try{ const u=tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user; if(u&&u.photo_url) return u.photo_url; }catch(e){} return "ava?s="+encodeURIComponent(TOKEN); }
+function avaFail(img){ const own="ava?s="+encodeURIComponent(TOKEN); if(!img.dataset.f && img.getAttribute("src")!==own){ img.dataset.f=1; img.src=own; } else img.remove(); }
+function gramPat(){
+  const pts=[[8,10,15,-18,.16],[38,6,10,14,.10],[70,12,18,-8,.14],[90,30,11,22,.10],[14,40,12,26,.10],[52,34,9,-12,.08],[78,52,14,-20,.12],
+    [4,66,16,12,.12],[30,60,11,-26,.10],[60,70,13,8,.09],[88,74,17,-12,.14],[18,88,12,-6,.09],[46,90,16,18,.12],[74,94,10,-22,.08]];
+  return `<span class="gpat" aria-hidden="true">${pts.map(([x,y,w,r,o])=>`<i class="gem lg-gram" style="left:${x}%;top:${y}%;width:${w}%;transform:rotate(${r}deg);opacity:${o}"></i>`).join("")}</span>`;
+}
+function dollarPat(){
+  const pts=[[8,18,22,-18,.20],[34,8,14,12,.12],[58,22,26,-8,.16],[84,10,16,22,.10],[96,40,20,-24,.14],[16,52,15,28,.10],[44,46,30,10,.08],[70,56,18,-14,.14],
+    [6,86,26,16,.14],[30,78,18,-26,.12],[54,90,22,6,.10],[80,82,28,-10,.16],[100,96,14,30,.10],[22,112,16,-6,.08],[66,114,20,20,.12],[92,120,18,-20,.10]];
+  return `<svg class="dpat" viewBox="0 0 110 128" preserveAspectRatio="xMidYMid slice" aria-hidden="true">${pts.map(([x,y,f,r,o])=>
+    `<text x="${x}" y="${y}" font-size="${f}" fill="#fff" fill-opacity="${o}" transform="rotate(${r} ${x} ${y})" font-weight="800" font-family="-apple-system,Segoe UI,Roboto,sans-serif">$</text>`).join("")}</svg>`;
+}
 function vWallet(){
-  const m=S.me, w=m.wallet, a=S.assets;
-  const cnt = a ? [a.nfts.length, a.usernames.length, a.phones.length, [...a.nfts,...a.usernames,...a.phones].filter(x=>x.rented_out||x.for_rent).length] : ["…","…","…","…"];
+  const m=S.me, w=m.wallet, u=m.user, a=S.assets, ini=esc(((u.name||"?").trim()[0]||"?").toUpperCase());
+  const tag = w.name || u.username || u.name;
+  const pr=S.prof||{};
+  const rate=S.shop?S.shop.wstars_rate:100;
   $("#v-wallet").innerHTML = `<div class="walletgrid"><div>
-    ${cardHtml(m)}
-    <div class="actions">
-      <button class="act" id="a-send"><i>${IC.send}</i>Отправить</button>
-      <button class="act" id="a-recv"><i>${IC.recv}</i>Получить</button>
-      <button class="act" id="a-name"><i>${IC.tag}</i>${w.name?"Сменить имя":"Купить имя"}</button>
-      <button class="act" id="a-ex"><i>${IC.swap}</i>Обмен</button>
+    <div class="wprof">
+      <div class="wp-top">
+        <div class="wp-ava"><b>${ini}</b><img alt="" src="${esc(myAva())}" onerror="avaFail(this)"></div>
+        <div class="wp-id"><div class="wp-name">#${esc(tag)}</div><span class="wp-ph" id="wp-ph"${pr.phone?"":" hidden"}>${esc(pr.phone||"")}</span></div>
+        <button class="wp-orders" id="wp-orders"><span>Покупки</span><b><em id="wp-cnt">${pr.purchases!=null?pr.purchases:"…"}</em>${IC.bag}</b><i>${IC.chev}</i></button>
+      </div>
+      <div class="wp-stats">
+        <button data-g="nfts"><b id="wp-nft">${a?a.nfts.length:"…"}</b><span>NFT</span></button>
+        <button data-g="usernames"><b id="wp-un">${a?a.usernames.length:"…"}</b><span>Юзернеймы</span></button>
+        <button id="wp-idc"><b>${u.id}</b><span>Аккаунт ID</span></button>
+      </div>
+    </div>
+    <div class="wtiles">
+      <button class="wt ops" id="wt-ops">${dollarPat()}<span class="wt-dim"></span>
+        <span class="wt-ring"><i class="gem lg-gram"></i></span>
+        <b>Операции</b><small>Отправить · Получить · Обмен</small></button>
+      <button class="wt gold" id="wt-top">${gramPat()}<span class="wt-dim"></span><span class="wt-shine"></span>
+        <span class="wt-duo"><i class="gem lg-gram"></i><i class="gem lg-star"></i></span>
+        <b>Пополнить</b><small>1 ★ = ${S.shop?S.shop.gram_rate:1} GRAM или ${rate} ★</small></button>
     </div>
     </div>
     <div><h2 class="hrow">Донат <button class="more" id="w-all">Все ${IC.chev}</button></h2><div id="wdon"></div></div></div>`;
-  $("#cardqr").onclick = recvSheet;
-  mountAll($("#v-wallet"));
-  $("#a-send").onclick = sendSheet; $("#a-recv").onclick = recvSheet; $("#a-name").onclick = nameSheet; $("#a-ex").onclick = () => exchangeSheet("buy");
+  $("#wt-ops").onclick=opsSheet; $("#wt-top").onclick=()=>topupSheet("gram");
+  $("#wp-orders").onclick=()=>{ S.ptab="orders"; go("profile"); };
+  $("#v-wallet").querySelectorAll(".wp-stats [data-g]").forEach(b=>b.onclick=()=>{ S.aseg=b.dataset.g; go("assets"); });
+  $("#wp-idc").onclick=()=>copy(String(u.id));
+  if(!a) loadAssets().then(()=>{ const x=S.assets; if(!x) return; const n1=$("#wp-nft"), n2=$("#wp-un"); if(n1) n1.textContent=x.nfts.length; if(n2) n2.textContent=x.usernames.length; });
   $("#w-all").onclick=()=>go("shop");
-  loadShop().then(()=>{ const d=$("#wdon"); if(!d||!S.shop) return; d.innerHTML=`<div class="list">${shopItems().map((p,i)=>`<button class="row prow" data-p="${i}">
+  if(!S.prof) api("profile").then(p=>{ S.prof=p; const c=$("#wp-cnt"); if(c) c.textContent=p.purchases; const ph=$("#wp-ph"); if(ph&&p.phone){ ph.textContent=p.phone; ph.hidden=false; } }).catch(()=>{});
+  loadShop().then(()=>{ const d=$("#wdon"); if(!d||!S.shop) return;
+    const sm=$("#wt-top small"); if(sm) sm.textContent=`1 ★ = ${S.shop.gram_rate} GRAM или ${S.shop.wstars_rate} ★`;
+    d.innerHTML=`<div class="list">${shopItems().map((p,i)=>`<button class="row prow" data-p="${i}">
       <div class="pic" style="--c:${p.color}">${p.icon}</div><div class="t"><b>${p.title}</b><span>${p.sub}</span></div><span class="ppill">${p.from}</span></button>`).join("")}</div>`;
     d.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>shopItems()[+b.dataset.p].open()); });
-  if(!a) loadAssets().then(()=>{ if(S.tab==="wallet") vWallet(); });
 }
-
+function opsSheet(){
+  const w=S.me.wallet;
+  const ops=[["send","Отправить",IC.send,()=>sendSheet()],["recv","Получить",IC.recv,recvSheet],["name",w.name?"Сменить имя":"Купить имя",IC.tag,nameSheet],["ex","Обменять",IC.swap,()=>exchangeSheet("buy")]];
+  const sh=openSheet(`<div class="opshead"><span class="wt-ring sm"><i class="gem lg-gram"></i></span>
+      <div><h3>${gram(S.me.balance)} GRAM</h3><p>${esc(w.name||short(w.address))}</p></div>
+      <button class="opscp" id="ops-cp" aria-label="Скопировать адрес">${IC.copy}</button></div>
+    <div class="opsgrid">${ops.map(([k,t,i],n)=>`<button class="opb" data-o="${n}"><span>${i}</span><b>${t}</b></button>`).join("")}</div>`);
+  sh.querySelectorAll("[data-o]").forEach(b=>b.onclick=()=>ops[+b.dataset.o][3]());
+  $("#ops-cp",sh).onclick=()=>copy(w.address);
+}
+function topupSheet(kind){
+  const c=S.shop;
+  if(!c){ loadShop(true).then(()=>S.shop?topupSheet(kind):toast("Пополнение сейчас недоступно",1)); return; }
+  if(!c.on) return toast("Маркет временно закрыт",1);
+  const R={gram:{rate:+c.gram_rate||1,min:1,step:1,q:[10,100,500,1000],lbl:"Количество GRAM",ic:IC.gem,ok:"GRAM зачислены ✓"},
+           wstars:{rate:+c.wstars_rate||100,lbl:"Количество звёзд WipoGram",ic:IC.star,ok:"Звёзды зачислены ✓"}};
+  R.wstars.min=R.wstars.step=R.wstars.rate; R.wstars.q=[10,50,100,500].map(x=>x*R.wstars.rate);
+  const st={to:"me",target:"",kind:kind||"gram",amount:""};
+  const sh=openSheet(`<div class="tuhead"><span class="wt-duo lg"><i class="gem lg-gram"></i><i class="gem lg-star"></i></span>
+      <h3>Пополнить</h3><p>Оплата звёздами Telegram — зачисление сразу в WipoGram</p></div>
+    ${segHtml("tu-k",[["gram","GRAM"],["wstars","Звёзды WipoGram"]],st.kind)}
+    <div class="turate" id="tu-rate"></div>
+    ${recipientHtml()}
+    <div class="lbl2" id="tu-l"></div><div class="inp big"><span id="tu-ic"></span><input id="tu-a" inputmode="numeric" autocomplete="off"></div>
+    <div class="tuhint" id="tu-h"></div>
+    <div class="quick" id="tu-q"></div>
+    <button class="btn gold pay" id="p-pay" disabled>Оплатить</button><div class="pnote" id="p-note"></div>`);
+  const valid=()=>{ const r=R[st.kind], a=+st.amount, max=st.kind==="gram"?1000000:r.rate*100000; return a>=r.min && a<=max && a%r.step===0; };
+  const upd=quoteLoop(sh,()=>{ if(st.to==="other"&&!st.target) return null; if(!st.amount||!valid()) return null;
+    return {product:st.kind,amount:st.amount,to:st.to,target:tgtVal(st)}; });
+  const draw=()=>{ const r=R[st.kind];
+    $("#tu-rate",sh).innerHTML = st.kind==="gram" ? `1 <i class="gem lg-star"></i> Telegram = <b>${r.rate} GRAM</b>` : `1 <i class="gem lg-star"></i> Telegram = <b>${r.rate.toLocaleString("ru-RU")} звёзд</b> WipoGram`;
+    $("#tu-l",sh).textContent=r.lbl; $("#tu-ic",sh).innerHTML=r.ic;
+    $("#tu-h",sh).textContent = st.kind==="gram" ? "От 1 GRAM" : `Кратно ${r.step.toLocaleString("ru-RU")}`;
+    $("#tu-q",sh).innerHTML=r.q.map(x=>`<button data-a="${x}">${x.toLocaleString("ru-RU")}</button>`).join("");
+    $("#tu-q",sh).querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>{ st.amount=b.dataset.a; $("#tu-a",sh).value=st.amount; haptic(); hint(); upd(); });
+    st.amount=String(r.q[1]); $("#tu-a",sh).value=st.amount; hint(); upd(); };
+  const hint=()=>{ const h=$("#tu-h",sh), r=R[st.kind]; if(!st.amount){ h.classList.remove("bad"); return; } h.classList.toggle("bad", !valid()); };
+  bindSeg(sh,"tu-k",v=>{ st.kind=v; draw(); });
+  bindRecipient(sh,st,upd);
+  $("#tu-a",sh).oninput=e=>{ st.amount=e.target.value.replace(/\D/g,"").slice(0,9); e.target.value=st.amount; hint(); upd(); };
+  $("#p-pay",sh).onclick=()=>shopPay(sh,{product:st.kind,amount:st.amount,to:st.to,target:tgtVal(st)},R[st.kind].ok);
+  draw();
+}
 function nftArt(n, cls="art"){
   const c1=hex(n.c1), c2=hex(n.c2), c3=hex(n.c3);
   return `<div class="${cls}" style="background:radial-gradient(circle at 50% 45%,${c1} 0%,${c2} 80%)">${patHtml(n.pattern_id,c3,"art",.32)}<div class="lot" data-model="${n.model_id}"></div></div>`;
@@ -1114,7 +1310,7 @@ function recipientHtml(){ return `<div class="lbl2">Получатель</div>${
   <div id="p-who" class="who2"></div>`; }
 function bindRecipient(sh, st, upd){
   const who=$("#p-who",sh), me=S.me.user;
-  const showMe=()=>who.innerHTML=`<span class="oav"><b>${esc((me.name||"?")[0].toUpperCase())}</b><img alt="" src="ava?s=${encodeURIComponent(TOKEN)}" onerror="this.remove()"></span><div><b>${esc(me.name)}</b><span>${me.username?"@"+esc(me.username)+" · ":""}ID ${me.id}</span></div>`;
+  const showMe=()=>who.innerHTML=`<span class="oav"><b>${esc((me.name||"?")[0].toUpperCase())}</b><img alt="" src="${esc(myAva())}" onerror="avaFail(this)"></span><div><b>${esc(me.name)}</b><span>${me.username?"@"+esc(me.username)+" · ":""}ID ${me.id}</span></div>`;
   showMe();
   bindSeg(sh,"p-to",v=>{ st.to=v; $("#p-tgt",sh).style.display=v==="other"?"":"none"; if(v==="me") showMe(); else who.innerHTML=""; upd(); });
   let t; $("#p-tgv",sh).oninput=e=>{ st.target=e.target.value.trim(); clearTimeout(t); who.innerHTML="";
@@ -1235,7 +1431,7 @@ function vLeaders(){
 function vProfile(){
   const v=$("#v-profile"), u=S.me.user, w=S.me.wallet, ini=esc(((u.name||"?").trim()[0]||"?").toUpperCase());
   S.ptab=S.ptab||"orders";
-  v.innerHTML=`<div class="pcard"><div class="pava"><b>${ini}</b><img alt="" src="ava?s=${encodeURIComponent(TOKEN)}" onerror="this.remove()"></div>
+  v.innerHTML=`<div class="pcard"><div class="pava"><b>${ini}</b><img alt="" src="${esc(myAva())}" onerror="avaFail(this)"></div>
     <h3>${esc(u.name)}</h3><div class="ptags">${u.username?`<span>@${esc(u.username)}</span>`:""}<span id="pph"></span></div>
     <div class="pst"><div><b>${gram(S.me.balance)}</b><span>GRAM</span></div><div><b id="pcnt">…</b><span>Покупок</span></div><div><b>${u.id}</b><span>ID</span></div></div></div>
     <div class="stats pstats" id="pstats"></div>
@@ -1412,7 +1608,7 @@ function kindOf(seg){ return seg==="nfts"?"nft":seg==="usernames"?"username":"ph
 function assetSheet(seg, x){
   const kind=kindOf(seg), w=S.me.wallet;
   const rr = x.rental && x.rental.status==="rented" ? x.rental : null;
-  const meAva = `<span class="oav"><b>${esc(((S.me.user.name||"?")[0]||"?").toUpperCase())}</b><img alt="" src="ava?s=${encodeURIComponent(TOKEN)}" onerror="this.remove()"></span>`;
+  const meAva = `<span class="oav"><b>${esc(((S.me.user.name||"?")[0]||"?").toUpperCase())}</b><img alt="" src="${esc(myAva())}" onerror="avaFail(this)"></span>`;
   const me = `${meAva}<span class="lnk">${esc(S.me.user.name||"ты")}</span>`;
   const chainOwner = v => `<span class="lnk mono">${esc(v.length>26?short(v):v)}</span>`;
   const rows=[];

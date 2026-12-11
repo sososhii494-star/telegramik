@@ -4452,7 +4452,7 @@ def ma_input(chat_id, msg, p, text):
 #           МАГАЗИН (донат) за настоящие звёзды Telegram — GRAM, верификация, SCAM,
 #           NFT-номера +888, NFT-юзернеймы. Оплата: createInvoiceLink (XTR) + openInvoice.
 # =====================================================================================
-SHOP_DEFAULT = {"gram_rate": 1, "verif": 80, "verif_channel": 80, "scam": 15, "num_short": 75, "num_std": 40, "num_custom": 100,
+SHOP_DEFAULT = {"gram_rate": 1, "wstars_rate": 100, "verif": 80, "verif_channel": 80, "scam": 15, "num_short": 75, "num_std": 40, "num_custom": 100,
                 "un4": 50, "un5": 20, "on": True}
 SHOP_SCHEMA = """
 CREATE TABLE IF NOT EXISTS wipo_shop_orders(id bigserial PRIMARY KEY, user_id bigint NOT NULL, tg_id bigint NOT NULL,
@@ -4498,7 +4498,7 @@ def shop_verifiers():
 def shop_catalog():
     c = shop_cfg()
     vs = shop_verifiers()
-    return {"on": bool(c["on"]), "gram_rate": c["gram_rate"], "verifiers": vs, "verif_channel": int(c["verif_channel"]),
+    return {"on": bool(c["on"]), "gram_rate": c["gram_rate"], "wstars_rate": int(c["wstars_rate"]), "verifiers": vs, "verif_channel": int(c["verif_channel"]),
             "scam": int(c["scam"]), "num": {"short": int(c["num_short"]), "std": int(c["num_std"]), "custom": int(c["num_custom"])},
             "un": {"4": int(c["un4"]), "5": int(c["un5"])}}
 
@@ -4537,10 +4537,16 @@ def shop_quote(uid, b):
     target = uid if to_me else resolve_to(b.get("target", ""))
     if prod == "gram":
         amount = int(re.sub(r"\D", "", str(b.get("amount") or "0")) or 0)
-        if amount < 10 or amount > 1_000_000:
-            raise MAErr("От 10 до 1 000 000 GRAM")
+        if amount < 1 or amount > 1_000_000:
+            raise MAErr("От 1 до 1 000 000 GRAM")
         stars = max(1, -(-amount // max(1, int(c["gram_rate"]))))
         return prod, {"target": target, "amount": amount}, "%s GRAM" % "{:,}".format(amount).replace(",", " "), stars
+    if prod == "wstars":
+        rate = max(1, int(c["wstars_rate"]))
+        amount = int(re.sub(r"\D", "", str(b.get("amount") or "0")) or 0)
+        if amount < rate or amount > rate * 100000 or amount % rate:
+            raise MAErr("Кратно %d, от %d до %s" % (rate, rate, "{:,}".format(rate * 100000).replace(",", " ")))
+        return prod, {"target": target, "amount": amount}, "%s звёзд WipoGram" % "{:,}".format(amount).replace(",", " "), amount // rate
     if prod == "verif":
         vs = shop_verifiers()
         i = int(b.get("v") or 0)
@@ -4622,6 +4628,18 @@ def shop_fulfill(oid):
         if o["product"] == "gram":
             gram_move(0, int(p["target"]), int(p["amount"]) * 10**9, "", "Покупка GRAM за звёзды")
             res = "Зачислено %s GRAM" % p["amount"]
+        elif o["product"] == "wstars":
+            t_, a_ = int(p["target"]), int(p["amount"])
+            sql("""BEGIN;
+INSERT INTO stars_balances(user_id,balance,granted,updated_at) VALUES (%(u)d,0,false,now()) ON CONFLICT (user_id) DO NOTHING;
+UPDATE stars_balances SET balance=balance+%(a)d,updated_at=now() WHERE user_id=%(u)d;
+INSERT INTO stars_transactions(user_id,peer_type,peer_id,amount,reason,title,description,date)
+VALUES (%(u)d,'user',%(u)d,%(a)d,'adjust',%(t)s,'',extract(epoch from now())::int);
+COMMIT;""" % {"u": t_, "a": a_, "t": lit("Пополнение звёзд")})
+            if not qone("SELECT 1 FROM stars_transactions WHERE user_id=%d AND amount=%d AND title=%s AND date > extract(epoch from now())::int-120"
+                        % (t_, a_, lit("Пополнение звёзд"))):
+                raise MAErr("звёзды не зачислились")
+            res = "Зачислено %s звёзд" % "{:,}".format(a_).replace(",", " ")
         elif o["product"] == "verif":
             v = (STATEDATA.get("verifiers") or [])[int(p["v"])]
             for old in sql("SELECT verifier_bot_id FROM custom_verifications WHERE peer_type=%s AND peer_id=%d" % (lit(p["peer_type"]), int(p["peer_id"]))):
@@ -4791,7 +4809,7 @@ WHERE user_id=%d AND status<>'pending' ORDER BY id DESC LIMIT 100""" % uid)
 
 
 # ---------- админка: цены магазина ----------
-SHOP_FIELDS = {"gram_rate": "Сколько GRAM за 1 ⭐", "verif": "Верификация аккаунта, ⭐ (по умолчанию)", "verif_channel": "Верификация канала, ⭐",
+SHOP_FIELDS = {"gram_rate": "Сколько GRAM за 1 ⭐", "wstars_rate": "Сколько звёзд WipoGram за 1 ⭐", "verif": "Верификация аккаунта, ⭐ (по умолчанию)", "verif_channel": "Верификация канала, ⭐",
                "scam": "Заявка на метку SCAM, ⭐", "num_short": "Короткий номер +888 XXXX, ⭐", "num_std": "Стандартный +888 XXXX XXXX, ⭐",
                "num_custom": "Свой номер +888…, ⭐", "un4": "Юзернейм из 4 символов, ⭐", "un5": "Юзернейм 5+ символов, ⭐"}
 

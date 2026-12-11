@@ -280,6 +280,45 @@ def patch_wallet_card():
     print("карта Money: до 5 NFT, цвет от любого NFT")
 
 
+def patch_channel_reactions():
+    # премиум-реакции (кастомные эмодзи) на постах каналов — как в группах
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Components/ReactionsContainerLayout.java"
+    s = read(p)
+    if "WipoGram: custom reactions in channels" in s:
+        return
+    old = "if (chat != null && !ChatObject.isChannelAndNotMegaGroup(chat)) {"
+    if s.count(old) != 1:
+        die("ReactionsContainerLayout: реакции в каналах — шаблон найден %d раз" % s.count(old))
+    s = s.replace(old, "if (chat != null) { // WipoGram: custom reactions in channels")
+    write(p, s)
+    print("премиум-реакции в каналах: включены")
+
+
+def patch_stats_crash():
+    # битые/короткие графики статистики больше не роняют приложение (экран «Баланс» канала)
+    p = "TMessagesProj/src/main/java/org/telegram/ui/StatisticActivity.java"
+    s = read(p)
+    if "WipoGram: bad graph" in s:
+        return
+    old = """            } catch (JSONException e) {
+                e.printStackTrace();
+                return null;
+            }
+        } else if (graph instanceof TL_stats.TL_statsGraphAsync) {"""
+    if s.count(old) != 1:
+        die("StatisticActivity: график — шаблон найден %d раз" % s.count(old))
+    s = s.replace(old, """            } catch (JSONException e) {
+                e.printStackTrace();
+                return null;
+            } catch (RuntimeException e) { // WipoGram: bad graph
+                FileLog.e(e);
+                return null;
+            }
+        } else if (graph instanceof TL_stats.TL_statsGraphAsync) {""")
+    write(p, s)
+    print("графики статистики: защита от вылета")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -292,6 +331,8 @@ if __name__ == "__main__":
     patch_icon()
     patch_verification_bar()
     patch_wallet_card()
+    patch_channel_reactions()
+    patch_stats_crash()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
     print("готово")
