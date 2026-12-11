@@ -1130,8 +1130,8 @@ async function shopPay(sh, body, okText){
     const r=await api("shop_buy", body);
     tg.openInvoice(r.link, async status=>{
       if(status==="paid"){ toast("Оплачено ⭐ Выполняю…");
-        for(let i=0;i<20;i++){ await new Promise(r_=>setTimeout(r_,1500)); try{ const o=await api("shop_order",{id:r.order});
-          if(o.status!=="paid"&&o.status!=="pending"){ closeSheet(); toast(o.status==="done"?(o.result||okText||"Готово ✓"):o.status==="review"?"Заявка отправлена на проверку":o.status_text, o.status==="failed"||o.status==="refunded"); await refresh(); S.assets=null; S.history=null; if(S.tab==="wallet") vWallet(); return; } }catch(e){} }
+        for(let i=0;i<40;i++){ await new Promise(r_=>setTimeout(r_,1500)); try{ const o=await api("shop_order",{id:r.order});
+          if(!["paid","pending","working"].includes(o.status)){ closeSheet(); const bad=o.status==="failed"||o.status==="refunded"; toast(o.status==="done"?(o.result||okText||"Готово ✓"):o.status==="review"?"Заказ на проверке у администратора":(o.result||o.status_text||"Готово"), bad); await refresh(); S.assets=null; S.history=null; if(S.tab==="wallet") vWallet(); return; } }catch(e){} }
         toast("Оплата прошла, заказ выполняется — статус в «Мои покупки»");
       } else if(status==="failed") toast("Оплата не прошла",1);
     });
@@ -1325,8 +1325,8 @@ function sendSheet(prefill){
     setBal(r.balance); S.history=null; closeSheet(); toast("Отправлено "+am+" GRAM"); if(S.tab==="wallet") vWallet();
   });
 }
-/* обмен GRAM <-> звёзды: 1 GRAM = 1000 звёзд, 1 звезда = 0.0009 GRAM (круг теряет 10%) */
-const EX_STARS_PER_GRAM = 1000n, EX_NANO_PER_STAR = 900000n;
+/* обмен GRAM <-> звёзды: 1 GRAM = 100 звёзд, 1 звезда = 0.009 GRAM (круг теряет 10%) */
+const EX_STARS_PER_GRAM = 100n, EX_NANO_PER_STAR = 9000000n;
 function parseGramNano(raw){
   const s=String(raw||"").trim().replace(/\s/g,"").replace(",",".");
   if(!/^\d+(\.\d{0,9})?$/.test(s)) return null;
@@ -1341,7 +1341,7 @@ function exchangeSheet(dir="buy"){
     <label class="field"><span id="x-lbl"></span><div class="inp"><input id="x-am" inputmode="decimal" placeholder="0" autocomplete="off"><em id="x-unit"></em></div></label>
     <div class="note" id="x-av"></div>
     <div class="total"><span>Получишь</span><span id="x-pv">0</span></div>
-    <div class="note">Курс: 1 GRAM = 1 000 звёзд · 1 звезда = 0.0009 GRAM</div>
+    <div class="note">Курс: 1 GRAM = 100 звёзд · 1 звезда = 0.009 GRAM</div>
     <button class="btn pri" id="x-go">Обменять</button>`);
   let d=dir;
   const paint=()=>{

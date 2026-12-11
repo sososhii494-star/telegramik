@@ -871,6 +871,7 @@ def gift_list(chat_id, page, message_id=None):
                   [btn("Какие подарки крафтятся", "gcr", "g.cleanup")],
                   [btn("Выровнять маркет подарков", "gal", "g.cleanup", "primary")],
                   [btn("Остаток / убрать подарок по названию", "gstk", "g.cleanup")],
+                  [btn("Количество всем подаркам сразу", "gstall", "g.cleanup", "primary")],
                   [btn("Удалить ВСЕ подарки из магазина", "gda", "g.cleanup", "danger")], [back()]])
     PENDING[chat_id] = {"kind": "gift_search", "target": "card"}
     screen(chat_id, "%s<b>Подарки</b> (всего %d, в продаже %d)\nНажми на подарок или <b>напиши название</b> для поиска:"
@@ -1144,6 +1145,13 @@ def on_callback(cq):
             fake = not fake
         ok, err = act("/v1/channels/set-flags", {"channel_id": n(0), "scam": scam, "fake": fake})
         return channel_card(chat_id, n(0), mid, "" if ok else "<b>Ошибка:</b> " + esc(err))
+    if a == "cfk":
+        cur = fake_subs(n(0))
+        return ask(chat_id, "fake_subs", "<b>Накрутка подписчиков</b>\nСейчас накручено: <b>+%d</b>.\n\n"
+                   "Напиши, сколько подписчиков <b>добавить к настоящим</b> — это число увидят все "
+                   "(шапка канала, профиль, превью по ссылке). Например <code>10000</code>.\n"
+                   "<code>0</code> — убрать накрутку. Настоящие подписчики не меняются, обновится за 20 секунд." % cur,
+                   mid, cid=n(0))
     if a == "cb":
         return ask(chat_id, "boosts", "<b>Бусты (голоса)</b>\nСколько бустов добавить каналу/чату? Например <code>50</code>.\n"
                    "Уровень канала растёт сразу (обновление до 10 секунд).", mid, cid=n(0))
@@ -1587,6 +1595,35 @@ COMMIT;""" % {"g": n(0)})
         return gift_list(chat_id, n(0), mid)
     if a == "gstk":
         return ask(chat_id, "stock_name", "<b>Какой подарок?</b>\nНапиши название (или часть названия):", mid)
+    if a == "gstall":
+        cnt = int((sql("SELECT count(*) FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id "
+                       "WHERE c.enabled AND NOT r.auction") or ["0"])[0])
+        return ask(chat_id, "stock_all", "<b>Количество всем подаркам сразу</b>\nПодарков в магазине: <b>%d</b> (аукционы не трогаю).\n\n"
+                   "Напиши:\n• <b>число</b> — сколько штук каждого подарка будет в продаже (0 — все распроданы);\n"
+                   "• <b>безлимит</b> — продавать без ограничения." % cnt, mid)
+    if a in ("gsta", "gstu"):
+        where = "c.active_revision_id=r.id AND c.enabled AND NOT r.auction"
+        if a == "gstu":
+            sql("""BEGIN;
+UPDATE star_gift_catalog_revisions r SET limited=false, sold_out=false, availability_total=0
+FROM star_gift_catalog c WHERE %(w)s;
+UPDATE star_gift_catalog c SET availability_remains=0, updated_at=now()
+FROM star_gift_catalog_revisions r WHERE %(w)s;
+COMMIT;""" % {"w": where})
+            log("gifts stock all", "unlimited")
+            return done(chat_id, "Готово: все подарки в магазине продаются <b>без лимита</b>.", kb([back("gl:0")]), mid)
+        n_ = n(0)
+        sql("""BEGIN;
+UPDATE star_gift_catalog_revisions r SET limited=true, availability_total=GREATEST(r.availability_total, %(n)d, 1), sold_out=(%(n)d=0)
+FROM star_gift_catalog c WHERE %(w)s;
+UPDATE star_gift_catalog c SET availability_remains=%(n)d,
+  first_sale_date=CASE WHEN c.first_sale_date>0 THEN c.first_sale_date ELSE EXTRACT(EPOCH FROM now())::int END,
+  last_sale_date=CASE WHEN %(n)d=0 THEN EXTRACT(EPOCH FROM now())::int ELSE c.last_sale_date END,
+  updated_at=now()
+FROM star_gift_catalog_revisions r WHERE %(w)s;
+COMMIT;""" % {"n": n_, "w": where})
+        log("gifts stock all", n_)
+        return done(chat_id, "Готово: у каждого подарка в магазине теперь <b>%d шт.</b> в продаже." % n_, kb([back("gl:0")]), mid)
     if a == "gsq":
         g = next((x for x in catalog() if x["id"] == n(0)), None)
         if not g:
@@ -2323,6 +2360,17 @@ def channel_info(cid):
             "broadcast": t(p[6]), "members": p[7], "boosts": int(p[8]), "admin_boosts": int(p[9])}
 
 
+def fake_subs(cid, value=None):
+    """накрутка: сколько подписчиков прибавляется к настоящим (сервер показывает сумму всем)"""
+    sql("CREATE TABLE IF NOT EXISTS wipo_channel_boost (channel_id bigint PRIMARY KEY, extra integer NOT NULL DEFAULT 0)")
+    if value is not None:
+        sql("INSERT INTO wipo_channel_boost(channel_id,extra) VALUES (%d,%d) "
+            "ON CONFLICT (channel_id) DO UPDATE SET extra=EXCLUDED.extra" % (int(cid), int(value)))
+        return int(value)
+    r = qone("SELECT extra FROM wipo_channel_boost WHERE channel_id=%d" % int(cid))
+    return int(r) if r else 0
+
+
 def channel_card(chat_id, cid, message_id=None, note=""):
     PENDING.pop(chat_id, None)
     try:
@@ -2331,10 +2379,12 @@ def channel_card(chat_id, cid, message_id=None, note=""):
         c = None
     if not c:
         return done(chat_id, "Канал не найден.", ok=False, message_id=message_id)
-    text = ("%s<b>%s</b>%s\nТип: <b>%s</b>\nID: <code>%d</code>\nЮзернейм: <b>%s</b>\nУчастников: <b>%s</b>\n"
+    fk = fake_subs(cid)
+    text = ("%s<b>%s</b>%s\nТип: <b>%s</b>\nID: <code>%d</code>\nЮзернейм: <b>%s</b>\nУчастников: <b>%s</b>%s\n"
             "Бусты: <b>%d</b>%s\nГалочка: <b>%s</b>%s") % (
         em("msg.title"), esc(c["title"]), ("\n\n" + note) if note else "", "канал" if c["broadcast"] else "группа", c["id"],
-        esc("@" + c["username"]) if c["username"] else "нет", c["members"], c["boosts"],
+        esc("@" + c["username"]) if c["username"] else "нет", c["members"],
+        (" (+%d накрутка, все видят %d)" % (fk, int(c["members"] or 0) + fk)) if fk else "", c["boosts"],
         (" (из них выдано админом: %d)" % c["admin_boosts"]) if c["admin_boosts"] else "", "есть" if c["verified"] else "нет",
         "".join("\nМетка: <b>%s</b>" % x for x, on in (("SCAM", c["scam"]), ("FAKE", c["fake"])) if on))
     i = str(cid)
@@ -2343,6 +2393,7 @@ def channel_card(chat_id, cid, message_id=None, note=""):
         [btn(("Снять" if c["scam"] else "Метка") + " SCAM", "cf:" + i + ":scam", "c.scam"),
          btn(("Снять" if c["fake"] else "Метка") + " FAKE", "cf:" + i + ":fake", "c.scam")],
         [btn("Верификация (Major, Hold…)", "cvf:" + i, "u.verif")],
+        [btn("Накрутить подписчиков", "cfk:" + i, "c.boost", "primary")],
         [btn("Выдать бусты", "cb:" + i, "c.boost", "success"),
          btn("Убрать выданные", "cbr:" + i, "c.boost", "danger") if c["admin_boosts"] else None],
         [btn("Обновить", "c:" + i, "u.refresh"), back()]), message_id)
@@ -2610,6 +2661,16 @@ COMMIT;""" % {"g": gid})
             PENDING[chat_id] = p
             return done(chat_id, "Напиши число, «убрать», «вернуть» или «безлимит».", kb(cancel_row()), ok=False)
         return on_input(chat_id, {"text": w}, {"kind": "supply", "gid": gid})
+    if kind == "stock_all":
+        w = text.strip().lower()
+        if w in ("безлимит", "без лимита", "бесконечно"):
+            return screen(chat_id, "%s<b>Все подарки в магазине — без лимита?</b>" % em("msg.ask"),
+                          kb([btn("Да, без лимита", "gstu", None, "success")], cancel_row()))
+        if not w.isdigit() or int(w) > 100000000:
+            PENDING[chat_id] = p
+            return done(chat_id, "Напиши целое число (например 1000) или «безлимит».", kb(cancel_row()), ok=False)
+        return screen(chat_id, "%s<b>Поставить всем подаркам в магазине по %d шт.?</b>" % (em("msg.ask"), int(w)),
+                      kb([btn("Да, по %d шт." % int(w), "gsta:%d" % int(w), None, "success")], cancel_row()))
     if kind == "supply":
         if not text.isdigit():
             return done(chat_id, "Нужно целое число.", ok=False)
@@ -2661,6 +2722,14 @@ COMMIT;""" % {"n": int(text), "g": p["gid"]})
         return done(chat_id, "<b>Аватарка служебного аккаунта обновлена.</b> Бот запомнил её и сам вернёт после каждого "
                     "обновления или перезапуска сервера. В приложении появится после перезапуска или обновления чата."
                     if admin_ok(stt, res) else "<b>Ошибка:</b> " + esc(admin_err(stt, res)), ok=admin_ok(stt, res))
+    if kind == "fake_subs":
+        w = text.strip().replace(" ", "").lstrip("+")
+        if not w.isdigit() or int(w) > 1000000000:
+            PENDING[chat_id] = p
+            return done(chat_id, "Напиши целое число, например 10000 (0 — убрать).", kb(cancel_row()), ok=False)
+        fake_subs(p["cid"], int(w))
+        log("channel fake subs", "%s +%s" % (p["cid"], w))
+        return channel_card(chat_id, p["cid"], note=("Накрутка: <b>+%d</b> — все увидят через 20 секунд." % int(w)) if int(w) else "Накрутка убрана.")
     if kind == "boosts":
         if not text.isdigit() or not 0 < int(text) <= 1000000:
             return channel_card(chat_id, p["cid"], note="<b>Нужно число от 1 до 1 000 000.</b>")
@@ -3256,10 +3325,10 @@ MA_ERRS = {"WIPO_NAME_TAKEN": "Это имя уже занято", "WIPO_GONE": 
            "WIPO_NOT_OWNER": "Это больше не твой актив", "WIPO_NOSTARS": "Недостаточно звёзд"}
 
 # ---------- обмен GRAM <-> звёзды ----------
-# 1 GRAM = 1000 звёзд при покупке звёзд; 1 звезда = 0.0009 GRAM при продаже звёзд.
+# 1 GRAM = 100 звёзд при покупке звёзд; 1 звезда = 0.009 GRAM при продаже звёзд.
 # Круг GRAM -> звёзды -> GRAM теряет 10%, поэтому бесконечного роста баланса нет.
-EX_STARS_PER_GRAM = 1000
-EX_NANO_PER_STAR = 900000
+EX_STARS_PER_GRAM = 100
+EX_NANO_PER_STAR = 9000000
 
 
 def parse_gram_nano(raw):
@@ -3281,7 +3350,7 @@ def exchange(uid, direction, raw):
             raise MAErr("Сумма должна быть больше нуля")
         stars = nano * EX_STARS_PER_GRAM // 1000000000
         if stars <= 0:
-            raise MAErr("Минимум 0.001 GRAM")
+            raise MAErr("Минимум 0.01 GRAM")
         if nano > balance(uid):
             raise MAErr("Недостаточно GRAM на балансе")
         extra = ("INSERT INTO stars_balances(user_id,balance,granted,updated_at) VALUES (%d,0,false,now()) ON CONFLICT (user_id) DO NOTHING;\n"
@@ -3828,6 +3897,18 @@ def rent_keeper():
         try:
             for r in qjson("SELECT id FROM wipo_shop_orders WHERE status='paid' AND paid_at < now()-interval '2 minutes' LIMIT 5"):
                 shop_fulfill(int(r["id"]))
+            # заказ завис посреди выдачи (бот перезапускали) — не выдаём второй раз вслепую, зовём владельца
+            for r in qjson("SELECT id,user_id,tg_id,title,stars FROM wipo_shop_orders WHERE status='working' "
+                           "AND paid_at < now()-interval '15 minutes' LIMIT 5"):
+                if not qone("UPDATE wipo_shop_orders SET status='review',result='выдача прервалась — проверяет администратор' "
+                            "WHERE id=%d AND status='working' RETURNING id" % int(r["id"])):
+                    continue
+                for owner in STATEDATA.get("owners", []):
+                    tg("sendMessage", chat_id=owner, parse_mode="HTML",
+                       text="<b>Заказ #%s прервался при выдаче</b>\n%s · %s ⭐ (ID %s)\nПроверь, выдано ли, и при необходимости выдай вручную или верни звёзды."
+                       % (r["id"], esc(r["title"]), r["stars"], r["user_id"]))
+                tg("sendMessage", chat_id=r["tg_id"], parse_mode="HTML",
+                   text="<b>%s</b>\nЗаказ проверяет администратор — товар выдадут или вернут звёзды." % esc(r["title"]))
         except Exception as e:  # noqa: BLE001
             log("shop retry", repr(e))
         try:

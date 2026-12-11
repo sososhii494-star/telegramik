@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-11"
+WIPO_PATCH_VERSION = "2026-12-11c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2434,4 +2434,127 @@ func wipoCraftPick(values []int64, draw func(int) (int, error)) (int64, error) {
 }
 ''')
 print("крафт: фон и узор по шансам из приложения")
+
+# 44. Премиум-реакции (кастомные эмодзи) в группах и на постах каналов: по умолчанию и при «все реакции»
+#     сервер принимает кастомные эмодзи и отдаёт клиентам chatReactionsAll{allow_custom}.
+_wipo_sub("internal/domain/channel.go", [(
+    """	case ChannelReactionPolicyAll:
+		if reaction.Type == MessageReactionCustomEmoji {
+			return p.AllowCustom
+		}
+		return reaction.Type == MessageReactionEmoji
+	default:
+		return reaction.Type == MessageReactionEmoji
+	}""",
+    """	case ChannelReactionPolicyAll:
+		// WipoGram: custom emoji reactions are always allowed with "all reactions"
+		return reaction.Type == MessageReactionEmoji || reaction.Type == MessageReactionCustomEmoji
+	default:
+		return reaction.Type == MessageReactionEmoji || reaction.Type == MessageReactionCustomEmoji
+	}""")])
+_wipo_sub("internal/rpc/convert_channels_core.go", [(
+    """	case domain.ChannelReactionPolicyAll:
+		out := &tg.ChatReactionsAll{}
+		if policy.AllowCustom {
+			out.SetAllowCustom(true)
+		}
+		return out""",
+    """	case domain.ChannelReactionPolicyAll, domain.ChannelReactionPolicyDefault:
+		// WipoGram: premium (custom emoji) reactions everywhere
+		out := &tg.ChatReactionsAll{}
+		out.SetAllowCustom(true)
+		return out"""), (
+    """		return &tg.ChatReactionsSome{Reactions: reactions}
+	default:
+		return nil
+	}""",
+    """		return &tg.ChatReactionsSome{Reactions: reactions}
+	default:
+		out := &tg.ChatReactionsAll{}
+		out.SetAllowCustom(true)
+		return out
+	}""")])
+print("премиум-реакции: группы и каналы")
+
+# 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
+#     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).
+open(os.path.join(root, "internal/rpc/wipo_boost.go"), "w", encoding="utf-8").write(r"""package rpc
+
+// WipoGram: extra subscribers shown for a channel (set from the admin bot). The real member list
+// is untouched; only the displayed participants_count gets the bonus. Cached, refreshed every 20s.
+
+import (
+	"context"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var (
+	wipoBoostMap  atomic.Value // map[int64]int
+	wipoBoostOnce sync.Once
+)
+
+func wipoBoostLoad() {
+	pool := wipoCardDB()
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS wipo_channel_boost (channel_id bigint PRIMARY KEY, extra integer NOT NULL DEFAULT 0)`)
+	rows, err := pool.Query(ctx, `SELECT channel_id, extra FROM wipo_channel_boost WHERE extra > 0`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	m := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		var extra int
+		if rows.Scan(&id, &extra) == nil {
+			m[id] = extra
+		}
+	}
+	if rows.Err() == nil {
+		wipoBoostMap.Store(m)
+	}
+}
+
+func wipoBoostCount(channelID int64, n int) int {
+	wipoBoostOnce.Do(func() {
+		wipoBoostLoad()
+		go func() {
+			for range time.Tick(20 * time.Second) {
+				wipoBoostLoad()
+			}
+		}()
+	})
+	m, _ := wipoBoostMap.Load().(map[int64]int)
+	if extra := m[channelID]; extra > 0 {
+		return n + extra
+	}
+	return n
+}
+""")
+_wipo_sub("internal/rpc/convert_channels_core.go", [(
+    """	if ch.ParticipantsCount > 0 {
+		out.SetParticipantsCount(ch.ParticipantsCount)
+	}""",
+    """	if pc := wipoBoostCount(ch.ID, ch.ParticipantsCount); pc > 0 {
+		out.SetParticipantsCount(pc)
+	}"""), (
+    """	if ch.ParticipantsCount > 0 {
+		full.SetParticipantsCount(ch.ParticipantsCount)
+	}""",
+    """	if pc := wipoBoostCount(ch.ID, ch.ParticipantsCount); pc > 0 {
+		full.SetParticipantsCount(pc)
+	}""")])
+_wipo_sub("internal/rpc/convert_messages.go", [(
+    "		ParticipantsCount: ch.ParticipantsCount,\n		Date:              ch.Date,",
+    "		ParticipantsCount: wipoBoostCount(ch.ID, ch.ParticipantsCount),\n		Date:              ch.Date,")])
+_wipo_sub("internal/rpc/channels_invites.go", [(
+    "		ParticipantsCount: res.Channel.ParticipantsCount,\n	}",
+    "		ParticipantsCount: wipoBoostCount(res.Channel.ID, res.Channel.ParticipantsCount),\n	}")])
+print("накрутка подписчиков: включена")
 print("патч 11 декабря: применён")
