@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-12"
+WIPO_PATCH_VERSION = "2026-12-12b"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2570,4 +2570,17 @@ _wipo_sub("internal/rpc/stats.go", [(
 	}
 	graph := statsGraphJSON{""")])
 print("графики статистики: защита Android от пустых данных")
+
+# 47. Android вылетал при открытии баланса/кошелька: по публичному ключу из wallet.getState клиент
+#     поднимает встроенный TON-движок (сеть toncenter), и тот роняет приложение. Кошелёк WipoGram
+#     ведёт сервер, Android-клиенту ключ не нужен: без него движок не создаётся, баланс показывается.
+_wipo_sub("internal/rpc/wallet_longtail.go", [(
+    """	state := &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}
+	if backup, ok := r.deps.Wallet.(WalletBackupService); ok {""",
+    """	state := &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}
+	if ClientTypeFrom(ctx) == ClientTypeAndroid {
+		state.PublicKey = []byte{} // WipoGram: no native TON engine on Android (it crashes the app)
+	}
+	if backup, ok := r.deps.Wallet.(WalletBackupService); ok {""")])
+print("кошелёк: Android без TON-движка")
 print("патч 11 декабря: применён")

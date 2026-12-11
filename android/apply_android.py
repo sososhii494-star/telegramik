@@ -319,6 +319,32 @@ def patch_stats_crash():
     print("графики статистики: защита от вылета")
 
 
+def patch_wallet_engine_crash():
+    # кошелёк WipoGram ведёт сервер: встроенный TON-движок (toncenter) на телефоне не нужен и ронял приложение
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/GramWallet.java"
+    s = read(p)
+    if "WipoGram: no native engine" in s:
+        return
+    old = "if (!TextUtils.isEmpty(address) && public_key != null && (engine == null || !TextUtils.equals(engineAddress, address))) {"
+    if s.count(old) != 1:
+        die("GramWallet: движок кошелька — шаблон найден %d раз" % s.count(old))
+    s = s.replace(old, "if (!TextUtils.isEmpty(address) && public_key != null && public_key.length == 32 && storage != null && storage.getPublicKeys().length > 0 // WipoGram: no native engine without a local wallet\n"
+                       "                && (engine == null || !TextUtils.equals(engineAddress, address))) {")
+    old2 = """            } catch (Exception e) {
+                err("failed to create engine!", e);
+                engineAddress = null;
+            }"""
+    if s.count(old2) != 1:
+        die("GramWallet: обработка ошибки движка — шаблон найден %d раз" % s.count(old2))
+    s = s.replace(old2, """            } catch (Throwable e) {
+                err("failed to create engine!", e);
+                engine = null;
+                engineAddress = null;
+            }""")
+    write(p, s)
+    print("кошелёк: без встроенного TON-движка")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -333,6 +359,7 @@ if __name__ == "__main__":
     patch_wallet_card()
     patch_channel_reactions()
     patch_stats_crash()
+    patch_wallet_engine_crash()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
     print("готово")
