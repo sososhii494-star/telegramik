@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-12b"
+WIPO_PATCH_VERSION = "2026-12-12c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2583,4 +2583,201 @@ _wipo_sub("internal/rpc/wallet_longtail.go", [(
 	}
 	if backup, ok := r.deps.Wallet.(WalletBackupService); ok {""")])
 print("кошелёк: Android без TON-движка")
+
+# 48. Bot API для чат-менеджера: banChatMember, unbanChatMember, restrictChatMember, leaveChat
+#     и deleteMessage в группах/каналах (раньше удалять можно было только в личке).
+#     Бот действует своими правами админа в чате — те же проверки, что у человека-админа.
+open(os.path.join(root, "internal/rpc/wipo_botapi_moderation.go"), "w", encoding="utf-8").write(r"""package rpc
+
+// WipoGram: moderation methods of the Bot API for chat-manager bots. The bot acts as itself
+// through the same channel handlers a human admin uses, so all admin-right checks apply.
+
+import (
+	"context"
+	"errors"
+
+	"github.com/iamxvbaba/td/tg"
+)
+
+func wipoBotAPIChannelID(chatID int64) (int64, error) {
+	peer, ok := botAPIPeerFromChatID(chatID)
+	if !ok || peer.Type == "" || peer.ID == 0 || chatID > 0 {
+		return 0, errors.New("CHAT_ID_INVALID")
+	}
+	return peer.ID, nil
+}
+
+func wipoMuteRights(until int) tg.ChatBannedRights {
+	return tg.ChatBannedRights{SendMessages: true, SendMedia: true, SendStickers: true, SendGifs: true, SendGames: true,
+		SendInline: true, EmbedLinks: true, SendPolls: true, SendPhotos: true, SendVideos: true, SendRoundvideos: true,
+		SendAudios: true, SendVoices: true, SendDocs: true, SendPlain: true, UntilDate: until}
+}
+
+// BotAPIWipoModerate applies mode = ban | unban | mute | unmute to a member of a supergroup or channel.
+func (r *Router) BotAPIWipoModerate(ctx context.Context, botID, chatID, userID int64, mode string, untilDate int) error {
+	if r == nil || botID == 0 {
+		return errors.New("BOT_INVALID")
+	}
+	if userID <= 0 {
+		return errors.New("USER_ID_INVALID")
+	}
+	channelID, err := wipoBotAPIChannelID(chatID)
+	if err != nil {
+		return err
+	}
+	var rights tg.ChatBannedRights
+	switch mode {
+	case "ban":
+		rights = wipoMuteRights(untilDate)
+		rights.ViewMessages = true
+	case "mute":
+		rights = wipoMuteRights(untilDate)
+	case "unban", "unmute":
+		rights = tg.ChatBannedRights{}
+	default:
+		return errors.New("BAD_REQUEST")
+	}
+	_, err = r.onChannelsEditBanned(WithUserID(ctx, botID), &tg.ChannelsEditBannedRequest{
+		Channel:      &tg.InputChannel{ChannelID: channelID},
+		Participant:  &tg.InputPeerUser{UserID: userID},
+		BannedRights: rights,
+	})
+	return err
+}
+
+// BotAPIWipoDeleteChannelMessage deletes a message in a supergroup or channel.
+func (r *Router) BotAPIWipoDeleteChannelMessage(ctx context.Context, botID, chatID int64, messageID int) error {
+	if r == nil || botID == 0 {
+		return errors.New("BOT_INVALID")
+	}
+	channelID, err := wipoBotAPIChannelID(chatID)
+	if err != nil {
+		return err
+	}
+	_, err = r.onChannelsDeleteMessages(WithUserID(ctx, botID), &tg.ChannelsDeleteMessagesRequest{
+		Channel: &tg.InputChannel{ChannelID: channelID},
+		ID:      []int{messageID},
+	})
+	return err
+}
+
+// BotAPIWipoLeaveChat makes the bot leave a supergroup or channel.
+func (r *Router) BotAPIWipoLeaveChat(ctx context.Context, botID, chatID int64) error {
+	if r == nil || botID == 0 {
+		return errors.New("BOT_INVALID")
+	}
+	channelID, err := wipoBotAPIChannelID(chatID)
+	if err != nil {
+		return err
+	}
+	_, err = r.onChannelsLeaveChannel(WithUserID(ctx, botID), &tg.InputChannel{ChannelID: channelID})
+	return err
+}
+""")
+open(os.path.join(root, "internal/botapi/wipo_moderation.go"), "w", encoding="utf-8").write(r"""package botapi
+
+// WipoGram: banChatMember / unbanChatMember / restrictChatMember / leaveChat and deleteMessage
+// in groups for chat-manager bots.
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type wipoModerationGateway interface {
+	BotAPIWipoModerate(ctx context.Context, botID, chatID, userID int64, mode string, untilDate int) error
+	BotAPIWipoDeleteChannelMessage(ctx context.Context, botID, chatID int64, messageID int) error
+	BotAPIWipoLeaveChat(ctx context.Context, botID, chatID int64) error
+}
+
+func (h *handler) wipoModerationGateway() (wipoModerationGateway, bool) {
+	if h.gateway == nil {
+		return nil, false
+	}
+	g, ok := h.gateway.(wipoModerationGateway)
+	return g, ok
+}
+
+func (h *handler) wipoModeration(w http.ResponseWriter, r *http.Request, botID int64, method string) {
+	g, ok := h.wipoModerationGateway()
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+		return
+	}
+	values, err := requestValues(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	chatID, err := strconv.ParseInt(strings.TrimSpace(values["chat_id"]), 10, 64)
+	if err != nil || chatID >= 0 {
+		writeAPIError(w, http.StatusBadRequest, "Bad Request: chat not found")
+		return
+	}
+	if method == "leavechat" {
+		if err := g.BotAPIWipoLeaveChat(r.Context(), botID, chatID); err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, true)
+		return
+	}
+	userID, err := strconv.ParseInt(strings.TrimSpace(values["user_id"]), 10, 64)
+	if err != nil || userID <= 0 {
+		writeAPIError(w, http.StatusBadRequest, "Bad Request: invalid user_id specified")
+		return
+	}
+	until := apiInt(values["until_date"], 0)
+	mode := ""
+	switch method {
+	case "banchatmember":
+		mode = "ban"
+	case "unbanchatmember":
+		mode = "unban"
+	case "restrictchatmember":
+		mode = "unmute"
+		var perms map[string]any
+		if raw := strings.TrimSpace(values["permissions"]); raw != "" {
+			if json.Unmarshal([]byte(raw), &perms) != nil {
+				writeAPIError(w, http.StatusBadRequest, "Bad Request: can't parse permissions")
+				return
+			}
+		}
+		if v, ok := perms["can_send_messages"].(bool); ok && !v {
+			mode = "mute"
+		}
+	}
+	if err := g.BotAPIWipoModerate(r.Context(), botID, chatID, userID, mode, until); err != nil {
+		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+		return
+	}
+	writeAPIOK(w, true)
+}
+""")
+_wipo_sub("internal/botapi/server.go", [(
+    """	case "deletemessage":
+		h.deleteMessage(w, r, botID)""",
+    """	case "deletemessage":
+		h.deleteMessage(w, r, botID)
+	case "banchatmember", "unbanchatmember", "restrictchatmember", "leavechat": // WipoGram
+		h.wipoModeration(w, r, botID, strings.ToLower(method))"""), (
+    """	ok, err := h.gateway.BotAPIDeleteMessage(r.Context(), botID, chatID, messageID)""",
+    """	if chatID < 0 { // WipoGram: delete in groups and channels
+		g, gok := h.wipoModerationGateway()
+		if !gok {
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+			return
+		}
+		if err := g.BotAPIWipoDeleteChannelMessage(r.Context(), botID, chatID, messageID); err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, true)
+		return
+	}
+	ok, err := h.gateway.BotAPIDeleteMessage(r.Context(), botID, chatID, messageID)""")])
+print("Bot API: модерация в группах для чат-менеджера")
 print("патч 11 декабря: применён")
