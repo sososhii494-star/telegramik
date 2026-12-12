@@ -4347,6 +4347,7 @@ def games_api(uid, path, body):
         if path in ("g_coin", "g_dice", "g_upgrade", "g_mines_start", "g_crash_start"):
             amount = _parse_bet(cur, body.get("amount"))
         if path == "g_coin":
+            raise MAErr("Игра отключена")
             side = body.get("side")
             if side not in ("heads", "tails"):
                 raise MAErr("Выбери сторону")

@@ -1101,6 +1101,7 @@ body:after{opacity:.06}
 .wconf i{position:absolute;width:8px;height:12px;border-radius:2px;opacity:0;animation:wcf 1.4s cubic-bezier(.2,.7,.3,1) var(--d) forwards}
 @keyframes wcf{0%{opacity:1;transform:translate(0,0) rotate(0)}100%{opacity:0;transform:translate(var(--x),calc(var(--y) + 260px)) rotate(var(--r))}}
 @media (prefers-reduced-motion:reduce){.tp-coin .coin3d,.cube.spin,.wb,.wptr2.tick{animation:none!important}}
+.ggrid .gt-dice{grid-column:1/-1}
 </style>
 </head>
 <body>
@@ -1773,7 +1774,7 @@ function vGames(){
       <span class="gw-btn${wheelReady?"":" off"}">${wheelReady?"Крутить":"Ждать"}</span></button>
     <button class="gcrash" data-g="crash"><canvas id="g-cprev" width="640" height="240"></canvas><span class="gc-live">${act.includes("crash")?"ИДЁТ":"LIVE"}</span>
       <span class="gc-m" id="g-cm">1.00x</span><span class="gc-b"><b>Краш</b><small>Забери до взрыва - до x1000</small></span><span class="gc-play">Играть</span></button>
-    <div class="ggrid">${["mines","upgrade","coin","dice"].map(k=>`<button class="gtile gt-${k}" data-g="${k}">${tilePrev(k)}
+    <div class="ggrid">${["mines","upgrade","dice"].map(k=>`<button class="gtile gt-${k}" data-g="${k}">${tilePrev(k)}
       <b>${GNAMES[k]}</b><small>${{mines:"от 1 до 24 мин",upgrade:"Умножай ставку до x100",coin:"Орёл или решка, x1.94",dice:"Угадай число, до x5.82"}[k]}</small>${act.includes(k)?'<em class="gt-act">идёт игра</em>':""}</button>`).join("")}</div>
     <div class="gfoot"><button class="gfair" id="g-fair">${GI.shield}<span>Честная игра</span></button><span>Ставки: 1 - 2 000 звёзд или 0.01 - 100 GRAM</span></div>`;
   bindCur(vGames);
@@ -1834,7 +1835,7 @@ function gResult(el, win, html){ el.className="gres "+(win?"win":"lose"); el.inn
 function gOpen(game){
   if(!G.info) return;
   if(game!=="crash" && game!=="mines"){ G.busy=false; }
-  ({crash:gCrash, mines:gMines, upgrade:gUpgrade, coin:gCoin, dice:gDice})[game]();
+  ({crash:gCrash, mines:gMines, upgrade:gUpgrade, dice:gDice})[game]();
 }
 
 /* ---- Монетка ---- */
