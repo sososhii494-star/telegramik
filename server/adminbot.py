@@ -722,7 +722,8 @@ def main_menu(chat_id, message_id=None):
     users = sql("SELECT count(*) FROM users WHERE NOT is_bot AND deleted_at IS NULL")[0]
     text = "%s<b>WipoGram — админ-панель</b>\nПользователей: <b>%s</b>\n\nВыбери раздел:" % (em("msg.title"), users)
     screen(chat_id, text, kb(
-        [btn("Пользователи", "um", "main.users", "primary"), btn("Каналы", "cs", "main.channels")],
+        [btn("Пользователи", "um", "main.users", "primary"), btn("Каналы и чаты", "cs", "main.channels")],
+        [btn("Боты", "bm", "main.users")],
         [btn("Подарки", "gl:0", "main.gifts"), btn("Дроп", "dl:0", "main.drop")],
         [btn("Аукцион", "al:0", "main.auction"), btn("Рассылка", "bc", "main.broadcast")],
         [btn("Звёзды всем", "sa", "main.starsall"), btn("GRAM всем", "ga2", "main.gramall")],
@@ -750,15 +751,16 @@ def restriction_table():
 def user_info(uid):
     rt = restriction_table()
     frozen = "COALESCE((SELECT frozen FROM %s WHERE user_id=u.id),false)" % rt if rt else "false"
-    rows = sql("""SELECT u.id||'|'||u.first_name||'|'||u.last_name||'|'||u.username||'|'||u.phone||'|'||u.verified||'|'||
+    rows = sql("""SELECT u.is_bot||'|'||u.id||'|'||u.first_name||'|'||u.last_name||'|'||u.username||'|'||u.phone||'|'||u.verified||'|'||
 COALESCE(extract(epoch from u.premium_expires_at)::bigint,0)||'|'||
 COALESCE((SELECT balance FROM stars_balances WHERE user_id=u.id),0)||'|'||
 COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=u.id),0)||'|'||%s||'|'||u.scam||'|'||u.fake||'|'||u.support
 FROM users u WHERE u.id=%d""" % (frozen, uid))
     if not rows:
         return None
-    p = rows[0].split("|")
-    return {"id": int(p[0]), "first": p[1], "last": p[2], "username": p[3], "phone": p[4],
+    is_bot, rest = rows[0].split("|", 1)
+    p = rest.split("|")
+    return {"is_bot": is_bot in ("t", "true"), "id": int(p[0]), "first": p[1], "last": p[2], "username": p[3], "phone": p[4],
             "verified": p[5] in ("t", "true"), "premium_until": int(p[6]), "stars": int(p[7]),
             "gram": int(p[8]), "frozen": p[9] in ("t", "true"), "scam": p[10] in ("t", "true"),
             "fake": p[11] in ("t", "true"), "support": p[12] in ("t", "true")}
@@ -769,6 +771,8 @@ def user_card(chat_id, uid, message_id=None, note=""):
     u = user_info(uid)
     if not u:
         return done(chat_id, "Пользователь не найден.", ok=False, message_id=message_id)
+    if u.get("is_bot"):
+        return bot_card(chat_id, u, message_id, note)
     lvl, pts, pend = rating_of(uid)
     prem = time.strftime("%d.%m.%Y", time.localtime(u["premium_until"])) if u["premium_until"] > time.time() else "нет"
     with LOCK:
@@ -808,6 +812,68 @@ def user_card(chat_id, uid, message_id=None, note=""):
         [btn("Удалить аккаунт", "ud:" + i, "u.delete", "danger")],
         [btn("Обновить", "u:" + i, "u.refresh"), back()],
     ), message_id)
+
+
+def peer_verif_name(peer_type, pid):
+    """какая верификация (Major, Hold…) сейчас стоит на пире"""
+    vid = qone("SELECT verifier_bot_id FROM custom_verifications WHERE peer_type=%s AND peer_id=%d LIMIT 1" % (lit(peer_type), int(pid)))
+    if not vid:
+        return "нет"
+    for v in STATEDATA.get("verifiers") or []:
+        if str(v.get("bot_id")) == str(vid).strip():
+            return v["name"]
+    return "есть"
+
+
+def find_bot(token):
+    t = (token or "").strip()
+    if t.lstrip("-").isdigit():
+        where = "id=%d" % abs(int(t))
+    else:
+        name = re.sub(r"[^A-Za-z0-9_]", "", t.lstrip("@").split("/")[-1])
+        if not name:
+            return None
+        where = "lower(username)=lower('%s')" % name
+    r = qone("SELECT id FROM users WHERE %s AND is_bot AND deleted_at IS NULL LIMIT 1" % where)
+    return int(r) if r else None
+
+
+def bot_card(chat_id, u, message_id=None, note=""):
+    i = str(u["id"])
+    text = ("%s<b>Бот: %s</b>%s\nID: <code>%d</code>\nЮзернейм: <b>%s</b>\n\nГалочка: <b>%s</b>\nВерификация: <b>%s</b>%s") % (
+        em("msg.user"), esc((u["first"] + " " + u["last"]).strip() or "без имени"), ("\n\n" + note) if note else "",
+        u["id"], esc("@" + u["username"]) if u["username"] else "нет", "есть" if u["verified"] else "нет",
+        esc(peer_verif_name("user", u["id"])),
+        "".join("\nМетка: <b>%s</b>" % t for t, on in (("SCAM", u["scam"]), ("FAKE", u["fake"])) if on))
+    screen(chat_id, text, kb(
+        [btn("Снять галочку" if u["verified"] else "Дать галочку", "uv:" + i, "u.verify", None if u["verified"] else "success")],
+        [btn("Верификация (Major, Hold…)", "uvf:" + i, "u.verif", "primary")],
+        [btn(("Снять" if u["scam"] else "Метка") + " SCAM", "uc:" + i + ":scam", "u.scam"),
+         btn(("Снять" if u["fake"] else "Метка") + " FAKE", "uc:" + i + ":fake", "u.scam")],
+        [btn("Обновить", "u:" + i, "u.refresh"), back("bm")]), message_id)
+
+
+def chan_nft_usernames(cid):
+    return [x for x in sql("SELECT username FROM peer_usernames WHERE peer_type='channel' AND peer_id=%d AND collectible_id IS NOT NULL "
+                           "ORDER BY sort_order" % int(cid)) if x.strip()]
+
+
+def give_chan_nft_username(cid, name):
+    """NFT-юзернейм на канал/чат: выпустить новый, а если уже есть у кого-то — перенести на чат"""
+    ok, err = act("/v1/collectible-usernames/mint", {"username": name, "owner_channel_id": str(cid), "currency": "USD", "amount": "0"})
+    if not ok:
+        ok2, err2 = act("/v1/collectible-usernames/transfer", {"username": name, "to_channel_id": str(cid)})
+        if not ok2:
+            return False, err
+    n_ = name.lower()
+    sql("""INSERT INTO peer_usernames (username_lower, peer_type, peer_id, username, active, editable, sort_order, collectible_id, updated_at)
+SELECT c.username_lower, 'channel', %d, c.username, true, false,
+  LEAST(COALESCE((SELECT max(sort_order)+1 FROM peer_usernames WHERE peer_type='channel' AND peer_id=%d AND collectible_id IS NOT NULL),0), 63),
+  c.id, now()
+FROM collectible_usernames c WHERE c.username_lower=%s AND c.status='owned' AND c.owner_peer_type='channel' AND c.owner_peer_id=%d
+ON CONFLICT (username_lower) DO NOTHING""" % (cid, cid, lit(n_), cid))
+    flush_user_cache()
+    return True, ""
 
 
 def confirm(chat_id, text, yes_data, message_id=None, no_data="m"):
@@ -1100,9 +1166,25 @@ def on_callback(cq):
         ok, err = act("/v1/accounts/set-flags", {"user_id": n(0), "scam": scam, "fake": fake})
         return user_card(chat_id, n(0), mid, "" if ok else "<b>Ошибка:</b> " + esc(err))
     # --- каналы ---
+    if a == "bm":
+        PENDING[chat_id] = {"kind": "find_bot"}
+        return screen(chat_id, "%s<b>Боты</b>\nОтправь @юзернейм бота или его ID — выдашь галочку и верификацию:" % em("msg.ask"),
+                      kb([back()]), mid)
+    if a == "cnu":
+        return ask(chat_id, "chan_nft_username", "<b>NFT-юзернейм для чата</b>\nКакой юзернейм выдать? (без @, от 4 символов)\n"
+                   "Если такой NFT уже есть у кого-то — он перенесётся на этот чат.", mid, cid=n(0))
+    if a == "cnr":
+        names = chan_nft_usernames(n(0))
+        rows = [[btn("Забрать @" + x, "cnx:%d:%s" % (n(0), x), "nav.cancel", "danger")] for x in names[:8]]
+        return screen(chat_id, em("msg.ask") + "<b>Какой NFT-юзернейм забрать?</b>\nОн будет удалён и освободится.",
+                      {"inline_keyboard": rows + [[back("c:%d" % n(0))]]}, mid)
+    if a == "cnx":
+        ok, err = act("/v1/collectible-usernames/revoke", {"username": args[1], "burn": True})
+        flush_user_cache()
+        return channel_card(chat_id, n(0), mid, ("<b>@%s забран.</b>" % esc(args[1])) if ok else "<b>Ошибка:</b> " + esc(err))
     if a == "cs":
         PENDING[chat_id] = {"kind": "find_channel"}
-        return screen(chat_id, "%s<b>Каналы и группы</b>\nОтправь @юзернейм канала или его ID:" % em("msg.ask"),
+        return screen(chat_id, "%s<b>Каналы и чаты</b>\nОтправь @юзернейм, ID или часть названия канала/чата:" % em("msg.ask"),
                       kb([btn("Автовступление @wipochat @wipodev", "aj", "main.channels")], [back()]), mid)
     if a in ("aj", "ajf"):
         lines, fix = [], a == "ajf"
@@ -1437,7 +1519,9 @@ COMMIT;""" % {"g": n(0)})
         vs = STATEDATA.get("verifiers") or []
         rows = [[btn("Выдать: %s" % v["name"], "cvg:%s:%d" % (args[0], i), "u.verif", "success")] for i, v in enumerate(vs)]
         rows += [[btn("Снять верификацию", "cvr:" + args[0], "nav.cancel", "danger")], [back("c:" + args[0])]]
-        return screen(chat_id, em("msg.ask") + "<b>Верификация канала</b>", {"inline_keyboard": rows}, mid)
+        if not vs:
+            rows.insert(0, [btn("Сначала создай верификацию", "vfn", "main.verif")])
+        return screen(chat_id, em("msg.ask") + "<b>Верификация канала / чата</b>", {"inline_keyboard": rows}, mid)
     if a == "cvg":
         v = STATEDATA["verifiers"][n(1)]
         for old in sql("SELECT verifier_bot_id FROM custom_verifications WHERE peer_type='channel' AND peer_id=%d" % n(0)):
@@ -2379,22 +2463,26 @@ def channel_card(chat_id, cid, message_id=None, note=""):
     except RuntimeError:
         c = None
     if not c:
-        return done(chat_id, "Канал не найден.", ok=False, message_id=message_id)
+        return done(chat_id, "Канал или чат не найден.", ok=False, message_id=message_id)
     fk = fake_subs(cid)
+    nftu = chan_nft_usernames(cid)
     text = ("%s<b>%s</b>%s\nТип: <b>%s</b>\nID: <code>%d</code>\nЮзернейм: <b>%s</b>\nУчастников: <b>%s</b>%s\n"
-            "Бусты: <b>%d</b>%s\nГалочка: <b>%s</b>%s") % (
+            "Бусты: <b>%d</b>%s\nГалочка: <b>%s</b>\nВерификация: <b>%s</b>\nNFT-юзернеймы: <b>%s</b>%s") % (
         em("msg.title"), esc(c["title"]), ("\n\n" + note) if note else "", "канал" if c["broadcast"] else "группа", c["id"],
         esc("@" + c["username"]) if c["username"] else "нет", c["members"],
         (" (+%d накрутка, все видят %d)" % (fk, int(c["members"] or 0) + fk)) if fk else "", c["boosts"],
         (" (из них выдано админом: %d)" % c["admin_boosts"]) if c["admin_boosts"] else "", "есть" if c["verified"] else "нет",
+        esc(peer_verif_name("channel", cid)), esc(", ".join("@" + x for x in nftu)) if nftu else "нет",
         "".join("\nМетка: <b>%s</b>" % x for x, on in (("SCAM", c["scam"]), ("FAKE", c["fake"])) if on))
     i = str(cid)
     screen(chat_id, text, kb(
         [btn("Снять галочку" if c["verified"] else "Дать галочку", "cv:" + i, "c.verify", None if c["verified"] else "success")],
         [btn(("Снять" if c["scam"] else "Метка") + " SCAM", "cf:" + i + ":scam", "c.scam"),
          btn(("Снять" if c["fake"] else "Метка") + " FAKE", "cf:" + i + ":fake", "c.scam")],
-        [btn("Верификация (Major, Hold…)", "cvf:" + i, "u.verif")],
-        [btn("Накрутить подписчиков", "cfk:" + i, "c.boost", "primary")],
+        [btn("Верификация (Major, Hold…)", "cvf:" + i, "u.verif", "primary")],
+        [btn("Выдать NFT-юзернейм", "cnu:" + i, "u.nftuser", "success"),
+         btn("Забрать NFT-юз", "cnr:" + i, "u.nftuser", "danger") if nftu else None],
+        [btn("Накрутить подписчиков" if c["broadcast"] else "Накрутить участников", "cfk:" + i, "c.boost", "primary")],
         [btn("Выдать бусты", "cb:" + i, "c.boost", "success"),
          btn("Убрать выданные", "cbr:" + i, "c.boost", "danger") if c["admin_boosts"] else None],
         [btn("Обновить", "c:" + i, "u.refresh"), back()]), message_id)
@@ -2513,10 +2601,31 @@ def on_input(chat_id, msg, p):
             return done(chat_id, "Не понял ссылку. Пример: <code>https://t.me/addemoji/NeonEmoji</code>", ok=False)
         threading.Thread(target=import_pack, args=(chat_id, m.group(1)), daemon=True).start()
         return
+    if kind == "find_bot":
+        bid = find_bot(text)
+        if not bid:
+            return done(chat_id, "Не нашёл бота <b>%s</b>." % esc(text), kb([back("bm")]), ok=False)
+        return user_card(chat_id, bid)
+    if kind == "chan_nft_username":
+        name = re.sub(r"[^A-Za-z0-9_]", "", text.lstrip("@"))
+        if len(name) < 4:
+            return done(chat_id, "Юзернейм от 4 символов (латиница, цифры, _).", kb([back("c:%d" % p["cid"])]), ok=False)
+        ok, err = give_chan_nft_username(p["cid"], name)
+        return channel_card(chat_id, p["cid"], None, ("<b>NFT-юзернейм @%s выдан чату и показан в профиле.</b>" % esc(name)) if ok
+                            else "<b>Ошибка:</b> " + esc(err))
     if kind == "find_channel":
         cid = find_channel(text)
         if not cid:
-            return done(chat_id, "Не нашёл канал <b>%s</b>." % esc(text), ok=False)
+            q = text.strip().replace("'", "''").replace("%", "").replace("\\", "")[:40]
+            rows = sql("SELECT id||'|'||replace(title,'|','/')||'|'||broadcast FROM channels WHERE NOT deleted AND title ILIKE '%%%s%%' "
+                       "ORDER BY participants_count DESC LIMIT 10" % q) if len(q) >= 2 else []
+            if not rows:
+                return done(chat_id, "Не нашёл канал или чат <b>%s</b>." % esc(text), kb([back("cs")]), ok=False)
+            bl = []
+            for r_ in rows:
+                c_, t_, b_ = r_.split("|", 2)
+                bl.append([btn(("Канал: " if b_ in ("t", "true") else "Чат: ") + t_[:40], "c:" + c_)])
+            return screen(chat_id, em("msg.ask") + "<b>Нашлось несколько — выбери:</b>", {"inline_keyboard": bl + [[back("cs")]]})
         return channel_card(chat_id, cid)
     if kind == "wipe_all":
         if text != "ОБНУЛИТЬ":
