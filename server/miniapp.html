@@ -1180,6 +1180,7 @@ async function api(path, body={}){
   catch(e){ throw new Error("Нет связи с сервером, проверь интернет"); }
   let j={}; try{ j=await r.json() }catch(e){}
   if(r.status===401 && j.error==="login"){ setToken(""); loginScreen(); throw new Error("Войди заново"); }
+  if(r.status===403 && j.error==="sub"){ subGate(j); const e=new Error("Сначала подпишись на канал"); e.sub=true; throw e; }
   if(!r.ok){ const e=new Error(j.error||"Ошибка "+r.status); e.code=r.status; e.data=j; throw e; }
   return j;
 }
@@ -2287,6 +2288,21 @@ function takeSheet(x){
 function gate(title, text, extra=""){
   $("#root").innerHTML=`<div class="gate"><div><div class="logo">${IC.logo}</div><h1>${title}</h1><p>${text}</p>${extra}</div></div>`;
 }
+function subGate(j){
+  if(document.getElementById("subg")) return;
+  try{ closeSheet && closeSheet(); }catch(e){}
+  try{ gClear(); }catch(e){}
+  const ch=esc(j.channel&&String(j.channel).startsWith("@")?j.channel:"наш канал");
+  $("#root").innerHTML=`<div class="gate" id="subg"><div style="width:min(360px,100%)"><div class="logo">${IC.logo}</div>
+    <h1>Подпишись на канал</h1><p>Чтобы пользоваться WipoGram Shard, подпишись на <b>${ch}</b> — там новости, обновления и раздачи.</p>
+    <button class="btn pri" id="sg-join" style="margin-top:22px">Подписаться</button>
+    <button class="btn" id="sg-chk" style="margin-top:10px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(14px)">Я подписался</button></div></div>`;
+  $("#sg-join").onclick=()=>{ const u=j.url||"https://t.me/WipoGram"; try{ tg&&tg.openTelegramLink? tg.openTelegramLink(u) : window.open(u,"_blank"); }catch(e){ window.open(u,"_blank"); } };
+  $("#sg-chk").onclick=e=>busy(e.currentTarget, async()=>{
+    try{ await api("sub_check"); }catch(err){ if(err.sub){ toast("Подписка пока не видна. Подпишись и нажми ещё раз",1); return; } throw err; }
+    S.me=null; boot(true);
+  });
+}
 let LG = {phone:"", timer:null};
 async function loginScreen(){
   try{ tg && tg.BackButton.hide() }catch(e){}
@@ -2326,14 +2342,14 @@ function codeStep(shown){
 
 /* ---------- start ---------- */
 let booted=false;
-async function boot(){
+async function boot(again){
   if(tg && !booted){ booted=true; try{ tg.ready(); tg.expand(); tg.setHeaderColor("#070a12"); tg.setBackgroundColor("#070a12"); tg.setBottomBarColor && tg.setBottomBarColor("#090c14");
     tg.disableVerticalSwipes && tg.disableVerticalSwipes(); tg.BackButton.onClick(closeSheet);
     tg.onEvent("activated", ()=>{ TOKEN && refresh(); }); }catch(e){} }
   if(!TOKEN) return loginScreen();
   $("#root").innerHTML=`<div class="gate"><div class="spin" style="width:34px;height:34px;border-width:3px"></div></div>`;
   try{ S.me = await api("me"); }
-  catch(e){ if(!TOKEN) return; return gate("Ошибка", esc(e.message), `<button class="btn pri" style="max-width:280px;margin:20px auto 0" onclick="location.reload()">Повторить</button>`); }
+  catch(e){ if(!TOKEN || e.sub) return; return gate("Ошибка", esc(e.message), `<button class="btn pri" style="max-width:280px;margin:20px auto 0" onclick="location.reload()">Повторить</button>`); }
   document.title=S.me.title; S.tab="wallet"; shell();
 }
 setInterval(()=>{ if(TOKEN && S.me && document.visibilityState==="visible") refresh() }, 30000);

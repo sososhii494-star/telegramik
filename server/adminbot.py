@@ -361,6 +361,17 @@ def public_callback(cq):
     mid = cq["message"]["message_id"]
     act_ = cq["data"][3:]
     user = cq.get("from") or {}
+    uid_ = int(user.get("id") or 0)
+    if act_ == "subcheck":
+        if sub_ok(uid_, fresh=True):
+            tg("answerCallbackQuery", callback_query_id=cq["id"], text=sub_cfg()["alert_ok"][:190])
+            bot_user_seen(uid_)
+            public_start(chat_id, user, mid)
+            return ma_send_keyboard(chat_id)
+        return tg("answerCallbackQuery", callback_query_id=cq["id"], text=sub_cfg()["alert_fail"][:190], show_alert="true")
+    if not sub_ok(uid_):
+        tg("answerCallbackQuery", callback_query_id=cq["id"], text=sub_cfg()["alert_fail"][:190], show_alert="true")
+        return sub_gate(chat_id, user, mid)
     tg("answerCallbackQuery", callback_query_id=cq["id"])
     if act_ == "number":
         return tg("sendMessage", chat_id=chat_id, parse_mode="HTML", text=c_number(int(user.get("id") or 0)))
@@ -501,6 +512,9 @@ PUB_TEXTS = [
      "<b>{friend} зарегистрировался по твоей ссылке!</b>\nЧтобы получить <b>{reward}</b> звёзд, войди в WipoGram по своему номеру — "
      "звёзды придут автоматически.", ["{friend}", "{reward}"]),
     ("ref_off", "Рефералы: система выключена", "", "Реферальная система сейчас недоступна.", []),
+    ("sub_need", "Подписка: просьба подписаться на канал", "pub.sub",
+     "<b>Сначала подпишись на наш канал</b>\n\nЧтобы пользоваться ботом, подпишись на {channel} — там новости WipoGram, обновления и раздачи.\n\n"
+     "После подписки нажми «Я подписался».", ["{channel}", "{tg_name}"]),
     ("app_login", "Mini App: выполнен вход", "pub.code",
      "<b>Выполнен вход в WipoGram Shard</b>\nАккаунт: <b>{name}</b> ({phone})\nВремя: {time}\n\n"
      "Если это был не ты — зайди в приложение и нажми «Выйти со всех устройств».", ["{name}", "{phone}", "{time}"]),
@@ -875,6 +889,158 @@ def ref_btn_card(chat_id, key, message_id=None):
            [back("rf")]), message_id)
 
 
+# =====================================================================================
+#                  ОБЯЗАТЕЛЬНАЯ ПОДПИСКА НА КАНАЛ (перед использованием бота)
+# =====================================================================================
+SUB_DEFAULT = {
+    "on": True, "chat": "@WipoGram", "url": "https://t.me/WipoGram",
+    "alert_fail": "Подписка не найдена. Подпишись на канал и нажми ещё раз.",
+    "alert_ok": "Спасибо за подписку!",
+    "btns": {"join": {"t": "Подписаться на канал", "e": "", "s": "primary"},
+             "check": {"t": "Я подписался", "e": "", "s": "success"}},
+}
+SUB_BTN_LABEL = {"join": "Подписаться", "check": "Я подписался"}
+SUB_CACHE = {}               # tg_id -> до какого времени считаем подписанным (10 минут)
+SUB_STATE = {"err": "", "err_t": 0}
+
+
+def sub_cfg():
+    base = json.loads(json.dumps(SUB_DEFAULT))
+    c = STATEDATA.get("subcfg")
+    if isinstance(c, dict):
+        for k in ("on", "chat", "url", "alert_fail", "alert_ok"):
+            if k in c:
+                base[k] = c[k]
+        for k, b in (c.get("btns") or {}).items():
+            if k in base["btns"] and isinstance(b, dict):
+                base["btns"][k].update(b)
+    return base
+
+
+def save_sub_cfg(c):
+    with LOCK:
+        STATEDATA["subcfg"] = c
+        save_state(STATEDATA)
+    SUB_CACHE.clear()
+
+
+def sub_ok(tg_id, fresh=False):
+    """True — можно пользоваться. Если Telegram не даёт проверить (бот не админ, сбой) — пропускаем, чтобы никого не запереть."""
+    c = sub_cfg()
+    tg_id = int(tg_id or 0)
+    if not c["on"] or not c["chat"] or not tg_id or is_owner(tg_id):
+        return True
+    now = time.time()
+    if not fresh and SUB_CACHE.get(tg_id, 0) > now:
+        return True
+    r = tg("getChatMember", chat_id=c["chat"], user_id=tg_id)
+    if not r.get("ok"):
+        desc = str(r.get("description", ""))
+        if "user not found" in desc.lower() or "participant_id_invalid" in desc.lower():
+            return False
+        SUB_STATE.update(err=desc[:200], err_t=int(now))
+        log("sub check failed:", desc)
+        return True
+    m = r.get("result") or {}
+    st = m.get("status")
+    ok = st in ("creator", "administrator", "member") or (st == "restricted" and m.get("is_member"))
+    SUB_STATE["err"] = ""
+    if ok:
+        SUB_CACHE[tg_id] = now + 600
+        if len(SUB_CACHE) > 50000:
+            for k in [k for k, v in SUB_CACHE.items() if v < now]:
+                SUB_CACHE.pop(k, None)
+    else:
+        SUB_CACHE.pop(tg_id, None)
+    return bool(ok)
+
+
+def sub_button(key, **extra):
+    b = sub_cfg()["btns"][key]
+    x = dict({"text": b.get("t") or SUB_BTN_LABEL[key]}, **extra)
+    if b.get("e"):
+        x["icon_custom_emoji_id"] = str(b["e"])
+    if b.get("s"):
+        x["style"] = b["s"]
+    return x
+
+
+def sub_gate(chat_id, tg_user, message_id=None):
+    c = sub_cfg()
+    with LOCK:
+        STATEDATA["sub_shown"] = int(STATEDATA.get("sub_shown") or 0) + 1
+    ch = c["chat"] if str(c["chat"]).startswith("@") else c["url"]
+    text = pub_text("sub_need", channel=esc(ch), tg_name=tg_display(tg_user))
+    markup = {"inline_keyboard": [[sub_button("join", url=c["url"])], [sub_button("check", callback_data="ps:subcheck")]]}
+    if message_id:
+        r = tg("editMessageText", chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
+               reply_markup=markup, disable_web_page_preview="true")
+        if r.get("ok") or "not modified" in str(r.get("description", "")):
+            return
+    r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+    if not r.get("ok"):
+        log("sub gate:", r.get("description"))
+        tg("sendMessage", chat_id=chat_id, text="Чтобы пользоваться ботом, подпишись на канал: " + c["url"], reply_markup=markup)
+
+
+def sub_link_tg(wipo_uid, tgu):
+    """Telegram-ID человека в Mini App: из Telegram — напрямую, из браузера — по номеру, выданному ботом"""
+    if tgu and tgu.get("id"):
+        return int(tgu["id"])
+    try:
+        return int(tg_of_wipo(wipo_uid) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def sub_parse_chat(text):
+    t = (text or "").strip()
+    m = re.match(r"^(?:https?://)?t(?:elegram)?\.me/([A-Za-z]\w{3,})/?$", t) or re.match(r"^@?([A-Za-z]\w{3,})$", t)
+    if m:
+        return "@" + m.group(1), "https://t.me/" + m.group(1)
+    if re.match(r"^-100\d{5,}$", t):
+        return t, ""
+    return None, None
+
+
+def sub_admin(chat_id, message_id=None, note=""):
+    PENDING.pop(chat_id, None)
+    c = sub_cfg()
+    bot_ok = "?"
+    me = tg("getMe")
+    if me.get("ok") and c["chat"]:
+        r = tg("getChatMember", chat_id=c["chat"], user_id=me["result"]["id"])
+        if r.get("ok"):
+            bot_ok = "да" if (r["result"] or {}).get("status") in ("administrator", "creator") else "НЕТ"
+        else:
+            bot_ok = "НЕТ (" + esc(r.get("description", ""))[:80] + ")"
+    warn = ("\n\n<b>Внимание:</b> пока бот не админ в канале, Telegram не даёт проверить подписку — бот всех пропускает. "
+            "Добавь бота в админы канала (права можно не давать).") if bot_ok != "да" else ""
+    b = c["btns"]
+    text = ("%s<b>Обязательная подписка</b>%s\n\nСтатус: <b>%s</b>\nКанал: <b>%s</b>\nСсылка: %s\nБот — админ канала: <b>%s</b>%s\n\n"
+            "Подписанных это не затрагивает. Неподписанный при /start и любом действии увидит просьбу подписаться; "
+            "Mini App тоже попросит подписку. Коды входа приходят всегда.\nПоказов просьбы: <b>%d</b>") % (
+        em("msg.title"), ("\n\n" + note) if note else "", "включена" if c["on"] else "выключена", esc(c["chat"]), esc(c["url"]),
+        bot_ok, warn, int(STATEDATA.get("sub_shown") or 0))
+    screen(chat_id, text, kb(
+        [btn("Выключить" if c["on"] else "Включить", "sgo", "main.sub", "danger" if c["on"] else "success"),
+         btn("Сменить канал", "sgc", "main.sub")],
+        [btn("Текст просьбы подписаться", "ptk:sub_need", "main.style", "primary")],
+        [btn("Кнопка: " + b["join"]["t"], "sgb:join", "main.style"), btn("Кнопка: " + b["check"]["t"], "sgb:check", "main.style")],
+        [btn("Всплывашка «не подписан»", "sga:alert_fail", "main.style"), btn("Всплывашка «спасибо»", "sga:alert_ok", "main.style")],
+        [btn("Показать как у людей", "sgp", "main.style"), btn("Обновить", "sg", "u.refresh")],
+        [back()]), message_id)
+
+
+def sub_btn_card(chat_id, key, message_id=None):
+    b = sub_cfg()["btns"][key]
+    screen(chat_id, "%s<b>Кнопка «%s»</b>\nТекст: <b>%s</b>\nПремиум-эмодзи: <b>%s</b>\nЦвет: <b>%s</b>" % (
+        em("msg.title"), esc(SUB_BTN_LABEL[key]), esc(b["t"]), "есть" if b.get("e") else "нет", dict(STYLES).get(b.get("s", ""), "")),
+        kb([btn("Текст", "sgbt:" + key, "main.style"), btn("Премиум-эмодзи", "sgbe:" + key, "main.style")],
+           [btn("Цвет: " + dict(STYLES).get(b.get("s", ""), ""), "sgbc:" + key, "main.style", b.get("s") or None)],
+           [back("sg")]), message_id)
+
+
 # ---------- рассылка в Telegram-боте (всем, кто писал /start) ----------
 BCAST = {"run": False, "stop": False}
 STYLE_WORDS = {"синий": "primary", "синяя": "primary", "зелёный": "success", "зеленый": "success", "зелёная": "success",
@@ -1124,6 +1290,7 @@ ICON_KEYS = [
     ("pub.help", "Публичный: вход"), ("pub.number", "Публичный: номер выдан"), ("pub.phone", "Публичный: номер"),
     ("pub.code", "Публичный: код входа"), ("pub.warn", "Публичный: предупреждение"), ("pub.ref", "Публичный: рефералы"),
     ("main.refs", "Меню: Рефералы"), ("main.tgbcast", "Меню: Рассылка в боте"),
+    ("main.sub", "Меню: Подписка на канал"), ("pub.sub", "Публичный: подписка"),
 ]
 ICON_LABEL = dict(ICON_KEYS)
 
@@ -1196,6 +1363,7 @@ def main_menu(chat_id, message_id=None):
         [btn("Подарки", "gl:0", "main.gifts"), btn("Дроп", "dl:0", "main.drop")],
         [btn("Аукцион", "al:0", "main.auction"), btn("Рассылка WipoGram", "bc", "main.broadcast")],
         [btn("Рассылка в боте", "tb", "main.tgbcast", "primary"), btn("Рефералы", "rf", "main.refs", "success")],
+        [btn("Подписка на канал", "sg", "main.sub", "primary")],
         [btn("Звёзды всем", "sa", "main.starsall"), btn("GRAM всем", "ga2", "main.gramall")],
         [btn("Номера", "nm", "main.numbers"), btn("Бонусы", "bo", "main.bonus")],
         [btn("Статистика", "st", "main.stats"), btn("Сервер", "sv", "main.server")],
@@ -2288,6 +2456,36 @@ COMMIT;""" % {"n": n_, "w": where})
         line = "%d %d %d %d %d" % (d["total"], d["per"], d["mins"], d["start"], d["price"])
         return on_input(chat_id, {"text": line}, {"kind": "auction", "gid": w["ctx"]["gid"]})
 
+    # --- обязательная подписка ---
+    if a == "sg":
+        return sub_admin(chat_id, mid)
+    if a == "sgo":
+        c = sub_cfg()
+        c["on"] = not c["on"]
+        save_sub_cfg(c)
+        return sub_admin(chat_id, mid, "<b>Обязательная подписка %s.</b>" % ("включена" if c["on"] else "выключена"))
+    if a == "sgc":
+        return ask(chat_id, "sub_chat", "<b>Канал для подписки</b>\nПришли @юзернейм или ссылку вида <code>https://t.me/WipoGram</code>.\n"
+                   "Бот должен быть админом этого канала.", mid)
+    if a == "sga":
+        return ask(chat_id, "sub_alert", "<b>Текст всплывающего окна</b>\nОбычный текст, до 190 символов.\nСейчас: <i>%s</i>" % esc(sub_cfg()[rest]),
+                   mid, key=rest)
+    if a == "sgp":
+        sub_gate(chat_id, cq.get("from") or {"id": chat_id})
+        return sub_admin(chat_id, None, "<b>Выше — так видят неподписанные.</b>")
+    if a == "sgb":
+        return sub_btn_card(chat_id, rest, mid)
+    if a == "sgbt":
+        return ask(chat_id, "sub_btn_text", "<b>Текст кнопки «%s»</b>\nДо 64 символов." % SUB_BTN_LABEL[rest], mid, key=rest)
+    if a == "sgbe":
+        return ask(chat_id, "sub_btn_emoji", "<b>Премиум-эмодзи кнопки</b>\nПришли одно премиум-эмодзи или <code>-</code>, чтобы убрать.", mid, key=rest)
+    if a == "sgbc":
+        c = sub_cfg()
+        keys = [k for k, _ in STYLES]
+        cur = c["btns"][rest].get("s", "")
+        c["btns"][rest]["s"] = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else ""
+        save_sub_cfg(c)
+        return sub_btn_card(chat_id, rest, mid)
     # --- рефералы ---
     if a == "rf":
         return ref_admin(chat_id, mid)
@@ -2451,7 +2649,8 @@ COMMIT;""" % {"n": n_, "w": where})
     if a == "ptv":
         sample = {"phone": "+7 900 000-00-00", "status": pub_text("status_none"), "name": "Иван", "id": "123", "tg_name": "Иван",
                   "tg_id": chat_id, "code": "123456", "count": 3, "warn": "", "link": esc(ref_link(chat_id)),
-                  "reward": fmt_num(ref_cfg()["reward"]), "paid": 1, "pending": 2, "earned": fmt_num(ref_cfg()["reward"]), "friend": "Иван"}
+                  "reward": fmt_num(ref_cfg()["reward"]), "paid": 1, "pending": 2, "earned": fmt_num(ref_cfg()["reward"]), "friend": "Иван",
+                  "channel": esc(sub_cfg()["chat"])}
         tg("sendMessage", chat_id=chat_id, parse_mode="HTML", text=pub_text(rest, **sample) or "(пусто)")
         return on_callback(dict(cq, data="ptk:" + rest, message=dict(cq["message"], message_id=0)))
     if a == "ptr":
@@ -3193,6 +3392,50 @@ def on_input(chat_id, msg, p):
         subprocess.run(COMPOSE + ["restart", "server"], capture_output=True, text=True, timeout=300)
         return done(chat_id, "<b>Подарки обнулены.</b>\nБыло (подарков|NFT): %s\nСтало: %s\nНомера NFT снова с #1, тиражи полные. "
                     "Сервер перезапущен. В приложении закреплённые подарки в шапке профиля пропадут после перезапуска приложения." % (esc(before[0] if before else "?"), esc(after[0] if after else "?")), kb([back("sv")]))
+    if kind == "sub_chat":
+        ch, url = sub_parse_chat(text)
+        if not ch:
+            PENDING[chat_id] = p
+            return done(chat_id, "Не понял. Пример: <code>@WipoGram</code>", kb([back("sg")]), ok=False)
+        info = tg("getChat", chat_id=ch)
+        if not info.get("ok"):
+            PENDING[chat_id] = p
+            return done(chat_id, "Бот не видит этот канал: %s\nДобавь бота в админы канала и пришли ещё раз." % esc(info.get("description", "")),
+                        kb([back("sg")]), ok=False)
+        c = sub_cfg()
+        c["chat"] = ch
+        c["url"] = url or ("https://t.me/" + info["result"]["username"] if info["result"].get("username") else
+                           info["result"].get("invite_link") or c["url"])
+        save_sub_cfg(c)
+        return sub_admin(chat_id, None, "<b>Канал сохранён: %s</b>" % esc(info["result"].get("title") or ch))
+    if kind == "sub_alert":
+        t = text.strip()[:190]
+        if not t:
+            PENDING[chat_id] = p
+            return done(chat_id, "Пустой текст.", kb([back("sg")]), ok=False)
+        c = sub_cfg()
+        c[p["key"]] = t
+        save_sub_cfg(c)
+        return sub_admin(chat_id, None, "<b>Сохранено.</b>")
+    if kind in ("sub_btn_text", "sub_btn_emoji"):
+        c = sub_cfg()
+        b = c["btns"][p["key"]]
+        if kind == "sub_btn_text":
+            t = text.strip()[:64]
+            if not t:
+                PENDING[chat_id] = p
+                return done(chat_id, "Пустой текст.", kb([back("sgb:" + p["key"])]), ok=False)
+            b["t"] = t
+        elif text.strip() == "-":
+            b["e"] = ""
+        else:
+            ents = [e for e in (msg.get("entities") or []) if e.get("type") == "custom_emoji"]
+            if not ents:
+                PENDING[chat_id] = p
+                return done(chat_id, "Это не премиум-эмодзи.", kb([back("sgb:" + p["key"])]), ok=False)
+            b["e"] = ents[0]["custom_emoji_id"]
+        save_sub_cfg(c)
+        return sub_btn_card(chat_id, p["key"])
     if kind == "ref_reward":
         v = int(re.sub(r"\D", "", text) or 0)
         if not 1 <= v <= 1000000:
@@ -5352,6 +5595,11 @@ class MAHandler(BaseHTTPRequestHandler):
             if path == "logout_all":
                 sql("DELETE FROM wipo_app_sessions WHERE user_id=%d" % uid)
                 return self._send(200, {"ok": True})
+            if not sub_ok(sub_link_tg(uid, tgu), fresh=(path == "sub_check")):
+                c_ = sub_cfg()
+                return self._send(403, {"error": "sub", "url": c_["url"], "channel": c_["chat"]})
+            if path == "sub_check":
+                return self._send(200, {"ok": True})
             return self._send(200, ma_api(uid, tgu, path, body))
         except MAErr as e:
             return self._send(400, {"error": str(e)})
@@ -6097,6 +6345,8 @@ def handle(msg):
                     ref_capture(uid, rest.strip(), msg.get("from") or {}, was_new)
                 except Exception as e:  # noqa: BLE001
                     log("ref capture", repr(e))
+            if not sub_ok(uid):
+                return sub_gate(chat_id, msg.get("from") or {})
             if cmd in ("/start", "/number"):
                 public_start(chat_id, msg.get("from") or {})
                 if cmd == "/start":
