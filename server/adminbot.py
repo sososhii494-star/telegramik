@@ -49,11 +49,14 @@ LOCK = threading.RLock()
 
 
 def save_state(st):
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, STATE)
+    # несколько потоков (рефералы, рассылка, Mini App) — пишем файл строго по одному и снимком, чтобы не побить его
+    with LOCK:
+        data = json.dumps(st)
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, STATE)
 
 
 def getenv(key):
@@ -250,13 +253,15 @@ START_DEFAULT = {
     "rows": [
         [{"t": "Открыть WipoGram Shard", "a": "app", "s": "primary", "e": ""}],
         [{"t": "Мой номер", "a": "number", "s": "primary", "e": ""}],
+        [{"t": "Пригласить друга — 2 000 звёзд", "a": "ref", "s": "success", "e": ""}],
         [{"t": "Как войти", "a": "help", "s": "", "e": ""}, {"t": "Обновить", "a": "refresh", "s": "", "e": ""}],
     ],
 }
 START_VARS = [("{name}", "имя в WipoGram"), ("{id}", "ID в WipoGram"), ("{username}", "@юзернейм в WipoGram"),
               ("{phone}", "номер для входа"), ("{stars}", "звёзды"), ("{gram}", "GRAM"), ("{rating}", "уровень рейтинга"),
               ("{status}", "есть ли аккаунт"), ("{tg_name}", "имя в Telegram"), ("{tg_id}", "Telegram ID")]
-START_ACTIONS = [("number", "Мой номер"), ("help", "Как войти"), ("refresh", "Обновить"), ("url", "Ссылка"), ("app", "Mini App")]
+START_ACTIONS = [("number", "Мой номер"), ("help", "Как войти"), ("refresh", "Обновить"), ("url", "Ссылка"), ("app", "Mini App"),
+                 ("ref", "Рефералы")]
 STYLES = [("", "обычный"), ("primary", "синий"), ("success", "зелёный"), ("danger", "красный")]
 
 
@@ -270,6 +275,13 @@ def start_cfg():
         with LOCK:
             STATEDATA["start"] = c
             STATEDATA["app_btn_added"] = True
+            save_state(STATEDATA)
+    if c.get("rows") and not STATEDATA.get("ref_btn_added"):   # один раз добавляем кнопку рефералов в уже настроенный /start
+        if not any(b.get("a") == "ref" for r in c["rows"] for b in r):
+            c["rows"].insert(min(2, len(c["rows"])), [{"t": "Пригласить друга — 2 000 звёзд", "a": "ref", "s": "success", "e": ""}])
+        with LOCK:
+            STATEDATA["start"] = c
+            STATEDATA["ref_btn_added"] = True
             save_state(STATEDATA)
     return c
 
@@ -317,6 +329,8 @@ def render_start(tg_user):
                 if not ma_url():
                     continue
                 x = {"text": b["t"], "web_app": {"url": ma_url()}}
+            elif b.get("a") == "ref" and not ref_cfg()["on"]:
+                continue
             else:
                 x = {"text": b["t"], "callback_data": "ps:" + b.get("a", "refresh")}
             if b.get("e"):
@@ -352,6 +366,9 @@ def public_callback(cq):
         return tg("sendMessage", chat_id=chat_id, parse_mode="HTML", text=c_number(int(user.get("id") or 0)))
     if act_ == "help":
         return tg("sendMessage", chat_id=chat_id, parse_mode="HTML", text=PUBLIC_HELP(int(user.get("id") or 0)))
+    if act_ == "ref":
+        bot_user_seen(int(user.get("id") or 0))
+        return ref_show(chat_id, user, mid)
     return public_start(chat_id, user, mid)
 
 
@@ -467,6 +484,23 @@ PUB_TEXTS = [
     ("app_code", "Mini App: код входа", "pub.code",
      "<b>Код для входа в WipoGram Shard:</b> <code>{code}</code>\nНомер: <b>{phone}</b>\n\nНикому не сообщай этот код. "
      "Если ты не входил — просто игнорируй.", ["{code}", "{phone}", "{name}"]),
+    ("ref", "Рефералы: экран (после кнопки в /start)", "pub.ref",
+     "<b>Приглашай друзей — получай звёзды</b>\n\nЗа каждого друга, который впервые зарегистрируется в WipoGram по твоей ссылке, "
+     "на твой аккаунт придёт <b>{reward}</b> звёзд.\n\nТвоя ссылка:\n<code>{link}</code>\n\nПерешли по ссылке: <b>{count}</b>\n"
+     "Зарегистрировались: <b>{paid}</b>\nЖдут регистрации: <b>{pending}</b>\nЗаработано: <b>{earned}</b> звёзд{warn}",
+     ["{link}", "{reward}", "{count}", "{paid}", "{pending}", "{earned}", "{warn}", "{tg_name}"]),
+    ("ref_need_acc", "Рефералы: строка {warn} (у тебя ещё нет аккаунта)", "",
+     "\n\n<b>Важно:</b> звёзды приходят на аккаунт WipoGram — сначала войди в приложение по своему номеру.", []),
+    ("ref_joined", "Рефералы: друг перешёл по ссылке", "pub.ref",
+     "<b>По твоей ссылке пришёл {friend}</b>\nКак только он зарегистрируется в WipoGram — тебе придёт <b>{reward}</b> звёзд.",
+     ["{friend}", "{reward}"]),
+    ("ref_paid", "Рефералы: звёзды начислены", "pub.ref",
+     "<b>+{reward} звёзд!</b>\n{friend} зарегистрировался в WipoGram по твоей ссылке. Звёзды уже на аккаунте <b>{name}</b>.",
+     ["{friend}", "{reward}", "{name}"]),
+    ("ref_wait_acc", "Рефералы: друг есть, а у тебя нет аккаунта", "pub.ref",
+     "<b>{friend} зарегистрировался по твоей ссылке!</b>\nЧтобы получить <b>{reward}</b> звёзд, войди в WipoGram по своему номеру — "
+     "звёзды придут автоматически.", ["{friend}", "{reward}"]),
+    ("ref_off", "Рефералы: система выключена", "", "Реферальная система сейчас недоступна.", []),
     ("app_login", "Mini App: выполнен вход", "pub.code",
      "<b>Выполнен вход в WipoGram Shard</b>\nАккаунт: <b>{name}</b> ({phone})\nВремя: {time}\n\n"
      "Если это был не ты — зайди в приложение и нажми «Выйти со всех устройств».", ["{name}", "{phone}", "{time}"]),
@@ -531,6 +565,440 @@ def c_unbind(args):
         ok = STATEDATA["phones"].pop(d, None) is not None
         save_state(STATEDATA)
     return ("Номер %s отвязан." % fmt_phone(d)) if ok else "Такой номер не привязан."
+
+
+# =====================================================================================
+#              РЕФЕРАЛЬНАЯ СИСТЕМА  и  РАССЫЛКА В TELEGRAM-БОТЕ
+# =====================================================================================
+REF_DEFAULT = {
+    "on": True, "reward": 2000,
+    "share_text": "Залетай в WipoGram! Получи свой номер в боте и входи в мессенджер:",
+    "btns": {
+        "share": {"t": "Поделиться ссылкой", "e": "", "s": "primary"},
+        "copy": {"t": "Скопировать ссылку", "e": "", "s": ""},
+        "back": {"t": "Назад", "e": "", "s": ""},
+    },
+}
+REF_BTN_LABEL = {"share": "Поделиться ссылкой", "copy": "Скопировать ссылку", "back": "Назад"}
+REF_CHECK_DAYS = 60          # сколько дней ждём регистрации приглашённого
+BOT_USERNAME = {"v": ""}
+REF_LOCK = threading.RLock()
+
+
+def ref_cfg():
+    c = STATEDATA.get("refcfg")
+    base = json.loads(json.dumps(REF_DEFAULT))
+    if isinstance(c, dict):
+        for k in ("on", "reward", "share_text"):
+            if k in c:
+                base[k] = c[k]
+        for k, b in (c.get("btns") or {}).items():
+            if k in base["btns"] and isinstance(b, dict):
+                base["btns"][k].update(b)
+    return base
+
+
+def save_ref_cfg(c):
+    with LOCK:
+        STATEDATA["refcfg"] = c
+        save_state(STATEDATA)
+
+
+def bot_username():
+    if not BOT_USERNAME["v"]:
+        me = tg("getMe")
+        if me.get("ok"):
+            BOT_USERNAME["v"] = me["result"].get("username") or ""
+    return BOT_USERNAME["v"]
+
+
+def ref_link(tg_id):
+    return "https://t.me/%s?start=r%d" % (bot_username(), int(tg_id))
+
+
+def bot_users():
+    return STATEDATA.setdefault("bot_users", {})
+
+
+def bot_user_seen(uid):
+    """запоминаем всех, кто писал боту (/start) — им уходит рассылка. True, если человек новый."""
+    if not uid:
+        return False
+    k = str(int(uid))
+    with LOCK:
+        bu = bot_users()
+        blocked = STATEDATA.setdefault("bot_blocked", [])
+        new = k not in bu
+        changed = False
+        if new:
+            bu[k] = int(time.time())
+            changed = True
+        if int(uid) in blocked:
+            blocked.remove(int(uid))
+            changed = True
+        if changed:
+            save_state(STATEDATA)
+    return new
+
+
+def bot_users_backfill():
+    """все, кто раньше получал номер в боте, тоже писали /start — добавляем их в список рассылки"""
+    with LOCK:
+        bu = bot_users()
+        before = len(bu)
+        for t in set(STATEDATA["phones"].values()) | set(int(x) for x in (STATEDATA.get("links") or {}).keys()):
+            if t and str(int(t)) not in bu:
+                bu[str(int(t))] = 0
+        for o in STATEDATA.get("owners", []):
+            bu.setdefault(str(int(o)), 0)
+        if len(bu) != before:
+            save_state(STATEDATA)
+
+
+def refs():
+    return STATEDATA.setdefault("refs", {})
+
+
+def tg_display(u):
+    n_ = " ".join(x for x in ((u or {}).get("first_name"), (u or {}).get("last_name")) if x) or "Друг"
+    return esc(n_[:40]) + ((" (@%s)" % esc(u["username"])) if (u or {}).get("username") else "")
+
+
+def ref_capture(uid, payload, tg_user, was_new):
+    """/start r<id> от нового человека: запоминаем, кто пригласил. Бонус — после регистрации в WipoGram."""
+    c = ref_cfg()
+    m = re.fullmatch(r"r(\d{1,15})", (payload or "").strip())
+    if not c["on"] or not m:
+        return
+    ref_id = int(m.group(1))
+    if ref_id == uid or not was_new:
+        return
+    with LOCK:
+        if str(uid) in refs() or phone_of(uid) or str(uid) in (STATEDATA.get("links") or {}):
+            return                       # уже был в боте / уже есть номер или аккаунт — это не новый человек
+        if str(ref_id) not in bot_users():
+            return                       # пригласивший никогда не был в боте — ссылка поддельная
+        refs()[str(uid)] = {"by": ref_id, "t": int(time.time()), "st": "wait", "name": tg_display(tg_user)}
+        save_state(STATEDATA)
+    log("ref: %d пришёл по ссылке %d" % (uid, ref_id))
+    try:
+        tg("sendMessage", chat_id=ref_id, parse_mode="HTML", disable_web_page_preview="true",
+           text=pub_text("ref_joined", friend=tg_display(tg_user), reward=fmt_num(c["reward"])))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def fmt_num(v):
+    return "{:,}".format(int(v or 0)).replace(",", " ")
+
+
+def ref_stats(tg_id):
+    with LOCK:
+        mine = [r for r in refs().values() if int(r.get("by", 0)) == int(tg_id)]
+    paid = [r for r in mine if r.get("st") == "paid"]
+    return {"count": len(mine), "paid": len(paid), "earned": sum(int(r.get("amount") or 0) for r in paid),
+            "pending": len([r for r in mine if r.get("st") in ("wait", "noacc", "paying")])}
+
+
+def ref_button(key, **extra):
+    b = ref_cfg()["btns"][key]
+    x = dict({"text": b.get("t") or REF_BTN_LABEL[key]}, **extra)
+    if b.get("e"):
+        x["icon_custom_emoji_id"] = str(b["e"])
+    if b.get("s"):
+        x["style"] = b["s"]
+    return x
+
+
+def ref_screen(tg_user):
+    uid = int((tg_user or {}).get("id") or 0)
+    c = ref_cfg()
+    if not c["on"]:
+        return pub_text("ref_off"), {"inline_keyboard": [[ref_button("back", callback_data="ps:refresh")]]}
+    link = ref_link(uid)
+    st = ref_stats(uid)
+    ph = phone_of(uid)
+    has_acc = bool(ph and wipo_account(ph))
+    text = pub_text("ref", link=esc(link), reward=fmt_num(c["reward"]), count=st["count"], paid=st["paid"],
+                    earned=fmt_num(st["earned"]), pending=st["pending"], tg_name=tg_display(tg_user),
+                    warn="" if has_acc else pub_text("ref_need_acc"))
+    share = "https://t.me/share/url?" + urllib.parse.urlencode({"url": link, "text": c.get("share_text") or ""})
+    return text, {"inline_keyboard": [[ref_button("share", url=share)],
+                                      [ref_button("copy", copy_text={"text": link})],
+                                      [ref_button("back", callback_data="ps:refresh")]]}
+
+
+def ref_show(chat_id, tg_user, message_id=None):
+    text, markup = ref_screen(tg_user)
+    if message_id:
+        r = tg("editMessageText", chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
+               reply_markup=markup, disable_web_page_preview="true")
+        if r.get("ok") or "not modified" in str(r.get("description", "")):
+            return
+    r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+    if not r.get("ok"):          # старый клиент без copy_text / кривой шаблон — пробуем проще, но ссылку человек получит всегда
+        log("ref screen error:", r.get("description"))
+        markup = {"inline_keyboard": [row for row in markup["inline_keyboard"] if "copy_text" not in row[0]]}
+        r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+        if not r.get("ok"):
+            tg("sendMessage", chat_id=chat_id, text="Твоя реферальная ссылка:\n" + ref_link((tg_user or {}).get("id") or chat_id),
+               disable_web_page_preview="true")
+
+
+def ref_payouts():
+    """раз в 20 секунд: приглашённый зарегистрировался в WipoGram -> пригласившему +звёзды (ровно один раз)"""
+    c = ref_cfg()
+    now = int(time.time())
+    with LOCK:
+        pend = {k: dict(v) for k, v in refs().items() if v.get("st") in ("wait", "noacc", "paying")}
+        by_tg = {}
+        for ph, t in STATEDATA["phones"].items():
+            by_tg.setdefault(int(t), []).append(ph)
+        links = dict(STATEDATA.get("links") or {})
+    if not pend:
+        return
+    need = set()
+    for k, r in pend.items():
+        need.update(by_tg.get(int(k), []))
+        need.update(by_tg.get(int(r["by"]), []))
+    accs = {}
+    if need:
+        lst = ",".join("'%s','+%s'" % (p, p) for p in need if p.isdigit())
+        for row in sql("SELECT regexp_replace(phone,'\\D','','g')||'|'||id||'|'||extract(epoch from created_at)::bigint "
+                       "FROM users WHERE deleted_at IS NULL AND NOT is_bot AND phone IN (%s)" % lst) if lst else []:
+            p_, i_, t_ = row.split("|")
+            accs[p_] = (int(i_), int(t_))
+
+    def acc_of(tid):
+        for ph in reversed(by_tg.get(int(tid), [])):
+            if ph in accs:
+                return accs[ph]
+        lid = links.get(str(int(tid)))
+        return (int(lid), 0) if lid else None
+
+    for k, r in pend.items():
+        friend = acc_of(int(k))
+        if not friend:
+            if r["st"] == "wait" and now - int(r["t"]) > REF_CHECK_DAYS * 86400:
+                ref_set(k, st="expired")
+            continue
+        if friend[1] and friend[1] < int(r["t"]) - 120:
+            ref_set(k, st="old")          # аккаунт был создан раньше перехода по ссылке — не новый
+            continue
+        owner = acc_of(int(r["by"]))
+        if not owner:
+            if r["st"] != "noacc":
+                ref_set(k, st="noacc", friend_id=friend[0])
+                tg("sendMessage", chat_id=int(r["by"]), parse_mode="HTML", disable_web_page_preview="true",
+                   text=pub_text("ref_wait_acc", friend=r.get("name", "Друг"), reward=fmt_num(c["reward"])))
+            continue
+        if owner[0] == friend[0]:
+            ref_set(k, st="self")
+            continue
+        amount = int(r.get("amount") or c["reward"])
+        attempt = int(r.get("try") or 0)
+        ref_set(k, st="paying", amount=amount, friend_id=friend[0], owner_id=owner[0])
+        # command_id постоянный для попытки: если ответ потерялся, повтор не начислит второй раз
+        body = {"command_id": "wipo-ref-%s-%d" % (k, attempt), "actor": "wipogram-tg-adminbot",
+                "reason": "referral bonus", "dry_run": False, "user_id": owner[0], "amount": amount}
+        st_, res = admin("POST", "/v1/accounts/grant-stars", body)
+        if admin_ok(st_, res):
+            ref_set(k, st="paid", paid_t=int(time.time()))
+            log("ref: +%d звёзд аккаунту %d за %s" % (amount, owner[0], k))
+            name = (sql("SELECT trim(first_name||' '||last_name) FROM users WHERE id=%d" % owner[0]) or [""])[0]
+            tg("sendMessage", chat_id=int(r["by"]), parse_mode="HTML", disable_web_page_preview="true",
+               text=pub_text("ref_paid", friend=r.get("name", "Друг"), reward=fmt_num(amount), name=esc(name or "без имени")))
+        elif st_ and st_ < 500:
+            # сервер точно ответил отказом — следующая попытка с новым command_id, после 5 отказов — стоп (видно в админке)
+            ref_set(k, st="error" if attempt >= 4 else (r["st"] if r["st"] != "paying" else "wait"),
+                    attempt_err=admin_err(st_, res)[:200], **{"try": attempt + 1})
+            log("ref grant failed", k, admin_err(st_, res))
+        # 5xx / сеть: остаётся paying с тем же command_id — повторим в следующий раз безопасно
+
+
+def ref_set(k, **kw):
+    with LOCK:
+        r = refs().get(k)
+        if r is not None:
+            r.update(kw)
+            save_state(STATEDATA)
+
+
+def ref_keeper():
+    while True:
+        time.sleep(20)
+        try:
+            with REF_LOCK:
+                ref_payouts()
+        except Exception as e:  # noqa: BLE001
+            log("ref payouts:", repr(e))
+
+
+def ref_admin(chat_id, message_id=None, note=""):
+    PENDING.pop(chat_id, None)
+    c = ref_cfg()
+    with LOCK:
+        allr = list(refs().values())
+    cnt = {s: len([r for r in allr if r.get("st") == s]) for s in ("wait", "noacc", "paid", "paying", "error")}
+    earned = sum(int(r.get("amount") or 0) for r in allr if r.get("st") == "paid")
+    top = {}
+    for r in allr:
+        if r.get("st") == "paid":
+            top[int(r["by"])] = top.get(int(r["by"]), 0) + 1
+    top_s = "\n".join("%d. <code>%d</code> — %d" % (i + 1, t, n_) for i, (t, n_) in
+                      enumerate(sorted(top.items(), key=lambda x: -x[1])[:5])) or "пока никого"
+    b = c["btns"]
+    text = ("%s<b>Реферальная система</b>%s\n\nСтатус: <b>%s</b>\nНаграда за друга: <b>%s</b> звёзд\n\n"
+            "Перешли по ссылкам: <b>%d</b>\nЖдут регистрации: <b>%d</b>\nЗарегистрировались, но у пригласившего нет аккаунта: <b>%d</b>\n"
+            "Выплачено: <b>%d</b> (%s звёзд)%s\n\nТоп пригласивших (Telegram ID):\n%s\n\n"
+            "Кнопка в /start: «Оформление» → «Стартовое сообщение», действие «Рефералы» (текст, премиум-эмодзи, цвет).") % (
+        em("msg.title"), ("\n\n" + note) if note else "", "включена" if c["on"] else "выключена", fmt_num(c["reward"]),
+        len(allr), cnt["wait"] + cnt["paying"], cnt["noacc"], cnt["paid"], fmt_num(earned),
+        ("\nНе удалось начислить (аккаунт заморожен и т.п.): <b>%d</b>" % cnt["error"]) if cnt["error"] else "", top_s)
+    screen(chat_id, text, kb(
+        [btn("Выключить" if c["on"] else "Включить", "rfo", "main.bonus", "danger" if c["on"] else "success"),
+         btn("Награда: %s" % fmt_num(c["reward"]), "rfr", "main.bonus")],
+        [btn("Текст экрана рефералов", "pte:ref", "main.style", "primary")],
+        [btn("Кнопка: " + b["share"]["t"], "rfb:share", "main.style"), btn("Кнопка: " + b["copy"]["t"], "rfb:copy", "main.style")],
+        [btn("Кнопка: " + b["back"]["t"], "rfb:back", "main.style"), btn("Текст «Поделиться»", "rfs", "main.style")],
+        [btn("Уведомления (пришёл / выплата)", "rft", "main.style")],
+        [btn("Показать как у людей", "rfp", "main.style")],
+        [back()]), message_id)
+
+
+def ref_btn_card(chat_id, key, message_id=None):
+    b = ref_cfg()["btns"][key]
+    screen(chat_id, "%s<b>Кнопка «%s»</b> на экране рефералов\nТекст: <b>%s</b>\nПремиум-эмодзи: <b>%s</b>\nЦвет: <b>%s</b>" % (
+        em("msg.title"), esc(REF_BTN_LABEL[key]), esc(b["t"]), "есть" if b.get("e") else "нет", dict(STYLES).get(b.get("s", ""), "")),
+        kb([btn("Текст", "rfbt:" + key, "main.style"), btn("Премиум-эмодзи", "rfbe:" + key, "main.style")],
+           [btn("Цвет: " + dict(STYLES).get(b.get("s", ""), ""), "rfbc:" + key, "main.style", b.get("s") or None)],
+           [back("rf")]), message_id)
+
+
+# ---------- рассылка в Telegram-боте (всем, кто писал /start) ----------
+BCAST = {"run": False, "stop": False}
+STYLE_WORDS = {"синий": "primary", "синяя": "primary", "зелёный": "success", "зеленый": "success", "зелёная": "success",
+               "красный": "danger", "красная": "danger", "обычный": "", "обычная": ""}
+
+
+def bcast_markup(f):
+    rows = []
+    for b in f.get("btns") or []:
+        x = {"text": b["t"], "url": b["u"]}
+        if b.get("e"):
+            x["icon_custom_emoji_id"] = b["e"]
+        if b.get("s"):
+            x["style"] = b["s"]
+        rows.append([x])
+    return {"inline_keyboard": rows} if rows else None
+
+
+def bcast_copy(f, to):
+    p = {"chat_id": to, "from_chat_id": f["from"], "message_id": f["mid"]}
+    m = bcast_markup(f)
+    if m:
+        p["reply_markup"] = m
+    return tg("copyMessage", **p)
+
+
+def bcast_panel(chat_id, message_id=None, note=""):
+    PENDING.pop(chat_id, None)
+    with LOCK:
+        total = len(bot_users())
+        blocked = len(STATEDATA.get("bot_blocked") or [])
+    last = STATEDATA.get("bcast_last") or {}
+    ls = ("\n\nПоследняя рассылка: %s\nДоставлено: <b>%d</b> · заблокировали бота: <b>%d</b> · ошибки: <b>%d</b>" % (
+        time.strftime("%d.%m %H:%M", time.localtime(last["t"])), last.get("ok", 0), last.get("blocked", 0), last.get("err", 0))) if last else ""
+    rows = [[btn("Идёт рассылка — остановить", "tbs", "nav.cancel", "danger")]] if BCAST["run"] else \
+           [[btn("Новая рассылка", "tbn", "main.broadcast", "primary")]]
+    screen(chat_id, "%s<b>Рассылка в Telegram-боте</b>%s\n\nПридёт всем, кто писал боту /start.\nВ списке: <b>%d</b>, из них "
+           "заблокировали бота: <b>%d</b>\nПолучат: <b>%d</b>%s\n\nМожно текст, фото, видео, GIF, файл — с жирным, курсивом, "
+           "ссылками, спойлерами и премиум-эмодзи. Сообщение придёт ровно таким, как ты его пришлёшь." % (
+               em("msg.title"), ("\n\n" + note) if note else "", total, blocked, max(0, total - blocked), ls),
+           kb(*rows, [back()]), message_id)
+
+
+def bcast_preview(chat_id, message_id=None, note=""):
+    f = FLOW.get(chat_id) or {}
+    if f.get("wiz") != "tgb":
+        return bcast_panel(chat_id, message_id)
+    r = bcast_copy(f, chat_id)
+    if not r.get("ok"):
+        return done(chat_id, "Не получилось показать: " + esc(r.get("description", "")), kb([back("tb")]), ok=False)
+    with LOCK:
+        n_ = max(0, len(bot_users()) - len(STATEDATA.get("bot_blocked") or []))
+    screen(chat_id, "%s<b>Выше — так увидят люди.</b>%s\nКнопок-ссылок: <b>%d</b>\nПолучателей: <b>%d</b>" % (
+        em("msg.ask"), ("\n" + note) if note else "", len(f.get("btns") or []), n_),
+        kb([btn("Добавить кнопку-ссылку", "tbk", "main.broadcast"), btn("Убрать кнопки", "tbx", "nav.cancel") if f.get("btns") else None],
+           [btn("Заменить сообщение", "tbn", "main.broadcast")],
+           [btn("Отправить всем (%d)" % n_, "tbg", "nav.yes", "success")],
+           [btn("Отмена", "tb", "nav.cancel", "danger")]))
+
+
+def bcast_run(admin_chat, f):
+    with LOCK:
+        targets = [int(k) for k in bot_users().keys()]
+        blocked = set(STATEDATA.get("bot_blocked") or [])
+    targets = [t for t in targets if t not in blocked]
+    stat = {"ok": 0, "blocked": 0, "err": 0, "total": len(targets)}
+    prog = tg("sendMessage", chat_id=admin_chat, parse_mode="HTML", text="Рассылка запущена: 0 / %d" % len(targets),
+              reply_markup=kb([btn("Остановить", "tbs", "nav.cancel", "danger")]))
+    pmid = (prog.get("result") or {}).get("message_id")
+    last_upd = time.time()
+    newly_blocked = []
+    try:
+        for i, t in enumerate(targets):
+            if BCAST["stop"]:
+                break
+            for _ in range(5):
+                r = bcast_copy(f, t)
+                if r.get("ok"):
+                    stat["ok"] += 1
+                    break
+                code = r.get("error_code")
+                desc = str(r.get("description", "")).lower()
+                if "message to copy not found" in desc or "message_id_invalid" in desc:
+                    BCAST["stop"] = True       # исходное сообщение удалили — дальше слать нечего
+                    stat["err"] += 1
+                    break
+                if code == 429:
+                    time.sleep(int((r.get("parameters") or {}).get("retry_after") or 3) + 1)
+                    continue
+                if code in (400, 403) and any(x in desc for x in ("blocked", "deactivated", "chat not found", "user not found",
+                                                                    "bot can't initiate", "kicked")):
+                    stat["blocked"] += 1
+                    newly_blocked.append(t)
+                else:
+                    stat["err"] += 1
+                    if code not in (400, 403):
+                        time.sleep(1)
+                        continue
+                break
+            else:
+                stat["err"] += 1
+            time.sleep(0.04)            # ~25 сообщений в секунду — в пределах лимитов Telegram
+            if pmid and time.time() - last_upd > 3:
+                last_upd = time.time()
+                tg("editMessageText", chat_id=admin_chat, message_id=pmid, parse_mode="HTML",
+                   text="Рассылка: <b>%d / %d</b>\nДоставлено: %d · заблокировали: %d · ошибки: %d" % (
+                       i + 1, len(targets), stat["ok"], stat["blocked"], stat["err"]),
+                   reply_markup=kb([btn("Остановить", "tbs", "nav.cancel", "danger")]))
+    finally:
+        with LOCK:
+            bl = STATEDATA.setdefault("bot_blocked", [])
+            for t in newly_blocked:
+                if t not in bl:
+                    bl.append(t)
+            STATEDATA["bcast_last"] = dict(stat, t=int(time.time()))
+            save_state(STATEDATA)
+        stopped = BCAST["stop"]
+        BCAST.update(run=False, stop=False)
+        txt = "%s<b>Рассылка %s</b>\nДоставлено: <b>%d</b> из %d\nЗаблокировали бота: <b>%d</b>\nОшибки: <b>%d</b>" % (
+            em("msg.ok"), "остановлена" if stopped else "завершена", stat["ok"], stat["total"], stat["blocked"], stat["err"])
+        if pmid:
+            tg("editMessageText", chat_id=admin_chat, message_id=pmid, parse_mode="HTML", text=txt, reply_markup=kb([back("tb")]))
+        else:
+            tg("sendMessage", chat_id=admin_chat, parse_mode="HTML", text=txt)
 
 
 class OTPHandler(BaseHTTPRequestHandler):
@@ -654,7 +1122,8 @@ ICON_KEYS = [
     ("msg.title", "Текст: заголовок панели"), ("msg.user", "Текст: карточка юзера"), ("msg.gift", "Текст: карточка подарка"),
     ("msg.ok", "Текст: успех"), ("msg.err", "Текст: ошибка"), ("msg.ask", "Текст: вопрос"),
     ("pub.help", "Публичный: вход"), ("pub.number", "Публичный: номер выдан"), ("pub.phone", "Публичный: номер"),
-    ("pub.code", "Публичный: код входа"), ("pub.warn", "Публичный: предупреждение"),
+    ("pub.code", "Публичный: код входа"), ("pub.warn", "Публичный: предупреждение"), ("pub.ref", "Публичный: рефералы"),
+    ("main.refs", "Меню: Рефералы"), ("main.tgbcast", "Меню: Рассылка в боте"),
 ]
 ICON_LABEL = dict(ICON_KEYS)
 
@@ -725,7 +1194,8 @@ def main_menu(chat_id, message_id=None):
         [btn("Пользователи", "um", "main.users", "primary"), btn("Каналы и чаты", "cs", "main.channels")],
         [btn("Боты", "bm", "main.users")],
         [btn("Подарки", "gl:0", "main.gifts"), btn("Дроп", "dl:0", "main.drop")],
-        [btn("Аукцион", "al:0", "main.auction"), btn("Рассылка", "bc", "main.broadcast")],
+        [btn("Аукцион", "al:0", "main.auction"), btn("Рассылка WipoGram", "bc", "main.broadcast")],
+        [btn("Рассылка в боте", "tb", "main.tgbcast", "primary"), btn("Рефералы", "rf", "main.refs", "success")],
         [btn("Звёзды всем", "sa", "main.starsall"), btn("GRAM всем", "ga2", "main.gramall")],
         [btn("Номера", "nm", "main.numbers"), btn("Бонусы", "bo", "main.bonus")],
         [btn("Статистика", "st", "main.stats"), btn("Сервер", "sv", "main.server")],
@@ -1818,6 +2288,90 @@ COMMIT;""" % {"n": n_, "w": where})
         line = "%d %d %d %d %d" % (d["total"], d["per"], d["mins"], d["start"], d["price"])
         return on_input(chat_id, {"text": line}, {"kind": "auction", "gid": w["ctx"]["gid"]})
 
+    # --- рефералы ---
+    if a == "rf":
+        return ref_admin(chat_id, mid)
+    if a == "rfo":
+        c = ref_cfg()
+        c["on"] = not c["on"]
+        save_ref_cfg(c)
+        return ref_admin(chat_id, mid, "<b>Реферальная система %s.</b>" % ("включена" if c["on"] else "выключена"))
+    if a == "rfr":
+        return ask(chat_id, "ref_reward", "<b>Награда за друга</b>\nСколько звёзд давать пригласившему? (1 – 1 000 000)\n"
+                   "Уже ждущие друзья получат новую сумму.", mid)
+    if a == "rfs":
+        return ask(chat_id, "ref_share", "<b>Текст для «Поделиться»</b>\nОн подставится, когда человек отправляет свою ссылку другу "
+                   "(обычный текст, ссылка добавится сама).\nСейчас: <i>%s</i>" % esc(ref_cfg().get("share_text") or ""), mid)
+    if a == "rft":
+        rows = [[btn(PUB_BY_KEY[k][0], "ptk:" + k, "main.style")] for k in ("ref", "ref_need_acc", "ref_joined", "ref_wait_acc", "ref_paid", "ref_off")]
+        return screen(chat_id, em("msg.title") + "<b>Тексты реферальной системы</b>\nЖирный, курсив, ссылки, премиум-эмодзи — всё сохраняется.",
+                      {"inline_keyboard": rows + [[back("rf")]]}, mid)
+    if a == "rfp":
+        text, markup = ref_screen(cq.get("from") or {"id": chat_id})
+        r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+        return ref_admin(chat_id, None, "<b>Выше — так видят люди.</b>" if r.get("ok") else "<b>Telegram не принял:</b> " + esc(r.get("description", "")))
+    if a == "rfb":
+        return ref_btn_card(chat_id, rest, mid)
+    if a == "rfbt":
+        return ask(chat_id, "ref_btn_text", "<b>Текст кнопки «%s»</b>\nПришли новый текст (до 64 символов)." % REF_BTN_LABEL[rest], mid, key=rest)
+    if a == "rfbe":
+        return ask(chat_id, "ref_btn_emoji", "<b>Премиум-эмодзи кнопки</b>\nПришли одно премиум-эмодзи или <code>-</code>, чтобы убрать.", mid, key=rest)
+    if a == "rfbc":
+        c = ref_cfg()
+        keys = [k for k, _ in STYLES]
+        cur = c["btns"][rest].get("s", "")
+        c["btns"][rest]["s"] = keys[(keys.index(cur) + 1) % len(keys)] if cur in keys else ""
+        save_ref_cfg(c)
+        return ref_btn_card(chat_id, rest, mid)
+    # --- рассылка в Telegram-боте ---
+    if a == "tb":
+        if not BCAST["run"]:
+            FLOW.pop(chat_id, None)
+        return bcast_panel(chat_id, mid)
+    if a == "tbn":
+        if BCAST["run"]:
+            return bcast_panel(chat_id, mid, "<b>Дождись окончания текущей рассылки.</b>")
+        old = FLOW.get(chat_id) if (FLOW.get(chat_id) or {}).get("wiz") == "tgb" else {}
+        PENDING[chat_id] = {"kind": "tg_bcast", "btns": (old or {}).get("btns") or []}
+        return screen(chat_id, em("msg.ask") + "<b>Пришли сообщение для рассылки</b>\nТекст, фото, видео, GIF или файл с подписью. "
+                      "Жирный, курсив, подчёркнутый, спойлер, ссылки и премиум-эмодзи сохранятся — люди получат ровно такое сообщение.",
+                      kb([btn("Отмена", "tb", "nav.cancel", "danger")]), mid)
+    if a == "tbk":
+        if (FLOW.get(chat_id) or {}).get("wiz") != "tgb":
+            return bcast_panel(chat_id, mid)
+        PENDING[chat_id] = {"kind": "tg_bcast_btn"}
+        return screen(chat_id, em("msg.ask") + "<b>Кнопка-ссылка под сообщением</b>\nФормат:\n<code>Текст | https://ссылка</code>\n"
+                      "или с цветом: <code>Текст | https://ссылка | зелёный</code> (синий, зелёный, красный).\n"
+                      "Премиум-эмодзи в начале текста станет значком кнопки.", kb([btn("Отмена", "tbv", "nav.cancel", "danger")]), mid)
+    if a == "tbv":
+        PENDING.pop(chat_id, None)
+        return bcast_preview(chat_id)
+    if a == "tbx":
+        if (FLOW.get(chat_id) or {}).get("wiz") == "tgb":
+            FLOW[chat_id]["btns"] = []
+        return bcast_preview(chat_id, None, "Кнопки убраны.")
+    if a == "tbg":
+        f = FLOW.get(chat_id) or {}
+        if f.get("wiz") != "tgb":
+            return bcast_panel(chat_id, mid)
+        with LOCK:
+            n_ = max(0, len(bot_users()) - len(STATEDATA.get("bot_blocked") or []))
+        return confirm(chat_id, "<b>Отправить рассылку %d людям?</b>\nОтменить уже доставленные сообщения будет нельзя." % n_, "tby", mid, "tbv")
+    if a == "tby":
+        f = FLOW.pop(chat_id, None) or {}
+        if f.get("wiz") != "tgb":
+            return bcast_panel(chat_id, mid)
+        with LOCK:
+            if BCAST["run"]:
+                return bcast_panel(chat_id, mid, "<b>Рассылка уже идёт.</b>")
+            BCAST.update(run=True, stop=False)
+        threading.Thread(target=bcast_run, args=(chat_id, f), daemon=True).start()
+        return screen(chat_id, em("msg.ok") + "<b>Рассылка запущена.</b> Прогресс — в сообщении ниже.", kb([back("tb")]), mid)
+    if a == "tbs":
+        if BCAST["run"]:
+            BCAST["stop"] = True
+        return None
+
     # --- рассылка, звёзды всем ---
     if a == "bc":
         return ask(chat_id, "broadcast", "<b>Рассылка всем пользователям WipoGram</b>\nОтправь текст сообщения. "
@@ -1896,7 +2450,8 @@ COMMIT;""" % {"n": n_, "w": where})
                    mid, key=rest)
     if a == "ptv":
         sample = {"phone": "+7 900 000-00-00", "status": pub_text("status_none"), "name": "Иван", "id": "123", "tg_name": "Иван",
-                  "tg_id": chat_id, "code": "123456", "count": 3, "warn": ""}
+                  "tg_id": chat_id, "code": "123456", "count": 3, "warn": "", "link": esc(ref_link(chat_id)),
+                  "reward": fmt_num(ref_cfg()["reward"]), "paid": 1, "pending": 2, "earned": fmt_num(ref_cfg()["reward"]), "friend": "Иван"}
         tg("sendMessage", chat_id=chat_id, parse_mode="HTML", text=pub_text(rest, **sample) or "(пусто)")
         return on_callback(dict(cq, data="ptk:" + rest, message=dict(cq["message"], message_id=0)))
     if a == "ptr":
@@ -2638,6 +3193,71 @@ def on_input(chat_id, msg, p):
         subprocess.run(COMPOSE + ["restart", "server"], capture_output=True, text=True, timeout=300)
         return done(chat_id, "<b>Подарки обнулены.</b>\nБыло (подарков|NFT): %s\nСтало: %s\nНомера NFT снова с #1, тиражи полные. "
                     "Сервер перезапущен. В приложении закреплённые подарки в шапке профиля пропадут после перезапуска приложения." % (esc(before[0] if before else "?"), esc(after[0] if after else "?")), kb([back("sv")]))
+    if kind == "ref_reward":
+        v = int(re.sub(r"\D", "", text) or 0)
+        if not 1 <= v <= 1000000:
+            PENDING[chat_id] = p
+            return done(chat_id, "Нужно число от 1 до 1 000 000.", kb([back("rf")]), ok=False)
+        c = ref_cfg()
+        c["reward"] = v
+        save_ref_cfg(c)
+        with LOCK:
+            for r_ in refs().values():
+                if r_.get("st") in ("wait", "noacc"):
+                    r_.pop("amount", None)
+            save_state(STATEDATA)
+        return ref_admin(chat_id, None, "<b>Награда: %s звёзд.</b>" % fmt_num(v))
+    if kind == "ref_share":
+        t = text.strip()[:300]
+        if not t:
+            PENDING[chat_id] = p
+            return done(chat_id, "Пустой текст.", kb([back("rf")]), ok=False)
+        c = ref_cfg()
+        c["share_text"] = t
+        save_ref_cfg(c)
+        return ref_admin(chat_id, None, "<b>Текст «Поделиться» сохранён.</b>")
+    if kind in ("ref_btn_text", "ref_btn_emoji"):
+        c = ref_cfg()
+        b = c["btns"][p["key"]]
+        if kind == "ref_btn_text":
+            t = text.strip()[:64]
+            if not t:
+                PENDING[chat_id] = p
+                return done(chat_id, "Пустой текст.", kb([back("rfb:" + p["key"])]), ok=False)
+            b["t"] = t
+        elif text.strip() == "-":
+            b["e"] = ""
+        else:
+            ents = [e for e in (msg.get("entities") or []) if e.get("type") == "custom_emoji"]
+            if not ents:
+                PENDING[chat_id] = p
+                return done(chat_id, "Это не премиум-эмодзи.", kb([back("rfb:" + p["key"])]), ok=False)
+            b["e"] = ents[0]["custom_emoji_id"]
+        save_ref_cfg(c)
+        return ref_btn_card(chat_id, p["key"])
+    if kind == "tg_bcast":
+        FLOW[chat_id] = {"wiz": "tgb", "from": chat_id, "mid": msg["message_id"], "btns": p.get("btns") or []}
+        return bcast_preview(chat_id)
+    if kind == "tg_bcast_btn":
+        f = FLOW.get(chat_id) or {}
+        if f.get("wiz") != "tgb":
+            return bcast_panel(chat_id)
+        raw = msg.get("text") or ""
+        parts = [x.strip() for x in text.split("|")]
+        lead = len(raw) - len(raw.lstrip())
+        ents = [e for e in (msg.get("entities") or []) if e.get("type") == "custom_emoji" and e["offset"] == len(raw[:lead].encode("utf-16-le")) // 2]
+        title = parts[0]
+        if ents:
+            title = utf16_slice(raw, ents[0]["offset"] + ents[0]["length"], len(raw.encode("utf-16-le")) // 2).split("|")[0].strip()
+        style = STYLE_WORDS.get(parts[2].lower(), "") if len(parts) > 2 else ""
+        if len(parts) < 2 or not title or not re.match(r"^(https?://|tg://)\S+$", parts[1]):
+            PENDING[chat_id] = p
+            return done(chat_id, "Не понял. Пример: <code>Открыть канал | https://t.me/wipodev</code>",
+                        kb([btn("Отмена", "tbv", "nav.cancel", "danger")]), ok=False)
+        if len(f.setdefault("btns", [])) >= 8:
+            return bcast_preview(chat_id, None, "Максимум 8 кнопок.")
+        f["btns"].append({"t": title[:64], "u": parts[1], "s": style, "e": ents[0]["custom_emoji_id"] if ents else ""})
+        return bcast_preview(chat_id, None, "Кнопка добавлена.")
     if kind == "pub_text":
         key = p["key"]
         body = entities_html(msg.get("text") or msg.get("caption") or "", msg.get("entities") or msg.get("caption_entities"))
@@ -5461,6 +6081,7 @@ def handle(msg):
         return
     cmd, _, rest = text.partition(" ")
     cmd = cmd.split("@")[0].lower()
+    was_new = bot_user_seen(uid) if cmd == "/start" or is_owner(uid) or str(uid) not in bot_users() else False
     if not is_owner(uid):
         code = STATEDATA.get("claim")
         if cmd == "/claim" and code and secrets.compare_digest(rest.strip(), code):
@@ -5471,6 +6092,11 @@ def handle(msg):
             log("owner claimed:", uid)
             return main_menu(chat_id)
         try:  # обычные люди: только номер и коды входа
+            if cmd == "/start" and rest.strip():
+                try:
+                    ref_capture(uid, rest.strip(), msg.get("from") or {}, was_new)
+                except Exception as e:  # noqa: BLE001
+                    log("ref capture", repr(e))
             if cmd in ("/start", "/number"):
                 public_start(chat_id, msg.get("from") or {})
                 if cmd == "/start":
@@ -5490,7 +6116,8 @@ def handle(msg):
         if cmd == "/number":
             return reply(chat_id, c_number(uid))
         p = PENDING.get(chat_id)
-        if p and (text or msg.get("photo") or msg.get("document") or msg.get("sticker")):
+        if p and (text or msg.get("photo") or msg.get("document") or msg.get("sticker") or
+                  (p.get("kind") == "tg_bcast" and any(msg.get(x) for x in ("video", "animation", "audio", "voice", "video_note")))):
             return on_input(chat_id, msg, p)
         main_menu(chat_id)
     except Exception as e:
@@ -5637,6 +6264,9 @@ def main():
         log("getMe:", me.get("description"))
         sys.exit(1)
     log("бот @%s запущен, админов: %d" % (me["result"]["username"], len(STATEDATA.get("owners", []))))
+    BOT_USERNAME["v"] = me["result"].get("username") or ""
+    bot_users_backfill()
+    threading.Thread(target=ref_keeper, daemon=True).start()
     tg("deleteWebhook")
     start_otp_server()
     start_miniapp()
