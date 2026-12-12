@@ -13,6 +13,7 @@
 Админ-команды слушаются ТОЛЬКО владельца (тот, кто прислал одноразовый код /claim при установке).
 """
 import json
+import math
 import os
 import re
 import hashlib
@@ -3003,7 +3004,7 @@ MINIAPP_DIR = "/root/wipo-miniapp"
 NFT_SALT = "wipochain-v1"
 MA_DEFAULT = {"url": "", "btn_text": "Открыть приложение", "btn_emoji": "", "btn_style": "primary", "kb_on": False,
               "menu_on": True, "menu_text": "Shard", "kb_text": "Нажми кнопку внизу, чтобы открыть приложение.",
-              "name_price": 10000, "suffix": ".ton", "rent_on": True, "fee": 0, "title": "WipoGram Shard", "usd": "0.7"}
+              "name_price": 10000, "suffix": ".ton", "rent_on": True, "fee": 0, "title": "WipoGram Shard", "usd": "0.7", "games_on": True}
 _MA_TUNNEL = {"url": "", "checked": 0}
 _ANIM_CACHE = {}
 _TX_KEY = None
@@ -3895,6 +3896,14 @@ def rent_keeper():
         except Exception as e:  # noqa: BLE001
             log("rating givers", repr(e))
         try:
+            for r in qjson("SELECT user_id FROM wipo_games_active WHERE game='crash' AND started < extract(epoch from now())-600 LIMIT 20"):
+                try:
+                    with _game_lock(int(r["user_id"])):
+                        a = _active(int(r["user_id"]), "crash")
+                        if a:
+                            _crash_settle(int(r["user_id"]), a, False)
+                except Exception as e:
+                    print("crash settle", e, flush=True)
             for r in qjson("SELECT id FROM wipo_shop_orders WHERE status='paid' AND paid_at < now()-interval '2 minutes' LIMIT 5"):
                 shop_fulfill(int(r["id"]))
             # заказ завис посреди выдачи (бот перезапускали) — не выдаём второй раз вслепую, зовём владельца
@@ -4044,7 +4053,452 @@ font:16px system-ui;display:grid;place-items:center;height:90vh;text-align:cente
 <p>Страница приложения ещё не загружена.<br>Администратор: WipoGram-server.bat → пункт 12.</p></div>"""
 
 
+# ---------- игры (честная игра: HMAC-SHA256 серверного сида, сида игрока и номера ставки) ----------
+GAMES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS wipo_games_seeds(user_id bigint PRIMARY KEY, server_seed text NOT NULL, client_seed text NOT NULL,
+  nonce int NOT NULL DEFAULT 0, prev_server_seed text NOT NULL DEFAULT '', prev_client_seed text NOT NULL DEFAULT '', prev_nonce int NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS wipo_games_bets(id bigserial PRIMARY KEY, user_id bigint NOT NULL, game text NOT NULL, currency text NOT NULL,
+  amount bigint NOT NULL, payout bigint NOT NULL DEFAULT 0, mult numeric(12,2) NOT NULL DEFAULT 0, nonce int NOT NULL DEFAULT 0,
+  result jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS wipo_games_bets_user ON wipo_games_bets(user_id, id DESC);
+CREATE TABLE IF NOT EXISTS wipo_games_active(user_id bigint NOT NULL, game text NOT NULL, currency text NOT NULL, amount bigint NOT NULL,
+  nonce int NOT NULL, state jsonb NOT NULL DEFAULT '{}', started double precision NOT NULL, PRIMARY KEY(user_id, game));
+CREATE TABLE IF NOT EXISTS wipo_games_daily(user_id bigint PRIMARY KEY, last_at timestamptz NOT NULL);
+"""
+GAME_EDGE = Decimal("0.97")          # возврат игроку 97% (преимущество казино 3%)
+GAME_LIMITS = {"stars": (1, 2000), "gram": (10000000, 100 * 10**9)}  # звёзды штук; GRAM в нано: 0.01 .. 100
+CRASH_K = 0.08                       # рост множителя краша: e^(0.08 t), x2 за ~8.7 с
+WHEEL = [(5, 300), (10, 250), (25, 180), (50, 120), (100, 80), (250, 40), (500, 20), (1000, 8), (2500, 2)]
+_GAME_LOCKS = {}
+_GAME_LOCKS_GUARD = threading.Lock()
+_GAME_LAST = {}
+
+
+def _game_lock(uid):
+    with _GAME_LOCKS_GUARD:
+        return _GAME_LOCKS.setdefault(uid, threading.Lock())
+
+
+def games_on():
+    return bool(ma_cfg().get("games_on", True))
+
+
+_SEEDS = {}
+
+
+def _seed_row(uid):
+    if uid in _SEEDS:
+        return _SEEDS[uid]
+    r = qjson("SELECT server_seed, client_seed, nonce, prev_server_seed, prev_client_seed, prev_nonce FROM wipo_games_seeds WHERE user_id=%d" % uid)
+    if r:
+        _SEEDS[uid] = r[0]
+        return r[0]
+    ss, cs = secrets.token_hex(32), secrets.token_hex(8)
+    sql("INSERT INTO wipo_games_seeds(user_id,server_seed,client_seed) VALUES (%d,%s,%s) ON CONFLICT (user_id) DO NOTHING"
+        % (uid, lit(ss), lit(cs)))
+    _SEEDS[uid] = qjson("SELECT server_seed, client_seed, nonce, prev_server_seed, prev_client_seed, prev_nonce FROM wipo_games_seeds WHERE user_id=%d" % uid)[0]
+    return _SEEDS[uid]
+
+
+def _seed_used(uid):
+    if uid in _SEEDS:
+        _SEEDS[uid] = dict(_SEEDS[uid], nonce=int(_SEEDS[uid]["nonce"]) + 1)
+
+
+def _floats(seed, nonce, count):
+    out, i = [], 0
+    while len(out) < count:
+        h = hmac.new(seed["server_seed"].encode(), ("%s:%d:%d" % (seed["client_seed"], nonce, i)).encode(), hashlib.sha256).digest()
+        for j in range(0, 32, 4):
+            out.append(int.from_bytes(h[j:j + 4], "big") / 4294967296.0)
+        i += 1
+    return out[:count]
+
+
+def _fair_info(seed):
+    return {"hash": hashlib.sha256(seed["server_seed"].encode()).hexdigest(), "client_seed": seed["client_seed"], "nonce": int(seed["nonce"]),
+            "prev_server_seed": seed.get("prev_server_seed") or "", "prev_client_seed": seed.get("prev_client_seed") or "",
+            "prev_nonce": int(seed.get("prev_nonce") or 0)}
+
+
+def _parse_bet(cur, raw):
+    if cur not in GAME_LIMITS:
+        raise MAErr("Выбери валюту")
+    lo, hi = GAME_LIMITS[cur]
+    if cur == "stars":
+        s = str(raw or "").strip().replace(" ", "")
+        if not s.isdigit():
+            raise MAErr("Ставка в звёздах - целое число")
+        v = int(s)
+        if not lo <= v <= hi:
+            raise MAErr("Ставка от %d до %d звёзд" % (lo, hi))
+        return v
+    v = parse_gram_nano(raw)
+    if not lo <= v <= hi:
+        raise MAErr("Ставка от 0.01 до 100 GRAM")
+    return v
+
+
+def _bal_sql(uid, cur, delta, title):
+    """SQL изменения баланса внутри DO-блока; delta<0 — списание с проверкой"""
+    if delta == 0:
+        return ""
+    if cur == "stars":
+        s = ""
+        if delta < 0:
+            s += ("UPDATE stars_balances SET balance=balance-%d,updated_at=now() WHERE user_id=%d AND balance>=%d;\n"
+                  "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOSTARS'; END IF;\n" % (-delta, uid, -delta))
+        else:
+            s += ("INSERT INTO stars_balances(user_id,balance,granted,updated_at) VALUES (%d,0,false,now()) ON CONFLICT (user_id) DO NOTHING;\n"
+                  "UPDATE stars_balances SET balance=balance+%d,updated_at=now() WHERE user_id=%d;\n" % (uid, delta, uid))
+        return s + ("INSERT INTO stars_transactions(user_id,peer_type,peer_id,amount,reason,title,description,date) "
+                    "VALUES (%d,'user',%d,%d,'adjust',%s,'',extract(epoch from now())::int);\n" % (uid, uid, delta, lit(title)))
+    s = ""
+    if delta < 0:
+        s += ("UPDATE ton_balances SET balance_nanoton=balance_nanoton-%d,updated_at=now() WHERE user_id=%d AND balance_nanoton>=%d;\n"
+              "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOFUNDS'; END IF;\n" % (-delta, uid, -delta))
+    else:
+        s += ("INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES (%d,0,false) ON CONFLICT (user_id) DO NOTHING;\n"
+              "UPDATE ton_balances SET balance_nanoton=balance_nanoton+%d,updated_at=now() WHERE user_id=%d;\n" % (uid, delta, uid))
+    return s + _ton_tx(uid, delta, title)
+
+
+BAL_SQL = ("SELECT COALESCE((SELECT balance FROM stars_balances WHERE user_id=%d),0)||'|'||"
+           "COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=%d),0);")
+
+
+def _game_tx(body, uid=0):
+    """выполняет изменения одной транзакцией; если uid — сразу возвращает балансы тем же запросом"""
+    try:
+        out = sql("DO $wipo$ BEGIN\n%s\nEND $wipo$;\n%s" % (body, (BAL_SQL % (uid, uid)) if uid else ""))
+        if uid:
+            for line in reversed(out):
+                if "|" in line:
+                    a, b = line.split("|", 1)
+                    return {"stars": a.strip() or "0", "balance": b.strip() or "0"}
+        return None
+    except RuntimeError as e:
+        m = str(e)
+        if "WIPO_NOFUNDS" in m:
+            raise MAErr("Недостаточно GRAM на балансе")
+        if "WIPO_NOSTARS" in m:
+            raise MAErr("Недостаточно звёзд")
+        if "WIPO_BUSY" in m:
+            raise MAErr("Игра уже идёт")
+        raise
+
+
+def _bet_sql(uid, game, cur, amount, payout, mult, nonce, result):
+    return ("INSERT INTO wipo_games_bets(user_id,game,currency,amount,payout,mult,nonce,result) VALUES (%d,%s,%s,%d,%d,%s,%d,%s);\n"
+            % (uid, lit(game), lit(cur), amount, payout, str(Decimal(mult).quantize(Decimal("0.01"))), nonce, lit(json.dumps(result))))
+
+
+def _payout(amount, mult):
+    return int((Decimal(amount) * Decimal(mult)).to_integral_value(rounding="ROUND_DOWN"))
+
+
+def _balances(uid):
+    r = qone("SELECT COALESCE((SELECT balance FROM stars_balances WHERE user_id=%d),0)||'|'||"
+             "COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=%d),0)" % (uid, uid)).split("|")
+    return {"stars": str(r[0] if r and r[0] else 0), "balance": str(r[1] if len(r) > 1 else 0)}
+
+
+GAME_TITLES = {"coin": "Монетка", "dice": "Кубик", "upgrade": "Апгрейдер", "mines": "Мины", "crash": "Краш"}
+
+
+def _instant(uid, game, cur, amount, compute):
+    """одна транзакция: списать ставку, начислить выигрыш, записать ставку, увеличить nonce"""
+    seed = _seed_row(uid)
+    nonce = int(seed["nonce"])
+    win_mult, result = compute(_floats(seed, nonce, 8))
+    payout = _payout(amount, win_mult) if win_mult > 0 else 0
+    title = "Игры: " + GAME_TITLES[game]
+    body = _bal_sql(uid, cur, -amount, title + ", ставка") + _bal_sql(uid, cur, payout, title + ", выигрыш") + \
+        _bet_sql(uid, game, cur, amount, payout, win_mult, nonce, result) + \
+        "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid
+    bal = _game_tx(body, uid)
+    _seed_used(uid)
+    out = dict(result, win=payout > 0, payout=str(payout), mult=float(win_mult), nonce=nonce)
+    out.update(bal or _balances(uid))
+    return out
+
+
+def _mines_mult(mines, k):
+    m = GAME_EDGE
+    for i in range(k):
+        m *= Decimal(25 - i) / Decimal(25 - mines - i)
+    return m.quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+
+
+def _crash_point(r):
+    if r >= 0.999999:
+        return Decimal("1000")
+    cp = (GAME_EDGE / Decimal(1 - r)).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return max(Decimal("1.00"), min(cp, Decimal("1000")))
+
+
+def _crash_mult_at(elapsed):
+    if elapsed <= 0:
+        return Decimal("1.00")
+    return (Decimal(str(math.exp(CRASH_K * elapsed)))).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+
+
+_MINES = {}
+
+
+def _active(uid, game):
+    if game == "mines" and uid in _MINES:
+        return _MINES[uid]
+    r = qjson("SELECT currency, amount, nonce, state, started FROM wipo_games_active WHERE user_id=%d AND game=%s" % (uid, lit(game)))
+    return r[0] if r else None
+
+
+def _finish(uid, game, a, payout, mult, result):
+    if game == "mines":
+        _MINES.pop(uid, None)
+    title = "Игры: " + GAME_TITLES[game]
+    body = ("DELETE FROM wipo_games_active WHERE user_id=%d AND game=%s;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_BUSY'; END IF;\n"
+            % (uid, lit(game))) + _bal_sql(uid, a["currency"], payout, title + ", выигрыш") + \
+        _bet_sql(uid, game, a["currency"], int(a["amount"]), payout, mult, int(a["nonce"]), result)
+    try:
+        return _game_tx(body, uid)
+    except MAErr:
+        raise MAErr("Игра уже завершена")
+
+
+def _crash_settle(uid, a, cashout_now):
+    """возвращает состояние краша; если игра закончилась — рассчитывает"""
+    st = a["state"]
+    cp = Decimal(st["cp"])
+    elapsed = time.time() - float(a["started"])
+    now_mult = _crash_mult_at(elapsed)
+    auto = Decimal(st["auto"]) if st.get("auto") else None
+    if auto and auto <= cp and now_mult >= auto:
+        _finish(uid, "crash", a, _payout(int(a["amount"]), auto), auto, {"cp": str(cp), "cashout": str(auto), "auto": True})
+        return {"status": "won", "mult": float(auto), "cp": float(cp), "payout": str(_payout(int(a["amount"]), auto))}
+    if now_mult >= cp:
+        _finish(uid, "crash", a, 0, 0, {"cp": str(cp)})
+        return {"status": "lost", "cp": float(cp)}
+    if cashout_now:
+        _finish(uid, "crash", a, _payout(int(a["amount"]), now_mult), now_mult, {"cp": str(cp), "cashout": str(now_mult)})
+        return {"status": "won", "mult": float(now_mult), "cp": float(cp), "payout": str(_payout(int(a["amount"]), now_mult))}
+    return {"status": "running", "elapsed": round(elapsed, 3), "mult": float(now_mult)}
+
+
+def games_api(uid, path, body):
+    if path == "g_info":
+        seed = _seed_row(uid)
+        last = qone("SELECT extract(epoch from last_at)::bigint FROM wipo_games_daily WHERE user_id=%d" % uid)
+        nxt = int(last) + 86400 if last else 0
+        act = qjson("SELECT game, currency, amount::text AS amount, state, started FROM wipo_games_active WHERE user_id=%d" % uid)
+        actv = []
+        for a in act:
+            st = dict(a["state"] or {})
+            st.pop("cp", None)
+            st.pop("mines", None)
+            actv.append({"game": a["game"], "currency": a["currency"], "amount": a["amount"], "state": st,
+                         "elapsed": round(time.time() - float(a["started"]), 3)})
+        out = {"on": games_on(), "fair": _fair_info(seed), "wheel_next": nxt if nxt > time.time() else 0, "active": actv,
+               "limits": {"stars": [1, 2000], "gram": ["0.01", "100"]}, "edge": float(GAME_EDGE), "crash_k": CRASH_K,
+               "wheel": [p for p, _ in WHEEL]}
+        out.update(_balances(uid))
+        return out
+    if path == "g_history":
+        return qjson("SELECT id, game, currency, amount::text AS amount, payout::text AS payout, mult::float AS mult, "
+                     "extract(epoch from created_at)::bigint AS date FROM wipo_games_bets WHERE user_id=%d ORDER BY id DESC LIMIT 30" % uid)
+    if path == "g_seed":
+        cs = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("client_seed") or ""))[:32] or secrets.token_hex(8)
+        with _game_lock(uid):
+            if qone("SELECT 1 FROM wipo_games_active WHERE user_id=%d LIMIT 1" % uid):
+                raise MAErr("Сначала заверши начатую игру")
+            seed = _seed_row(uid)
+            sql("UPDATE wipo_games_seeds SET prev_server_seed=server_seed, prev_client_seed=client_seed, prev_nonce=nonce, "
+                "server_seed=%s, client_seed=%s, nonce=0 WHERE user_id=%d" % (lit(secrets.token_hex(32)), lit(cs), uid))
+            _SEEDS.pop(uid, None)
+            return {"fair": _fair_info(_seed_row(uid))}
+    if not games_on():
+        raise MAErr("Игры временно выключены")
+    if path in ("g_wheel", "g_coin", "g_dice", "g_upgrade", "g_mines_start", "g_crash_start", "g_mines_pick"):
+        now = time.time()
+        if now - _GAME_LAST.get(uid, 0) < (0.15 if path == "g_mines_pick" else 0.4):
+            raise MAErr("Слишком быстро")
+        _GAME_LAST[uid] = now
+    with _game_lock(uid):
+        if path == "g_wheel":
+            last = qone("SELECT extract(epoch from last_at)::bigint FROM wipo_games_daily WHERE user_id=%d" % uid)
+            if last and int(last) + 86400 > time.time():
+                raise MAErr("Колесо снова будет доступно через %d ч" % max(1, (int(last) + 86400 - int(time.time())) // 3600))
+            total = sum(w for _, w in WHEEL)
+            pick = secrets.randbelow(total)
+            idx = 0
+            for i, (prize, w) in enumerate(WHEEL):
+                if pick < w:
+                    idx = i
+                    break
+                pick -= w
+            prize = WHEEL[idx][0]
+            _game_tx(("INSERT INTO wipo_games_daily(user_id,last_at) VALUES (%d,now()) ON CONFLICT (user_id) DO UPDATE SET last_at=now() "
+                      "WHERE wipo_games_daily.last_at < now() - interval '24 hours';\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_BUSY'; END IF;\n" % uid)
+                     + _bal_sql(uid, "stars", prize, "Игры: колесо удачи"))
+            out = {"index": idx, "prize": prize, "wheel_next": int(time.time()) + 86400}
+            out.update(_balances(uid))
+            return out
+        cur = str(body.get("currency") or "")
+        if path in ("g_coin", "g_dice", "g_upgrade", "g_mines_start", "g_crash_start"):
+            amount = _parse_bet(cur, body.get("amount"))
+        if path == "g_coin":
+            side = body.get("side")
+            if side not in ("heads", "tails"):
+                raise MAErr("Выбери сторону")
+            mult = (GAME_EDGE * 2).quantize(Decimal("0.01"))
+
+            def calc(f):
+                res = "heads" if f[0] < 0.5 else "tails"
+                return (mult if res == side else Decimal(0)), {"side": side, "result": res}
+            return _instant(uid, "coin", cur, amount, calc)
+        if path == "g_dice":
+            mode = body.get("mode")
+            num = int(body.get("number") or 0)
+            if mode not in ("exact", "even", "odd", "low", "high") or (mode == "exact" and not 1 <= num <= 6):
+                raise MAErr("Выбери ставку")
+            mult = (GAME_EDGE * (6 if mode == "exact" else 2)).quantize(Decimal("0.01"))
+
+            def calc(f):
+                roll = int(f[0] * 6) + 1
+                ok = {"exact": roll == num, "even": roll % 2 == 0, "odd": roll % 2 == 1, "low": roll <= 3, "high": roll >= 4}[mode]
+                return (mult if ok else Decimal(0)), {"mode": mode, "number": num, "roll": roll}
+            return _instant(uid, "dice", cur, amount, calc)
+        if path == "g_upgrade":
+            try:
+                target = Decimal(str(body.get("mult"))).quantize(Decimal("0.01"))
+            except (InvalidOperation, ValueError):
+                raise MAErr("Укажи множитель")
+            if not Decimal("1.1") <= target <= Decimal("100"):
+                raise MAErr("Множитель от x1.1 до x100")
+            chance = GAME_EDGE / target
+
+            def calc(f):
+                ok = Decimal(str(f[0])) < chance
+                return (target if ok else Decimal(0)), {"target": str(target), "chance": float(chance * 100), "roll": f[0]}
+            return _instant(uid, "upgrade", cur, amount, calc)
+        if path == "g_mines_start":
+            mines = int(body.get("mines") or 0)
+            if not 1 <= mines <= 24:
+                raise MAErr("Мин от 1 до 24")
+            if _active(uid, "mines"):
+                raise MAErr("Игра уже идёт")
+            seed = _seed_row(uid)
+            nonce = int(seed["nonce"])
+            f = _floats(seed, nonce, 25)
+            cells = list(range(25))
+            for i in range(24, 0, -1):
+                j = int(f[i] * (i + 1))
+                cells[i], cells[j] = cells[j], cells[i]
+            st = {"mines": sorted(cells[:mines]), "count": mines, "picks": []}
+            bal = _game_tx(_bal_sql(uid, cur, -amount, "Игры: Мины, ставка") +
+                     "INSERT INTO wipo_games_active(user_id,game,currency,amount,nonce,state,started) VALUES (%d,'mines',%s,%d,%d,%s,%f);\n"
+                     "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % (uid, lit(cur), amount, nonce, lit(json.dumps(st)), time.time(), uid), uid)
+            _seed_used(uid)
+            _MINES[uid] = {"currency": cur, "amount": amount, "nonce": nonce, "state": st, "started": time.time()}
+            out = {"status": "running", "count": mines, "picks": [], "mult": 1.0, "next": float(_mines_mult(mines, 1)), "nonce": nonce}
+            out.update(bal or _balances(uid))
+            return out
+        if path in ("g_mines_pick", "g_mines_cashout"):
+            a = _active(uid, "mines")
+            if not a:
+                raise MAErr("Игра не найдена")
+            st = a["state"]
+            k = len(st["picks"])
+            if path == "g_mines_cashout":
+                if k == 0:
+                    raise MAErr("Открой хотя бы одну клетку")
+                m = _mines_mult(st["count"], k)
+                pay = _payout(int(a["amount"]), m)
+                bal = _finish(uid, "mines", a, pay, m, {"mines": st["mines"], "picks": st["picks"]})
+                out = {"status": "won", "mult": float(m), "payout": str(pay), "mines": st["mines"], "picks": st["picks"]}
+                out.update(bal or _balances(uid))
+                return out
+            cell = int(body.get("cell", -1))
+            if not 0 <= cell <= 24 or cell in st["picks"]:
+                raise MAErr("Выбери другую клетку")
+            if cell in st["mines"]:
+                st["picks"].append(cell)
+                bal = _finish(uid, "mines", a, 0, 0, {"mines": st["mines"], "picks": st["picks"], "boom": cell})
+                out = {"status": "lost", "boom": cell, "mines": st["mines"], "picks": st["picks"]}
+                out.update(bal or _balances(uid))
+                return out
+            st["picks"].append(cell)
+            k += 1
+            m = _mines_mult(st["count"], k)
+            if k >= 25 - st["count"]:
+                pay = _payout(int(a["amount"]), m)
+                bal = _finish(uid, "mines", a, pay, m, {"mines": st["mines"], "picks": st["picks"]})
+                out = {"status": "won", "mult": float(m), "payout": str(pay), "mines": st["mines"], "picks": st["picks"]}
+                out.update(bal or _balances(uid))
+                return out
+            _MINES[uid] = dict(a, state=st)
+            sql("UPDATE wipo_games_active SET state=%s WHERE user_id=%d AND game='mines'" % (lit(json.dumps(st)), uid))
+            return {"status": "running", "picks": st["picks"], "mult": float(m), "next": float(_mines_mult(st["count"], k + 1)),
+                    "payout": str(_payout(int(a["amount"]), m))}
+        if path == "g_crash_start":
+            if _active(uid, "crash"):
+                raise MAErr("Игра уже идёт")
+            auto = None
+            if body.get("auto"):
+                try:
+                    auto = Decimal(str(body.get("auto"))).quantize(Decimal("0.01"))
+                except (InvalidOperation, ValueError):
+                    raise MAErr("Автовывод - число, например 2")
+                if not Decimal("1.01") <= auto <= Decimal("1000"):
+                    raise MAErr("Автовывод от x1.01 до x1000")
+            seed = _seed_row(uid)
+            nonce = int(seed["nonce"])
+            cp = _crash_point(_floats(seed, nonce, 1)[0])
+            st = {"cp": str(cp), "auto": str(auto) if auto else ""}
+            started = time.time() + 1.0      # секунда на отсчёт
+            bal = _game_tx(_bal_sql(uid, cur, -amount, "Игры: Краш, ставка") +
+                     "INSERT INTO wipo_games_active(user_id,game,currency,amount,nonce,state,started) VALUES (%d,'crash',%s,%d,%d,%s,%f);\n"
+                     "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % (uid, lit(cur), amount, nonce, lit(json.dumps(st)), started, uid), uid)
+            _seed_used(uid)
+            out = {"status": "running", "elapsed": -1.0, "nonce": nonce}
+            out.update(bal or _balances(uid))
+            return out
+        if path in ("g_crash_state", "g_crash_cashout"):
+            a = _active(uid, "crash")
+            if not a:
+                last = qjson("SELECT result, mult::float AS mult, payout::text AS payout FROM wipo_games_bets WHERE user_id=%d AND game='crash' "
+                             "ORDER BY id DESC LIMIT 1" % uid)
+                if last:
+                    r = last[0]
+                    out = {"status": "won" if r["mult"] > 0 else "lost", "cp": float(r["result"].get("cp", 0)), "mult": r["mult"], "payout": r["payout"]}
+                else:
+                    out = {"status": "none"}
+                out.update(_balances(uid))
+                return out
+            if path == "g_crash_cashout" and time.time() < float(a["started"]):
+                raise MAErr("Раунд ещё не начался")
+            out = _crash_settle(uid, a, path == "g_crash_cashout")
+            out.update(_balances(uid))
+            return out
+    raise MAErr("Неизвестная игра")
+
+
+def games_stats():
+    r = qjson("SELECT currency, count(*) AS n, COALESCE(sum(amount),0)::text AS wager, COALESCE(sum(payout),0)::text AS paid "
+              "FROM wipo_games_bets GROUP BY currency")
+    out = []
+    for x in r:
+        w, p = int(x["wager"]), int(x["paid"])
+        if x["currency"] == "gram":
+            out.append("GRAM: ставок %s, поставлено %s, выплачено %s, доход %s" % (x["n"], fmt_gram(w), fmt_gram(p), fmt_gram(w - p)))
+        else:
+            out.append("Звёзды: ставок %s, поставлено %d, выплачено %d, доход %d" % (x["n"], w, p, w - p))
+    return "\n".join(out) or "ставок пока не было"
+
+
 def ma_api(uid, tgu, path, body):
+    if path.startswith("g_"):
+        return games_api(uid, path, body)
     if path == "me":
         w = wallet_of(uid)
         c = ma_cfg()
@@ -4304,6 +4758,7 @@ def start_miniapp():
     threading.Thread(target=rating_recompute_all, daemon=True).start()
     try:
         sql(MA_SCHEMA)
+        sql(GAMES_SCHEMA)
         sql(MA_WALLETS_SQL)
         sql(SHOP_SCHEMA)
     except Exception as e:  # noqa: BLE001
@@ -4357,6 +4812,8 @@ def ma_screen(chat_id, message_id=None, note=""):
         [btn("Курс GRAM в $ (на карте): " + esc(str(c.get("usd"))), "maf:usd", "main.style")],
         [btn("Свой домен (https)", "maf:url", "main.style"), btn("Прислать мне кнопку", "mak", "main.style", "success")],
         [btn("Магазин за звёзды (цены, заявки)", "shp", "main.style", "success")],
+        [btn("Игры: " + ("выключить" if c.get("games_on", True) else "включить"), "mat:games_on", "main.style"),
+         btn("Статистика игр", "gms", "main.stats")],
         [btn("Кнопка в /start (текст, эмодзи, цвет)", "se", "main.style", "primary")],
         [btn("Обновить / убрать нижнюю кнопку у всех", "maa", "main.broadcast")],
         [btn("Тексты входа (код, уведомление)", "pt", "main.style")],
@@ -4391,6 +4848,8 @@ def ma_callback(chat_id, mid, a, args):
         if args[0] == "menu_on":
             ma_apply_menu()
         return ma_screen(chat_id, mid)
+    if a == "gms":
+        return ma_screen(chat_id, mid, "<b>Игры</b> (%s)\n%s" % ("включены" if games_on() else "выключены", esc(games_stats())))
     if a == "mak":
         ok = ma_send_keyboard(chat_id)
         return ma_screen(chat_id, None, "<b>Кнопка отправлена ниже.</b>" if ok else "<b>Нет адреса приложения</b> — запусти пункт 12 в бат-файле.")
