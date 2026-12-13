@@ -6040,9 +6040,11 @@ def mone(query):
 
 MK_ERRS = {
     "WIPO_NOFUNDS": "Недостаточно GRAM на балансе",
-    "WIPO_GONE": "Подарок уже продан или снят с продажи",
+    "WIPO_PHONE_LIMIT": "У аккаунта может быть только один анонимный номер — сначала продай или сними с продажи свой",
+    "WIPO_BUYER_PHONE": "У покупателя уже есть анонимный номер — он не может принять второй",
+    "WIPO_GONE": "Уже продано или снято с продажи",
     "WIPO_PRICE": "Цена изменилась — посмотри новую и попробуй ещё раз",
-    "WIPO_SELF": "Это твой подарок",
+    "WIPO_SELF": "Это твоё объявление",
     "WIPO_FROZEN": "Аккаунт заморожен — торговля недоступна",
     "WIPO_NOT_OWNER": "Этот подарок больше не твой",
     "WIPO_LOCKED": "Этот подарок пока нельзя продавать — действует ограничение после получения",
@@ -6050,9 +6052,9 @@ MK_ERRS = {
     "WIPO_TG_LISTED": "Подарок выставлен в маркете подарков мессенджера — сначала сними его там",
     "WIPO_ONCHAIN": "Подарок выведен в блокчейн — сначала верни его в мессенджер",
     "WIPO_OFFER_GONE": "Предложение уже неактуально",
-    "WIPO_OFFER_HIGH": "Предложение не может быть больше или равно цене — просто купи подарок",
+    "WIPO_OFFER_HIGH": "Предложение должно быть меньше цены — иначе просто купи",
     "WIPO_OFFER_LOW": "Слишком маленькое предложение",
-    "WIPO_NOT_LISTED": "Подарок не выставлен на продажу",
+    "WIPO_NOT_LISTED": "Не выставлено на продажу",
     "WIPO_NOBANK": "Маркет ещё не настроен: нет аккаунта-хранилища @mrkt_bank. Напиши администратору",
 }
 
@@ -6132,6 +6134,12 @@ CREATE INDEX IF NOT EXISTS wipo_mrkt_activity_time ON wipo_mrkt_activity(id DESC
 CREATE INDEX IF NOT EXISTS wipo_mrkt_activity_user ON wipo_mrkt_activity(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS wipo_mrkt_activity_peer ON wipo_mrkt_activity(peer_id, id DESC);
 CREATE TABLE IF NOT EXISTS wipo_mrkt_conf(k text PRIMARY KEY, v bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS wipo_mrkt_items(id bigserial PRIMARY KEY, kind text NOT NULL, ref text NOT NULL, title text NOT NULL DEFAULT '',
+  seller_id bigint NOT NULL, price bigint NOT NULL CHECK (price > 0), status text NOT NULL DEFAULT 'incoming', buyer_id bigint,
+  moving_until timestamptz, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE UNIQUE INDEX IF NOT EXISTS wipo_mrkt_items_one ON wipo_mrkt_items(kind, ref) WHERE status IN ('incoming','active','sold','delist');
+CREATE INDEX IF NOT EXISTS wipo_mrkt_items_market ON wipo_mrkt_items(kind, price) WHERE status='active';
+CREATE INDEX IF NOT EXISTS wipo_mrkt_items_seller ON wipo_mrkt_items(seller_id) WHERE status IN ('incoming','active');
 CREATE TABLE IF NOT EXISTS wipo_ads(id int PRIMARY KEY, enabled boolean NOT NULL DEFAULT false, title text NOT NULL DEFAULT '',
   body text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '', button text NOT NULL DEFAULT '', info text NOT NULL DEFAULT '');
 INSERT INTO wipo_ads(id,enabled,title,body,url,button,info) VALUES (1,true,'Продай подарок в MRKT',
@@ -6148,7 +6156,31 @@ CREATE OR REPLACE FUNCTION wipo_mk_g(n bigint) RETURNS text LANGUAGE sql IMMUTAB
 CREATE OR REPLACE FUNCTION wipo_mk_esc(t text) RETURNS text LANGUAGE sql IMMUTABLE AS
   $f$ SELECT replace(replace(replace(COALESCE(t,''),'&','&amp;'),'<','&lt;'),'>','&gt;') $f$;
 CREATE OR REPLACE FUNCTION wipo_mk_name(g bigint) RETURNS text LANGUAGE sql STABLE AS
-  $f$ SELECT wipo_mk_esc(title)||' #'||num FROM unique_star_gifts WHERE id=g $f$;
+  $f$ SELECT CASE WHEN g < 0 THEN (SELECT wipo_mk_esc(title) FROM wipo_mrkt_items WHERE id=-g)
+             ELSE (SELECT wipo_mk_esc(title)||' #'||num FROM unique_star_gifts WHERE id=g) END $f$;
+-- юзернеймы и номера на хранении: двигать может только доставка MRKT (moving_until)
+CREATE OR REPLACE FUNCTION wipo_mrkt_item_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE k text; r text; ch boolean;
+BEGIN
+  IF current_setting('wipo.rental_ok', true) = '1' THEN RETURN COALESCE(NEW, OLD); END IF;
+  IF TG_TABLE_NAME = 'collectible_usernames' THEN
+    k := 'username'; r := OLD.username_lower;
+    ch := TG_OP = 'DELETE' OR NEW.owner_peer_id IS DISTINCT FROM OLD.owner_peer_id OR NEW.owner_peer_type IS DISTINCT FROM OLD.owner_peer_type
+       OR NEW.status IS DISTINCT FROM OLD.status;
+  ELSE
+    k := 'phone'; r := OLD.phone;
+    ch := TG_OP = 'DELETE' OR NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id OR NEW.status IS DISTINCT FROM OLD.status;
+  END IF;
+  IF ch AND EXISTS (SELECT 1 FROM wipo_mrkt_items WHERE kind=k AND ref=r AND status IN ('active','sold','delist','incoming')
+                    AND (moving_until IS NULL OR moving_until < now())) THEN
+    RAISE EXCEPTION 'WIPO_MRKT_LISTED: выставлено на MRKT — сначала сними с продажи';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END $f$;
+DROP TRIGGER IF EXISTS wipo_mrkt_item_guard ON collectible_usernames;
+CREATE TRIGGER wipo_mrkt_item_guard BEFORE UPDATE OR DELETE ON collectible_usernames FOR EACH ROW EXECUTE FUNCTION wipo_mrkt_item_guard();
+DROP TRIGGER IF EXISTS wipo_mrkt_item_guard ON collectible_phones;
+CREATE TRIGGER wipo_mrkt_item_guard BEFORE UPDATE OR DELETE ON collectible_phones FOR EACH ROW EXECUTE FUNCTION wipo_mrkt_item_guard();
 -- пока подарок на MRKT, сам мессенджер не может его передать, продать, вывести, скрафтить или сжечь
 CREATE OR REPLACE FUNCTION wipo_mrkt_guard() RETURNS trigger LANGUAGE plpgsql AS $f$
 DECLARE g bigint; ch boolean := false;
@@ -6311,7 +6343,8 @@ def mk_me(uid):
  'balance',COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=u.id),0)::text,
  'frozen',EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.user_id=u.id AND ar.frozen),
  'listed',(SELECT count(*) FROM wipo_mrkt_listings WHERE seller_id=u.id),
- 'offers_in',(SELECT count(*) FROM wipo_mrkt_offers o JOIN wipo_mrkt_listings l ON l.gift_id=o.gift_id AND l.seller_id=u.id WHERE o.status='active'),
+ 'offers_in',(SELECT count(*) FROM wipo_mrkt_offers o JOIN wipo_mrkt_listings l ON l.gift_id=o.gift_id AND l.seller_id=u.id WHERE o.status='active')
+   +(SELECT count(*) FROM wipo_mrkt_offers o JOIN wipo_mrkt_items i ON i.id=-o.gift_id AND i.seller_id=u.id AND i.status='active' WHERE o.status='active'),
  'offers_out',(SELECT count(*) FROM wipo_mrkt_offers WHERE buyer_id=u.id AND status='active'))
  FROM users u WHERE u.id=%d AND u.deleted_at IS NULL AND NOT u.is_bot""" % uid)
     if not r:
@@ -6324,10 +6357,14 @@ def mk_me(uid):
 def mk_stats():
     def f():
         return mjson("""SELECT json_build_object(
- 'listed',(SELECT count(*) FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id WHERE %s),
+ 'listed',(SELECT count(*) FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id WHERE %s)
+   +(SELECT count(*) FROM wipo_mrkt_items WHERE status='active'),
+ 'cats',json_build_object('gifts',(SELECT count(*) FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id WHERE %s),
+   'usernames',(SELECT count(*) FROM wipo_mrkt_items i WHERE i.kind='username' AND %s),
+   'phones',(SELECT count(*) FROM wipo_mrkt_items i WHERE i.kind='phone' AND %s)),
  'vol24',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales WHERE created_at>now()-interval '24 hours')::text,
  'sales24',(SELECT count(*) FROM wipo_mrkt_sales WHERE created_at>now()-interval '24 hours'),
- 'vol',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales)::text)""" % MK_VALID, {})
+ 'vol',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales)::text)""" % (MK_VALID, MK_VALID, MK_ITEM_VALID, MK_ITEM_VALID), {})
     return mk_cached("stats", 20, f)
 
 
@@ -6484,14 +6521,24 @@ def mk_offers(uid, box):
         q = """SELECT COALESCE(json_agg(x ORDER BY x.oid DESC),'[]') FROM (SELECT o.id AS oid, o.amount::text AS amount, l.price::text AS price,
  extract(epoch from o.expires_at)::bigint AS exp, extract(epoch from o.created_at)::bigint AS t, trim(bu.first_name||' '||bu.last_name) AS name, %s
  FROM wipo_mrkt_offers o JOIN wipo_mrkt_listings l ON l.gift_id=o.gift_id AND l.seller_id=%d JOIN unique_star_gifts u ON u.id=o.gift_id
- JOIN users bu ON bu.id=o.buyer_id %s WHERE o.status='active' LIMIT 200) x""" % (MK_GIFT_COLS, uid, MK_GIFT_JOIN)
+ JOIN users bu ON bu.id=o.buyer_id %s WHERE o.status='active'
+ UNION ALL
+ SELECT o.id AS oid, o.amount::text AS amount, i.price::text AS price, extract(epoch from o.expires_at)::bigint AS exp,
+ extract(epoch from o.created_at)::bigint AS t, trim(bu.first_name||' '||bu.last_name) AS name, %s
+ FROM wipo_mrkt_offers o JOIN wipo_mrkt_items i ON i.id=-o.gift_id AND i.seller_id=%d AND i.status='active' JOIN users bu ON bu.id=o.buyer_id
+ WHERE o.status='active' LIMIT 200) x""" % (MK_GIFT_COLS, uid, MK_GIFT_JOIN, MK_ITEM_GIFTLIKE, uid)
     else:
         q = """SELECT COALESCE(json_agg(x ORDER BY x.oid DESC),'[]') FROM (SELECT o.id AS oid, o.amount::text AS amount, o.status,
  (SELECT l.price::text FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id) AS price,
  extract(epoch from o.expires_at)::bigint AS exp, extract(epoch from o.created_at)::bigint AS t, %s
  FROM wipo_mrkt_offers o JOIN unique_star_gifts u ON u.id=o.gift_id %s
- WHERE o.buyer_id=%d AND (o.status='active' OR o.closed_at>now()-interval '7 days') ORDER BY o.id DESC LIMIT 100) x""" % (
-            MK_GIFT_COLS, MK_GIFT_JOIN, uid)
+ WHERE o.buyer_id=%d AND (o.status='active' OR o.closed_at>now()-interval '7 days')
+ UNION ALL
+ SELECT o.id AS oid, o.amount::text AS amount, o.status, CASE WHEN i.status='active' THEN i.price::text END AS price,
+ extract(epoch from o.expires_at)::bigint AS exp, extract(epoch from o.created_at)::bigint AS t, %s
+ FROM wipo_mrkt_offers o JOIN wipo_mrkt_items i ON i.id=-o.gift_id
+ WHERE o.buyer_id=%d AND (o.status='active' OR o.closed_at>now()-interval '7 days') ORDER BY 1 DESC LIMIT 100) x""" % (
+            MK_GIFT_COLS, MK_GIFT_JOIN, uid, MK_ITEM_GIFTLIKE, uid)
     return {"items": mjson(q, [])}
 
 
@@ -6506,8 +6553,12 @@ def mk_activity(uid, scope, col):
     def f():
         return mjson("""SELECT COALESCE(json_agg(x ORDER BY x.aid DESC),'[]') FROM (SELECT a.id AS aid, a.kind, a.price::text AS price,
  extract(epoch from a.created_at)::bigint AS t, (a.user_id=%d) AS me_user, (a.peer_id=%d) AS me_peer, %s
- FROM wipo_mrkt_activity a JOIN unique_star_gifts u ON u.id=a.gift_id %s WHERE %s ORDER BY a.id DESC LIMIT 60) x"""
-                     % (uid, uid, MK_GIFT_COLS, MK_GIFT_JOIN, " AND ".join(w)), [])
+ FROM wipo_mrkt_activity a JOIN unique_star_gifts u ON u.id=a.gift_id %s WHERE %s
+ UNION ALL
+ SELECT a.id AS aid, a.kind, a.price::text AS price, extract(epoch from a.created_at)::bigint AS t, (a.user_id=%d) AS me_user,
+ (a.peer_id=%d) AS me_peer, %s FROM wipo_mrkt_activity a JOIN wipo_mrkt_items i ON i.id=-a.gift_id WHERE a.gift_id<0 AND %s
+ ORDER BY 1 DESC LIMIT 60) x"""
+                     % (uid, uid, MK_GIFT_COLS, MK_GIFT_JOIN, " AND ".join(w), uid, uid, MK_ITEM_GIFTLIKE, " AND ".join(w)), [])
     if scope == "me":
         return {"items": f()}
     return {"items": mk_cached(("act", col, uid), 6, f)}
@@ -6638,7 +6689,9 @@ IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
 def mk_offer_decline(uid, oid):
     mk_exec("""DECLARE g bigint; a bigint; bu bigint; BEGIN
 UPDATE wipo_mrkt_offers o SET status='declined', closed_at=now() WHERE o.id=%(o)d AND o.status='active'
-  AND EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id=%(u)d) RETURNING o.gift_id, o.amount, o.buyer_id INTO g, a, bu;
+  AND (EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id=%(u)d)
+    OR EXISTS(SELECT 1 FROM wipo_mrkt_items i WHERE i.id=-o.gift_id AND i.status='active' AND i.seller_id=%(u)d))
+  RETURNING o.gift_id, o.amount, o.buyer_id INTO g, a, bu;
 IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
 %(c)s%(n)s""" % {"o": oid, "u": uid, "c": mk_credit("bu", "a", "'MRKT: предложение отклонено '||wipo_mk_name(g)"),
                  "n": mk_notify("bu", "'Предложение '||wipo_mk_g(a)||' GRAM за '||wipo_mk_name(g)||' отклонено. GRAM вернулись на баланс.'")})
@@ -6647,6 +6700,8 @@ IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
 
 def mk_offer_accept(uid, oid, raw):
     amount = parse_gram_nano(raw)
+    if int(mone("SELECT gift_id FROM wipo_mrkt_offers WHERE id=%d" % oid) or 0) < 0:
+        return mk_item_accept(uid, oid, amount)
     c = mk_cfg()
     mk_exec("""DECLARE g bigint; a bigint; bu bigint; s bigint; psid bigint; nmsg int; fee bigint; col bigint; bank bigint; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
@@ -6722,16 +6777,23 @@ def mk_sweep():
 SELECT count(*) FROM a""" % (MK_BANK, ""))
         refund = """DECLARE r record; BEGIN
 FOR r IN UPDATE wipo_mrkt_offers o SET status=CASE WHEN o.expires_at<now() THEN 'expired' ELSE 'closed' END, closed_at=now()
- WHERE o.status='active' AND (o.expires_at<now() OR NOT EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id<>o.buyer_id)
+ WHERE o.status='active' AND (o.expires_at<now() OR NOT ((o.gift_id>0 AND EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id<>o.buyer_id)) OR (o.gift_id<0 AND EXISTS(SELECT 1 FROM wipo_mrkt_items i WHERE i.id=-o.gift_id AND i.status='active' AND i.seller_id<>o.buyer_id)))
    OR NOT EXISTS(SELECT 1 FROM users bu WHERE bu.id=o.buyer_id AND bu.deleted_at IS NULL))
  RETURNING o.id, o.buyer_id, o.amount, o.gift_id, o.status LOOP
 %s%s
 END LOOP;""" % (mk_credit("r.buyer_id", "r.amount", "'MRKT: возврат предложения '||wipo_mk_name(r.gift_id)"),
                 mk_notify("r.buyer_id", "CASE WHEN r.status='expired' THEN 'Срок предложения '||wipo_mk_g(r.amount)||' GRAM за '||wipo_mk_name(r.gift_id)||' истёк' "
-                                        "ELSE 'Подарок '||wipo_mk_name(r.gift_id)||' больше не продаётся' END||'. GRAM вернулись на баланс.'"))
-        if mone("SELECT count(*) FROM wipo_mrkt_offers o WHERE o.status='active' AND (o.expires_at<now() OR NOT EXISTS("
-                "SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id<>o.buyer_id) OR NOT EXISTS("
-                "SELECT 1 FROM users bu WHERE bu.id=o.buyer_id AND bu.deleted_at IS NULL))") not in ("", "0"):
+                                        "ELSE wipo_mk_name(r.gift_id)||' больше не продаётся' END||'. GRAM вернулись на баланс.'"))
+        # юзернейм/номер пропал с хранения (забрал админ и т.п.) — объявление закрываем
+        n2 = mone("""WITH g AS (UPDATE wipo_mrkt_items i SET status='gone', updated_at=now() WHERE i.status='active' AND NOT (
+   (i.kind='username' AND EXISTS(SELECT 1 FROM collectible_usernames cu WHERE cu.username_lower=i.ref AND cu.status='owned'
+     AND cu.owner_peer_type='user' AND cu.owner_peer_id=%s))
+   OR (i.kind='phone' AND EXISTS(SELECT 1 FROM collectible_phones cp WHERE cp.phone=i.ref AND cp.status='vault')))
+ RETURNING 1) SELECT count(*) FROM g""" % MK_BANK)
+        if n2 not in ("", "0"):
+            mk_bump()
+        if mone("SELECT count(*) FROM wipo_mrkt_offers o WHERE o.status='active' AND (o.expires_at<now() OR NOT (%s) OR NOT EXISTS("
+                "SELECT 1 FROM users bu WHERE bu.id=o.buyer_id AND bu.deleted_at IS NULL))" % OFFER_LIVE) not in ("", "0"):
             mk_exec(refund)
         if n_ not in ("", "0"):
             mk_bump()
@@ -6861,6 +6923,7 @@ def mk_keeper():
                 _MK["url"] = (mk_tunnel_url() or _MK["url"]) if active else ""
             if n_ % 3 == 0:
                 mk_bank_sync()
+            mk_deliver()
             mk_sweep()
             if n_ % 360 == 0:
                 mq("DELETE FROM wipo_mrkt_notify WHERE created_at<now()-interval '14 days'")
@@ -6894,6 +6957,333 @@ def mk_auth(init_data):
     except Exception:  # noqa: BLE001
         return None
     return uid if uid > 0 else None
+
+
+# ---------- MRKT: NFT-юзернеймы и анонимные номера ----------
+# Владение ими меняет сам сервер (admin API), поэтому сделка в два шага:
+#  1) в базе одной транзакцией: деньги + статус объявления 'sold'/'delist' (кому отдать) + уведомления;
+#  2) передача с @mrkt_bank получателю через API. Если сервер не ответил — фоновая доставка повторяет, пока не отдаст.
+# Пока вещь на хранении, её не может трогать никто, кроме этой доставки (триггер wipo_mrkt_item_guard).
+MK_KINDS = ("username", "phone")
+MK_ITEM_COLS = """('i'||i.id)::text AS id, i.id AS iid, i.kind, i.ref, i.title, i.price::text AS price, i.seller_id::text AS seller_id,
+ extract(epoch from i.created_at)::bigint AS t,
+ CASE WHEN i.kind='username' THEN length(i.ref) ELSE NULL END AS len,
+ (SELECT tier FROM collectible_phones cp WHERE cp.phone=i.ref AND i.kind='phone') AS tier"""
+MK_ITEM_VALID = """i.status='active' AND EXISTS(SELECT 1 FROM users su WHERE su.id=i.seller_id AND su.deleted_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM account_restrictions ar WHERE ar.user_id=i.seller_id AND ar.frozen)
+ AND ((i.kind='username' AND EXISTS(SELECT 1 FROM collectible_usernames cu WHERE cu.username_lower=i.ref AND cu.status='owned'
+        AND cu.owner_peer_type='user' AND cu.owner_peer_id=(SELECT v FROM wipo_mrkt_conf WHERE k='bank')))
+   OR (i.kind='phone' AND EXISTS(SELECT 1 FROM collectible_phones cp WHERE cp.phone=i.ref AND cp.status='vault')))"""
+OFFER_LIVE = ("(o.gift_id>0 AND EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=o.gift_id AND l.seller_id<>o.buyer_id)) OR "
+              "(o.gift_id<0 AND EXISTS(SELECT 1 FROM wipo_mrkt_items i WHERE i.id=-o.gift_id AND i.status='active' AND i.seller_id<>o.buyer_id))")
+MK_ITEM_GIFTLIKE = """('i'||i.id)::text AS id, (i.kind||':'||i.ref)::text AS slug, i.title, NULL::int AS num, NULL::text AS col,
+ NULL::text AS model_id, NULL::text AS pattern_id, NULL::text AS model, NULL::int AS mr, NULL::text AS backdrop, NULL::int AS br,
+ NULL::text AS pattern, NULL::int AS pr, NULL::int AS c1, NULL::int AS c2, NULL::int AS c3"""
+MK_ITEM_SORTS = {"price_asc": "i.price ASC, i.id ASC", "price_desc": "i.price DESC, i.id DESC", "new": "i.created_at DESC, i.id DESC",
+                 "num": "length(i.ref) ASC, i.ref ASC", "rare": "length(i.ref) ASC, i.price ASC"}
+
+
+def mk_iid(v):
+    s_ = str(v or "").strip()
+    if s_.startswith("i"):
+        s_ = s_[1:]
+    return mk_int(s_, "id")
+
+
+def mk_item_ref(kind, ref):
+    if kind not in MK_KINDS:
+        raise MAErr("Неизвестный тип")
+    return norm_ref(kind, ref)
+
+
+def mk_item_owner(kind, ref):
+    """кто держит: id владельца; 0 — номер в хранилище MRKT (vault); -1 — вещи нет"""
+    if kind == "username":
+        r = mone("SELECT CASE WHEN status='owned' AND owner_peer_type='user' THEN owner_peer_id ELSE -1 END FROM collectible_usernames "
+                 "WHERE username_lower=%s AND status<>'burned'" % lit(ref))
+    else:
+        r = mone("SELECT CASE WHEN status='owned' THEN owner_user_id WHEN status='vault' THEN 0 ELSE -1 END FROM collectible_phones "
+                 "WHERE phone=%s AND status<>'burned'" % lit(ref))
+    return int(r) if r not in ("", None) else -1
+
+
+def mk_escrow(kind):
+    """куда уходит вещь на время продажи: юзернейм — на @mrkt_bank, номер — в хранилище
+    (у аккаунта может быть только один анонимный номер, поэтому банк их держать не может)"""
+    return _MK["bank"] if kind == "username" else 0
+
+
+# у аккаунта может быть только один анонимный номер: нельзя покупать второй, пока свой есть / выставлен / в пути
+MK_PHONE_BUSY = """(EXISTS(SELECT 1 FROM collectible_phones WHERE status='owned' AND owner_user_id=%(b)s)
+ OR EXISTS(SELECT 1 FROM wipo_mrkt_items WHERE kind='phone' AND ((seller_id=%(b)s AND status IN ('incoming','active','delist'))
+   OR (buyer_id=%(b)s AND status='sold'))))"""
+
+
+def mk_transfer(kind, ref, to):
+    """передать вещь через сервер; True — уже у получателя (to=0 — номер в хранилище)"""
+    if mk_item_owner(kind, ref) == int(to):
+        return True
+    if kind == "username":
+        ok, err = act("/v1/collectible-usernames/transfer", {"username": ref, "to_user_id": str(to)})
+    elif int(to) == 0:
+        ok, err = act("/v1/collectible-phones/revoke", {"phone": ref, "burn": False})
+    else:
+        ok, err = act("/v1/collectible-phones/transfer", {"phone": ref, "to_user_id": str(to)})
+    if not ok:
+        log("mrkt transfer %s %s -> %s:" % (kind, ref, to), err[:200])
+    return bool(ok) or mk_item_owner(kind, ref) == int(to)
+
+
+def mk_item_list(uid, kind, ref, raw):
+    """выставить юзернейм/номер (или поменять цену своего объявления)"""
+    ref = mk_item_ref(kind, ref)
+    price = mk_price(raw)
+    esc = mk_escrow(kind)
+    if kind == "username" and not esc:
+        raise MAErr(MK_ERRS["WIPO_NOBANK"])
+    cur = mjson("SELECT row_to_json(x) FROM (SELECT id, seller_id, status FROM wipo_mrkt_items WHERE kind=%s AND ref=%s "
+                "AND status IN ('incoming','active','sold','delist')) x" % (lit(kind), lit(ref)))
+    if cur:
+        if int(cur["seller_id"]) != uid or cur["status"] != "active":
+            raise MAErr("Это объявление сейчас нельзя изменить")
+        mk_exec("""DECLARE was bigint; BEGIN
+SELECT price INTO was FROM wipo_mrkt_items WHERE id=%(i)d AND seller_id=%(u)d AND status='active' FOR UPDATE;
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;
+IF was <> %(p)d THEN
+  UPDATE wipo_mrkt_items SET price=%(p)d, updated_at=now() WHERE id=%(i)d;
+  INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) VALUES ('price',-%(i)d,%(c)d,%(u)d,%(p)d);
+END IF;""" % {"i": int(cur["id"]), "u": uid, "p": price, "c": -1 if kind == "username" else -2})
+        return {"ok": True}
+    if mone("SELECT 1 FROM account_restrictions WHERE user_id=%d AND frozen" % uid):
+        raise MAErr(MK_ERRS["WIPO_FROZEN"])
+    if mk_item_owner(kind, ref) != uid:
+        raise MAErr("Этот юзернейм больше не твой" if kind == "username" else "Этот номер больше не твой")
+    if busy_rental(kind, ref):
+        raise MAErr("Сдано в аренду — сначала заверши аренду")
+    if mone("SELECT 1 FROM wipo_chain_onchain WHERE kind=%s AND ref=%s" % (lit(kind), lit(ref))):
+        raise MAErr("Выведено в блокчейн — сначала верни в мессенджер")
+    if kind == "phone" and account_phone(uid) == ref:
+        raise MAErr("Это номер, по которому ты входишь в аккаунт — его нельзя продать")
+    title = asset_title(kind, ref)
+    try:
+        iid = int(mone("""INSERT INTO wipo_mrkt_items(kind,ref,title,seller_id,price,status,moving_until)
+ VALUES (%s,%s,%s,%d,%d,'incoming',now()+interval '3 minutes') RETURNING id""" % (lit(kind), lit(ref), lit(title), uid, price)))
+    except RuntimeError:
+        raise MAErr("Уже выставлено")
+    if not mk_transfer(kind, ref, esc):
+        mq("DELETE FROM wipo_mrkt_items WHERE id=%d AND status='incoming'" % iid)
+        raise MAErr("Сервер не принял передачу на хранение — попробуй ещё раз")
+    mq("""UPDATE wipo_mrkt_items SET status='active', moving_until=NULL, updated_at=now() WHERE id=%d AND status='incoming';
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) VALUES ('list',-%d,%d,%d,%d)"""
+       % (iid, iid, -1 if kind == "username" else -2, uid, price))
+    mk_bump()
+    flush_user_cache()
+    return {"ok": True}
+
+
+def mk_item_delist(uid, iid):
+    mk_exec("""DECLARE pr bigint; BEGIN
+UPDATE wipo_mrkt_items SET status='delist', buyer_id=seller_id, moving_until=now()+interval '3 minutes', updated_at=now()
+ WHERE id=%(i)d AND seller_id=%(u)d AND status='active' RETURNING price INTO pr;
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_LISTED'; END IF;
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price)
+ SELECT 'delist',-%(i)d,CASE WHEN kind='username' THEN -1 ELSE -2 END,%(u)d,pr FROM wipo_mrkt_items WHERE id=%(i)d;""" % {"i": iid, "u": uid})
+    mk_deliver(iid)
+    mk_sweep()
+    return {"ok": True}
+
+
+def mk_item_buy(uid, iid, raw):
+    price = parse_gram_nano(raw)
+    c = mk_cfg()
+    mk_exec("""DECLARE s bigint; pr bigint; fee bigint; oa bigint; k text; BEGIN
+SELECT seller_id, price, kind INTO s, pr, k FROM wipo_mrkt_items WHERE id=%(i)d AND status='active' FOR UPDATE;
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;
+IF s=%(b)d THEN RAISE EXCEPTION 'WIPO_SELF'; END IF;
+IF pr<>%(p)d THEN RAISE EXCEPTION 'WIPO_PRICE'; END IF;
+IF %(fzb)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+IF k='phone' AND %(pb)s THEN RAISE EXCEPTION 'WIPO_PHONE_LIMIT'; END IF;
+IF EXISTS(SELECT 1 FROM account_restrictions WHERE user_id=s AND frozen) OR NOT EXISTS(SELECT 1 FROM users WHERE id=s AND deleted_at IS NULL)
+  THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;
+fee := %(fee)s;
+UPDATE wipo_mrkt_offers SET status='closed', closed_at=now() WHERE gift_id=-%(i)d AND buyer_id=%(b)d AND status='active' RETURNING amount INTO oa;
+IF FOUND THEN
+%(own)sEND IF;
+%(debit)s%(cs)s%(cf)s
+UPDATE wipo_mrkt_items SET status='sold', buyer_id=%(b)d, moving_until=now()+interval '3 minutes', updated_at=now() WHERE id=%(i)d;
+INSERT INTO wipo_mrkt_sales(gift_id,collection_id,seller_id,buyer_id,price,fee,via) VALUES (-%(i)d,CASE WHEN k='username' THEN -1 ELSE -2 END,s,%(b)d,pr,fee,'buy');
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price) VALUES ('sale',-%(i)d,CASE WHEN k='username' THEN -1 ELSE -2 END,%(b)d,s,pr);
+%(n1)s%(n2)s""" % {
+        "i": iid, "b": uid, "p": price, "fzb": MK_FROZEN % uid, "fee": mk_fee_sql("pr"), "pb": MK_PHONE_BUSY % {"b": uid},
+        "own": mk_credit(str(uid), "oa", "'MRKT: возврат предложения '||wipo_mk_name(-%d)" % iid),
+        "debit": mk_debit(str(uid), "pr", "'MRKT: покупка '||wipo_mk_name(-%d)" % iid, "s"),
+        "cs": mk_credit("s", "pr-fee", "'MRKT: продажа '||wipo_mk_name(-%d)" % iid, str(uid)),
+        "cf": mk_credit(str(int(c["fee_to"])), "fee", "'MRKT: комиссия с '||wipo_mk_name(-%d)" % iid, "s") if int(c["fee_to"]) else "",
+        "n1": mk_notify("s", "'<b>Продано!</b>\n'||wipo_mk_name(-%d)||' купили за <b>'||wipo_mk_g(pr)||' GRAM</b>.\n"
+                             "Тебе зачислено <b>'||wipo_mk_g(pr-fee)||' GRAM</b>'||CASE WHEN fee>0 THEN ' (комиссия '||wipo_mk_g(fee)||')' ELSE '' END||'.'" % iid),
+        "n2": mk_notify(str(uid), "'<b>Покупка прошла!</b>\n'||wipo_mk_name(-%d)||' переходит на твой аккаунт. Списано <b>'||wipo_mk_g(pr)||' GRAM</b>.'" % iid)})
+    mk_deliver(iid)
+    mk_sweep()
+    return {"ok": True}
+
+
+def mk_item_offer(uid, iid, raw):
+    c = mk_cfg()
+    amount = mk_price(raw, "Предложение")
+    mk_exec("""DECLARE s bigint; pr bigint; oid bigint; oa bigint; k text; BEGIN
+SELECT seller_id, price, kind INTO s, pr, k FROM wipo_mrkt_items WHERE id=%(i)d AND status='active' FOR UPDATE;
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_LISTED'; END IF;
+IF s=%(b)d THEN RAISE EXCEPTION 'WIPO_SELF'; END IF;
+IF k='phone' AND %(pb)s THEN RAISE EXCEPTION 'WIPO_PHONE_LIMIT'; END IF;
+IF %(a)d >= pr THEN RAISE EXCEPTION 'WIPO_OFFER_HIGH'; END IF;
+IF %(fzb)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+SELECT id, amount INTO oid, oa FROM wipo_mrkt_offers WHERE gift_id=-%(i)d AND buyer_id=%(b)d AND status='active' FOR UPDATE;
+IF FOUND THEN
+  UPDATE wipo_mrkt_offers SET status='replaced', closed_at=now() WHERE id=oid;
+  %(refund)s
+END IF;
+%(debit)s
+INSERT INTO wipo_mrkt_offers(gift_id,buyer_id,amount,expires_at) VALUES (-%(i)d,%(b)d,%(a)d,now()+interval '%(d)d days');
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price)
+ SELECT 'offer',-%(i)d,CASE WHEN kind='username' THEN -1 ELSE -2 END,%(b)d,s,%(a)d FROM wipo_mrkt_items WHERE id=%(i)d;
+%(n)s""" % {"i": iid, "b": uid, "a": amount, "d": int(c["offer_days"]), "fzb": MK_FROZEN % uid, "pb": MK_PHONE_BUSY % {"b": uid},
+            "refund": mk_credit(str(uid), "oa", "'MRKT: возврат предложения '||wipo_mk_name(-%d)" % iid),
+            "debit": mk_debit(str(uid), str(amount), "'MRKT: предложение за '||wipo_mk_name(-%d)" % iid, "s"),
+            "n": mk_notify("s", "'<b>Новое предложение</b>\nЗа '||wipo_mk_name(-%d)||' предлагают <b>%s GRAM</b> (твоя цена '||wipo_mk_g(pr)||'). "
+                                "Принять или отклонить можно в MRKT → Офферы.'" % (iid, fmt_gram(amount)))})
+    return {"ok": True}
+
+
+def mk_item_accept(uid, oid, amount):
+    c = mk_cfg()
+    mk_exec("""DECLARE g bigint; a bigint; bu bigint; s bigint; fee bigint; k text; BEGIN
+SELECT gift_id, amount, buyer_id INTO g, a, bu FROM wipo_mrkt_offers WHERE id=%(o)d AND status='active' FOR UPDATE;
+IF NOT FOUND OR g >= 0 THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
+IF a<>%(a)d THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
+SELECT seller_id, kind INTO s, k FROM wipo_mrkt_items WHERE id=-g AND status='active' FOR UPDATE;
+IF NOT FOUND OR s<>%(u)d THEN RAISE EXCEPTION 'WIPO_NOT_OWNER'; END IF;
+IF %(fzs)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+IF EXISTS(SELECT 1 FROM account_restrictions WHERE user_id=bu AND frozen) OR NOT EXISTS(SELECT 1 FROM users WHERE id=bu AND deleted_at IS NULL)
+  THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
+IF k='phone' AND %(pb)s THEN RAISE EXCEPTION 'WIPO_BUYER_PHONE'; END IF;
+fee := %(fee)s;
+UPDATE wipo_mrkt_offers SET status='accepted', closed_at=now() WHERE id=%(o)d;
+%(cs)s%(cf)s
+UPDATE wipo_mrkt_items SET status='sold', buyer_id=bu, moving_until=now()+interval '3 minutes', updated_at=now() WHERE id=-g;
+INSERT INTO wipo_mrkt_sales(gift_id,collection_id,seller_id,buyer_id,price,fee,via) VALUES (g,CASE WHEN k='username' THEN -1 ELSE -2 END,s,bu,a,fee,'offer');
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price) VALUES ('sale',g,CASE WHEN k='username' THEN -1 ELSE -2 END,bu,s,a);
+%(n)s""" % {"o": oid, "u": uid, "a": amount, "fzs": MK_FROZEN % uid, "fee": mk_fee_sql("a"), "pb": MK_PHONE_BUSY % {"b": "bu"},
+            "cs": mk_credit("s", "a-fee", "'MRKT: продажа '||wipo_mk_name(g)", "bu"),
+            "cf": mk_credit(str(int(c["fee_to"])), "fee", "'MRKT: комиссия с '||wipo_mk_name(g)", "s") if int(c["fee_to"]) else "",
+            "n": mk_notify("bu", "'<b>Твоё предложение приняли!</b>\n'||wipo_mk_name(g)||' переходит на твой аккаунт за <b>'||wipo_mk_g(a)||' GRAM</b>.'")})
+    iid = -int(mone("SELECT gift_id FROM wipo_mrkt_offers WHERE id=%d" % oid) or 0)
+    if iid > 0:
+        mk_deliver(iid)
+    mk_sweep()
+    return {"ok": True}
+
+
+MK_DELIVER_LOCK = threading.Lock()
+
+
+def mk_deliver(iid=None):
+    """отдать проданные/снятые вещи с хранения; повторяется фоном, пока сервер не примет"""
+    with MK_DELIVER_LOCK:
+        where = "id=%d" % iid if iid else "(moving_until IS NULL OR moving_until<now())"
+        rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, kind, ref, buyer_id, status FROM wipo_mrkt_items
+ WHERE status IN ('sold','delist') AND %s ORDER BY id LIMIT 30) x""" % where, [])
+        for r in rows:
+            mq("UPDATE wipo_mrkt_items SET moving_until=now()+interval '3 minutes' WHERE id=%d" % int(r["id"]))
+            if mk_transfer(r["kind"], r["ref"], int(r["buyer_id"])):
+                mq("UPDATE wipo_mrkt_items SET status='done', moving_until=NULL, updated_at=now() WHERE id=%d" % int(r["id"]))
+                mk_bump()
+                flush_user_cache()
+            else:
+                mq("UPDATE wipo_mrkt_items SET moving_until=now()+interval '30 seconds' WHERE id=%d" % int(r["id"]))
+        # зависшие «на пути к хранилищу»: дошло — открываем продажу, не дошло — убираем
+        for r in mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, kind, ref, seller_id, price FROM wipo_mrkt_items
+ WHERE status='incoming' AND moving_until<now() LIMIT 30) x""", []):
+            esc = mk_escrow(r["kind"])
+            if (esc or r["kind"] == "phone") and mk_item_owner(r["kind"], r["ref"]) == esc:
+                mq("UPDATE wipo_mrkt_items SET status='active', moving_until=NULL WHERE id=%d AND status='incoming'" % int(r["id"]))
+            else:
+                mq("DELETE FROM wipo_mrkt_items WHERE id=%d AND status='incoming'" % int(r["id"]))
+            mk_bump()
+
+
+def mk_items_market(b, kind):
+    sort = b.get("sort") if b.get("sort") in MK_ITEM_SORTS else "price_asc"
+    off = max(0, min(int(b.get("offset") or 0) if str(b.get("offset") or "0").isdigit() else 0, 20000))
+    w = [MK_ITEM_VALID, "i.kind=%s" % lit(kind)]
+    for k, op in (("pmin", ">="), ("pmax", "<=")):
+        if str(b.get(k) or "").strip():
+            try:
+                w.append("i.price %s %d" % (op, parse_gram_nano(b[k])))
+            except MAErr:
+                raise MAErr("Цена в фильтре — число")
+    q = str(b.get("q") or "").strip()[:40]
+    if q:
+        qq = re.sub(r"\D", "", q) if kind == "phone" else re.sub(r"[^a-z0-9_]", "", q.lower().lstrip("@"))
+        if qq:
+            w.append("i.ref LIKE %s" % lit("%" + qq.replace("_", "\\_") + "%"))
+    lens = [int(x) for x in (b.get("lens") or []) if str(x).isdigit()][:20] if isinstance(b.get("lens"), list) else []
+    if lens and kind == "username":
+        w.append("(length(i.ref) IN (%s)%s)" % (",".join(str(x) for x in lens if x < 32), " OR length(i.ref)>=8" if 8 in lens else ""))
+    key = ("items", kind, sort, off, q, str(b.get("pmin") or ""), str(b.get("pmax") or ""), tuple(lens))
+
+    def f():
+        return mjson("""SELECT json_build_object('total',(SELECT count(*) FROM wipo_mrkt_items i WHERE %s),'items',COALESCE((SELECT json_agg(x) FROM (
+ SELECT %s FROM wipo_mrkt_items i WHERE %s ORDER BY %s LIMIT %d OFFSET %d) x),'[]'))"""
+                     % (" AND ".join(w), MK_ITEM_COLS, " AND ".join(w), MK_ITEM_SORTS[sort], MRKT_PAGE, off), {"total": 0, "items": []})
+    r = mk_cached(key, 8, f)
+    return dict(r, next=off + MRKT_PAGE if off + MRKT_PAGE < int(r.get("total") or 0) else None)
+
+
+def mk_item(uid, iid):
+    it = mjson("""SELECT row_to_json(x) FROM (SELECT %s, i.status, (i.seller_id=%d) AS mine,
+ (%s) AS valid, trim(su.first_name||' '||su.last_name) AS owner_name,
+ (SELECT min(i2.price)::text FROM wipo_mrkt_items i2 WHERE i2.kind=i.kind AND %s) AS col_floor,
+ COALESCE((SELECT json_agg(h) FROM (SELECT s.price::text AS price, s.via, extract(epoch from s.created_at)::bigint AS t
+   FROM wipo_mrkt_sales s JOIN wipo_mrkt_items i3 ON -s.gift_id=i3.id WHERE i3.kind=i.kind AND i3.ref=i.ref ORDER BY s.id DESC LIMIT 10) h),'[]') AS history,
+ COALESCE((SELECT json_agg(o) FROM (SELECT o.id::text AS id, o.amount::text AS amount, (o.buyer_id=%d) AS mine,
+   extract(epoch from o.expires_at)::bigint AS exp, trim(bu.first_name||' '||bu.last_name) AS name
+   FROM wipo_mrkt_offers o JOIN users bu ON bu.id=o.buyer_id WHERE o.gift_id=-i.id AND o.status='active'
+   ORDER BY o.amount DESC, o.id LIMIT 20) o),'[]') AS offers
+ FROM wipo_mrkt_items i LEFT JOIN users su ON su.id=i.seller_id WHERE i.id=%d) x"""
+               % (MK_ITEM_COLS, uid, MK_ITEM_VALID, MK_ITEM_VALID.replace("i.", "i2.").replace("i2.status='active'", "i2.status='active'"),
+                  uid, iid))
+    if not it:
+        raise MAErr("Объявление не найдено")
+    it["listing"] = {"price": it["price"], "seller_id": it["seller_id"], "t": it["t"]} if it.get("valid") else None
+    it["can_list"], it["why"] = bool(it.get("mine")), ""
+    return it
+
+
+def mk_items_inventory(uid, kind):
+    login = account_phone(uid)
+    if kind == "username":
+        own = mjson("""SELECT COALESCE(json_agg(x ORDER BY x.ref),'[]') FROM (SELECT c.username_lower AS ref, '@'||c.username AS title,
+ length(c.username_lower) AS len,
+ EXISTS(SELECT 1 FROM wipo_chain_onchain o WHERE o.kind='username' AND o.ref=c.username_lower) AS onchain,
+ EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='username' AND r.ref=c.username_lower AND r.status IN ('listed','rented')) AS rent
+ FROM collectible_usernames c WHERE c.status='owned' AND c.owner_peer_type='user' AND c.owner_peer_id=%d) x""" % uid, [])
+    else:
+        own = mjson("""SELECT COALESCE(json_agg(x ORDER BY x.ref),'[]') FROM (SELECT c.phone AS ref, '+'||c.phone AS title, c.tier,
+ EXISTS(SELECT 1 FROM wipo_chain_onchain o WHERE o.kind='phone' AND o.ref=c.phone) AS onchain,
+ EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='phone' AND r.ref=c.phone AND r.status IN ('listed','rented')) AS rent
+ FROM collectible_phones c WHERE c.status='owned' AND c.owner_user_id=%d) x""" % uid, [])
+    listed = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT %s, i.status FROM wipo_mrkt_items i
+ WHERE i.seller_id=%d AND i.kind=%s AND i.status IN ('incoming','active') ORDER BY i.id DESC) x""" % (MK_ITEM_COLS, uid, lit(kind)), [])
+    out = []
+    for x in listed:
+        x.update(listed_price=x["price"], can_list=True, why="", mine=True)
+        out.append(x)
+    for x in own:
+        why = "Выведено в блокчейн" if x.get("onchain") else "Сдано в аренду" if x.get("rent") else \
+            ("Номер для входа в аккаунт — его нельзя продать" if kind == "phone" and x["ref"] == login else "")
+        out.append({"id": "%s:%s" % (kind, x["ref"]), "kind": kind, "ref": x["ref"], "title": x["title"], "len": x.get("len"),
+                    "tier": x.get("tier"), "listed_price": None, "can_list": not why, "why": why, "mine": True})
+    return {"items": out}
 
 
 def mk_admin(chat_id, message_id=None, note=""):
@@ -7008,14 +7398,22 @@ def mk_dispatch(uid, path, b):
     else:
         mk_check_rate(uid, "w", 4)
     if path == "market":
+        cat = b.get("cat")
+        if cat in ("usernames", "phones"):
+            return mk_items_market(b, "username" if cat == "usernames" else "phone")
         return mk_market(b)
     if path == "collections":
         return {"items": mk_collections(), "stats": mk_stats()}
     if path == "filters":
         return mk_filters(mk_int(b["col"], "коллекция") if str(b.get("col") or "").strip() else 0)
     if path == "gift":
+        if str(b.get("id") or "").startswith("i"):
+            return mk_item(uid, mk_iid(b["id"]))
         return mk_gift(uid, mk_int(b.get("id")))
     if path == "inventory":
+        cat = b.get("cat")
+        if cat in ("usernames", "phones"):
+            return mk_items_inventory(uid, "username" if cat == "usernames" else "phone")
         return mk_inventory(uid)
     if path == "offers":
         return mk_offers(uid, "in" if b.get("box") == "in" else "out")
@@ -7023,14 +7421,29 @@ def mk_dispatch(uid, path, b):
         return mk_activity(uid, "me" if b.get("scope") == "me" else "all",
                            mk_int(b["col"], "коллекция") if str(b.get("col") or "").strip() else 0)
     with mk_ulock(uid):
+        gid_ = str(b.get("id") or "")
         if path == "list":
-            return mk_list(uid, mk_int(b.get("id")), b.get("price"))
+            if gid_.startswith("i"):
+                it = mjson("SELECT row_to_json(x) FROM (SELECT kind, ref FROM wipo_mrkt_items WHERE id=%d) x" % mk_iid(gid_))
+                if not it:
+                    raise MAErr("Объявление не найдено")
+                return mk_item_list(uid, it["kind"], it["ref"], b.get("price"))
+            if ":" in gid_:
+                k_, r_ = gid_.split(":", 1)
+                return mk_item_list(uid, k_, r_, b.get("price"))
+            return mk_list(uid, mk_int(gid_), b.get("price"))
         if path == "delist":
-            return mk_delist(uid, mk_int(b.get("id")))
+            if gid_.startswith("i"):
+                return mk_item_delist(uid, mk_iid(gid_))
+            return mk_delist(uid, mk_int(gid_))
         if path == "buy":
-            return mk_buy(uid, mk_int(b.get("id")), b.get("price"))
+            if gid_.startswith("i"):
+                return mk_item_buy(uid, mk_iid(gid_), b.get("price"))
+            return mk_buy(uid, mk_int(gid_), b.get("price"))
         if path == "offer":
-            return mk_offer(uid, mk_int(b.get("id")), b.get("amount"))
+            if gid_.startswith("i"):
+                return mk_item_offer(uid, mk_iid(gid_), b.get("amount"))
+            return mk_offer(uid, mk_int(gid_), b.get("amount"))
         if path == "offer_cancel":
             return mk_offer_cancel(uid, mk_int(b.get("id")))
         if path == "offer_decline":
