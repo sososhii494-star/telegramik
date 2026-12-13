@@ -6134,9 +6134,12 @@ CREATE INDEX IF NOT EXISTS wipo_mrkt_activity_peer ON wipo_mrkt_activity(peer_id
 CREATE TABLE IF NOT EXISTS wipo_mrkt_conf(k text PRIMARY KEY, v bigint NOT NULL);
 CREATE TABLE IF NOT EXISTS wipo_ads(id int PRIMARY KEY, enabled boolean NOT NULL DEFAULT false, title text NOT NULL DEFAULT '',
   body text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '', button text NOT NULL DEFAULT '', info text NOT NULL DEFAULT '');
-INSERT INTO wipo_ads(id,enabled,title,body,url,button,info) VALUES (1,true,'MRKT',
-  'Маркет NFT-подарков WipoGram: покупай и продавай подарки за GRAM. Фильтры по модели, фону и узору, предложения цены, мгновенные сделки.',
+INSERT INTO wipo_ads(id,enabled,title,body,url,button,info) VALUES (1,true,'Продай подарок в MRKT',
+  'Выставь свой NFT-подарок за GRAM за пару секунд. Покупатели со всего WipoGram уже ищут редкие модели.',
   'https://wipo.me/mrkt_bot','Открыть MRKT','Реклама от @mrkt_bot') ON CONFLICT (id) DO NOTHING;
+UPDATE wipo_ads SET title='Продай подарок в MRKT',
+  body='Выставь свой NFT-подарок за GRAM за пару секунд. Покупатели со всего WipoGram уже ищут редкие модели.'
+ WHERE id=1 AND title='MRKT' AND body LIKE 'Маркет NFT-подарков WipoGram%';
 CREATE TABLE IF NOT EXISTS wipo_mrkt_notify(id bigserial PRIMARY KEY, user_id bigint NOT NULL, text text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(), sent_at timestamptz, tries int NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS wipo_mrkt_notify_new ON wipo_mrkt_notify(id) WHERE sent_at IS NULL;
@@ -6948,9 +6951,22 @@ def mk_ad():
     return r
 
 
+def server_patch_version():
+    try:
+        lg = subprocess.run(COMPOSE + ["logs", "--no-color", "server"], capture_output=True, text=True, timeout=60)
+        vers = re.findall(r"wipogram patch: (\S+)", lg.stdout + lg.stderr)
+        return vers[-1] if vers else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def mk_ad_screen(chat_id, message_id=None, note=""):
     PENDING.pop(chat_id, None)
     a = mk_ad()
+    ver = server_patch_version()
+    srv_ok = ver >= "2026-12-13a"
+    note = (note + "\n\n" if note else "") + ("Сервер: <b>показывает рекламу</b> (патч %s)" % esc(ver) if srv_ok else
+        "Сервер: <b>СТАРЫЙ (патч %s)</b> — реклама не уйдёт в приложения. Загрузи папку server на GitHub, запусти build-server, потом пункт 1." % esc(ver or "без метки"))
     text = ("%s<b>Реклама MRKT в каналах и группах</b>%s\n\nСтатус: <b>%s</b>\n\n<b>%s</b>\n%s\n\nКнопка: <b>%s</b>\nСсылка: %s\nПодпись: %s\n\n"
             "Показывается внизу каждого канала и группы. Крестик прячет её до перезапуска приложения "
             "(нужна новая сборка приложений). Обновляется у людей в течение минуты.") % (
