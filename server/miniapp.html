@@ -5,8 +5,65 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>WipoGram Shard</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie_light.min.js" defer></script>
+<script>
+/* WipoTG: мост с Telegram/WipoGram без внешних скриптов (telegram.org/CDN не нужны — страница грузится и с VPN, и без) */
+(function(){
+  if(window.Telegram&&window.Telegram.WebApp&&window.Telegram.WebApp.__wipo) return;
+  var H={}, P={};
+  function params(){ var o={};
+    [location.hash.slice(1), location.search.slice(1)].forEach(function(src){ try{ new URLSearchParams(src).forEach(function(v,k){ if(!(k in o)) o[k]=v; }); }catch(e){} });
+    try{ var s=sessionStorage.getItem("__wipo_tg"); if(s){ var old=JSON.parse(s); for(var k in old) if(!(k in o)) o[k]=old[k]; } }catch(e){}
+    try{ var keep={}; for(var k2 in o) if(/^tgWebApp/.test(k2)) keep[k2]=o[k2]; sessionStorage.setItem("__wipo_tg",JSON.stringify(keep)); }catch(e){}
+    return o; }
+  P=params();
+  function post(t,d){ try{ var s=JSON.stringify(d||{});
+      if(window.TelegramWebviewProxy&&window.TelegramWebviewProxy.postEvent) return window.TelegramWebviewProxy.postEvent(t,s);
+      if(window.external&&"notify" in window.external) return window.external.notify(JSON.stringify({eventType:t,eventData:d||{}}));
+      if(window.parent!==window) window.parent.postMessage(JSON.stringify({eventType:t,eventData:d||{}}),"*"); }catch(e){} }
+  function on(t,f){ (H[t]=H[t]||[]).push(f); }
+  function off(t,f){ H[t]=(H[t]||[]).filter(function(x){ return x!==f; }); }
+  function fire(t,d){ (H[t]||[]).slice().forEach(function(f){ try{ f(d); }catch(e){} }); }
+  var MAP={back_button_pressed:"backButtonClicked",invoice_closed:"invoiceClosed",popup_closed:"popupClosed",theme_changed:"themeChanged",viewport_changed:"viewportChanged",main_button_pressed:"mainButtonClicked"};
+  function recv(t,d){ fire("raw:"+t,d); if(MAP[t]) fire(MAP[t],d);
+    if(t==="visibility_changed") fire(d&&d.is_visible?"activated":"deactivated",d);
+    if(t==="theme_changed"&&d&&d.theme_params){ W.themeParams=d.theme_params; } }
+  window.addEventListener("message",function(e){ try{ var m=typeof e.data==="string"?JSON.parse(e.data):e.data; if(m&&m.eventType) recv(m.eventType,m.eventData); }catch(err){} });
+  var init=P.tgWebAppData||"", unsafe={};
+  try{ new URLSearchParams(init).forEach(function(v,k){ try{ unsafe[k]=(k==="user"||k==="receiver"||k==="chat")?JSON.parse(v):v; }catch(e){ unsafe[k]=v; } }); }catch(e){}
+  var theme={}; try{ theme=JSON.parse(P.tgWebAppThemeParams||"{}"); }catch(e){}
+  var popupCb=null, invoiceCb={};
+  on("raw:popup_closed",function(d){ var f=popupCb; popupCb=null; if(f) f(d&&d.button_id||null); });
+  on("raw:invoice_closed",function(d){ var f=d&&invoiceCb[d.slug]; if(f){ delete invoiceCb[d.slug]; f(d.status); } });
+  function tgPath(u){ try{ var a=new URL(u,location.href); if(/^(t\.me|telegram\.me|wipo\.me)$/i.test(a.hostname)) return a.pathname+a.search; }catch(e){} return null; }
+  var BB={ isVisible:false, show:function(){ BB.isVisible=true; post("web_app_setup_back_button",{is_visible:true}); return BB; },
+    hide:function(){ BB.isVisible=false; post("web_app_setup_back_button",{is_visible:false}); return BB; },
+    onClick:function(f){ on("backButtonClicked",f); return BB; }, offClick:function(f){ off("backButtonClicked",f); return BB; } };
+  var W={ __wipo:true, initData:init, initDataUnsafe:unsafe, version:P.tgWebAppVersion||"7.0", platform:P.tgWebAppPlatform||"unknown",
+    themeParams:theme, colorScheme:"dark", isExpanded:true, BackButton:BB,
+    ready:function(){ post("web_app_ready"); }, expand:function(){ post("web_app_expand"); }, close:function(){ post("web_app_close"); },
+    setHeaderColor:function(c){ post("web_app_set_header_color",/^#/.test(c)?{color:c}:{color_key:c}); },
+    setBackgroundColor:function(c){ post("web_app_set_background_color",{color:c}); },
+    setBottomBarColor:function(c){ post("web_app_set_bottom_bar_color",{color:c}); },
+    disableVerticalSwipes:function(){ post("web_app_setup_swipe_behavior",{allow_vertical_swipe:false}); },
+    enableVerticalSwipes:function(){ post("web_app_setup_swipe_behavior",{allow_vertical_swipe:true}); },
+    enableClosingConfirmation:function(){ post("web_app_setup_closing_behavior",{need_confirmation:true}); },
+    disableClosingConfirmation:function(){ post("web_app_setup_closing_behavior",{need_confirmation:false}); },
+    onEvent:function(t,f){ on(t,f); }, offEvent:function(t,f){ off(t,f); },
+    HapticFeedback:{ impactOccurred:function(s){ post("web_app_trigger_haptic_feedback",{type:"impact",impact_style:s||"light"}); },
+      notificationOccurred:function(s){ post("web_app_trigger_haptic_feedback",{type:"notification",notification_type:s}); },
+      selectionChanged:function(){ post("web_app_trigger_haptic_feedback",{type:"selection_change"}); } },
+    openLink:function(u){ if(W.platform==="unknown") return window.open(u,"_blank"); post("web_app_open_link",{url:u}); },
+    openTelegramLink:function(u){ var p=tgPath(u); if(p&&W.platform!=="unknown") post("web_app_open_tg_link",{path_full:p}); else window.open(u,"_blank"); },
+    openInvoice:function(u,cb){ var m=null; try{ m=new URL(u).pathname.match(/^\/(\$|invoice\/)([A-Za-z0-9\-_=]+)$/); }catch(e){}
+      if(!m) throw new Error("WebAppInvoiceUrlInvalid"); var slug=m[2]; if(cb) invoiceCb[slug]=cb; post("web_app_open_invoice",{slug:slug}); },
+    showPopup:function(p,cb){ popupCb=cb||null; post("web_app_open_popup",{title:p.title||"",message:String(p.message||"").slice(0,256),buttons:p.buttons||[{id:"",type:"close"}]}); },
+    showAlert:function(m,cb){ W.showPopup({message:m,buttons:[{type:"ok"}]},function(){ cb&&cb(); }); },
+    showConfirm:function(m,cb){ W.showPopup({message:m,buttons:[{id:"ok",type:"ok"},{type:"cancel"}]},function(id){ cb&&cb(id==="ok"); }); } };
+  window.Telegram={ WebApp:W, WebView:{ receiveEvent:recv, postEvent:post, initParams:P, onEvent:on, offEvent:off } };
+  window.TelegramGameProxy={ receiveEvent:recv }; window.TelegramGameProxy_receiveEvent=recv;
+})();
+</script>
+<script src="lottie.js" defer></script>
 <style>
 :root{
   --bg:#070a12;--bg2:#0c111c;--card:rgba(255,255,255,.045);--card2:rgba(255,255,255,.07);--line:rgba(255,255,255,.08);

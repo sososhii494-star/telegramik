@@ -1405,6 +1405,7 @@ def main_menu(chat_id, message_id=None):
         [btn("Аукцион", "al:0", "main.auction"), btn("Рассылка WipoGram", "bc", "main.broadcast")],
         [btn("Рассылка в боте", "tb", "main.tgbcast", "primary"), btn("Рефералы", "rf", "main.refs", "success")],
         [btn("Подписка на канал", "sg", "main.sub", "primary"), btn("MRKT маркет", "mk", "main.mrkt", "success")],
+        [btn("WipoDrop кейсы", "dp", "main.drop", "success")],
         [btn("Звёзды всем", "sa", "main.starsall"), btn("GRAM всем", "ga2", "main.gramall")],
         [btn("Номера", "nm", "main.numbers"), btn("Бонусы", "bo", "main.bonus")],
         [btn("Статистика", "st", "main.stats"), btn("Сервер", "sv", "main.server")],
@@ -2516,6 +2517,22 @@ COMMIT;""" % {"n": n_, "w": where})
         line = "%d %d %d %d %d" % (d["total"], d["per"], d["mins"], d["start"], d["price"])
         return on_input(chat_id, {"text": line}, {"kind": "auction", "gid": w["ctx"]["gid"]})
 
+    # --- WipoDrop ---
+    if a == "dp":
+        return drop_admin(chat_id, mid)
+    if a in ("dpo", "dpr", "dpu"):
+        c = drop_cfg()
+        if a == "dpo":
+            c["on"] = not c["on"]
+        elif a == "dpr":
+            seq = [8000, 8500, 8800, 9000, 9200, 9500]
+            c["rtp_bp"] = seq[(seq.index(int(c["rtp_bp"])) + 1) % len(seq)] if int(c["rtp_bp"]) in seq else 8800
+        else:
+            seq = [8500, 8800, 9000, 9200, 9500]
+            c["up_edge_bp"] = seq[(seq.index(int(c["up_edge_bp"])) + 1) % len(seq)] if int(c["up_edge_bp"]) in seq else 9200
+        drop_save_cfg(c)
+        mk_bump()
+        return drop_admin(chat_id, mid, "Сохранено.")
     # --- MRKT ---
     if a == "mk":
         return mk_admin(chat_id, mid)
@@ -4144,7 +4161,7 @@ def ma_set(**kw):
 
 def ma_url():
     c = ma_cfg()
-    return c.get("url") or _MA_TUNNEL["url"]
+    return c.get("url") or route_url("app", _MA_TUNNEL["url"])
 
 
 def lit(s):
@@ -5675,9 +5692,18 @@ class MAHandler(BaseHTTPRequestHandler):
             body = json.dumps(body, ensure_ascii=False)
         if isinstance(body, str):
             body = body.encode()
+        gz = len(body) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+        if gz:
+            import gzip
+            body = gzip.compress(body, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if self.path.split("?")[0] == "/ping":
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -5687,9 +5713,13 @@ class MAHandler(BaseHTTPRequestHandler):
         if p in ("/", "/index.html"):
             try:
                 with open(os.path.join(MINIAPP_DIR, "index.html"), "rb") as f:
-                    return self._send(200, f.read(), "text/html; charset=utf-8")
+                    return self._send(200, f.read(), "text/html; charset=utf-8", "no-cache")
             except OSError:
                 return self._send(200, MA_FALLBACK, "text/html; charset=utf-8")
+        if p == "/ping":
+            return self._send(200, {"ok": True})
+        if p == "/lottie.js":
+            return _send_lottie(self)
         if p == "/ava":
             q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             uid = session_uid((q.get("s") or [""])[0])
@@ -6823,7 +6853,7 @@ def mk_api(method, _t=30, **params):
 
 def mk_url():
     c = mk_cfg()
-    return c.get("url") or _MK["url"]
+    return c.get("url") or route_url("mrkt", _MK["url"])
 
 
 def mk_open_kb(text="Открыть MRKT"):
@@ -6902,6 +6932,1077 @@ def mk_notifier():
                 time.sleep(0.05)
         except Exception as e:  # noqa: BLE001
             log("mrkt notify:", repr(e))
+
+
+# ====================================================================================================
+# WipoDrop — кейсы и апгрейд NFT-подарков (бот @… + Mini App, пункт 22 в bat)
+# Призы — настоящие NFT-подарки из хранилища @mrkt_bank (кроме выставленных на MRKT).
+# Проигранные в апгрейде подарки уходят туда же и становятся призами.
+# Каждое открытие/апгрейд — одна транзакция в базе: списание, перенос подарков, запись в журнал.
+# Результат — честный (provably fair): тот же сид/nonce, что и в играх Shard.
+# ====================================================================================================
+DROP_DIR = "/root/wipo-drop"
+DROP_LISTEN = ("127.0.0.1", 2640)
+DROP_TOKEN_FILE = "/opt/wipobot/drop_token"
+DROP_DEFAULT = {"on": True, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": ""}
+# кейсы: ключ, название, цена в звёздах, цвет
+DROP_CASES = [
+    ("spark", "Искра", 2000, "#ffcf4a"),
+    ("night", "Полночь", 3700, "#8c7dff"),
+    ("neon", "Неон", 6200, "#33e1c4"),
+    ("gold", "Золото", 9900, "#ffb21e"),
+    ("crown", "Корона", 14500, "#ff7a45"),
+    ("legend", "Легенда", 20000, "#ff4d8d"),
+]
+UP_MULTS = (1.5, 2, 3, 5, 10)
+_DROP = {"token": "", "token_mtime": 0, "bot": {}, "url": ""}
+DROP_LOCK = threading.Lock()
+_DROP_VAL = {"t": 0, "ver": -1, "v": {}}
+
+DROP_SCHEMA = r"""
+CREATE TABLE IF NOT EXISTS wipo_drop_log(id bigserial PRIMARY KEY, user_id bigint NOT NULL, kind text NOT NULL, case_key text NOT NULL DEFAULT '',
+  currency text NOT NULL DEFAULT '', cost bigint NOT NULL DEFAULT 0, stake_gift bigint, stake_value bigint NOT NULL DEFAULT 0,
+  prize_gift bigint, prize_stars bigint NOT NULL DEFAULT 0, value bigint NOT NULL DEFAULT 0, win boolean NOT NULL DEFAULT false,
+  chance numeric(8,6), roll numeric(10,8), nonce int NOT NULL DEFAULT 0, info jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS wipo_drop_log_user ON wipo_drop_log(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS wipo_drop_log_live ON wipo_drop_log(id DESC) WHERE win;
+CREATE TABLE IF NOT EXISTS wipo_drop_prices(model_id bigint PRIMARY KEY, stars bigint NOT NULL CHECK (stars > 0));
+"""
+
+# подарок лежит в хранилище, свободен (не выставлен на MRKT/в Telegram, не в аренде) и его можно передать
+DROP_POOL_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_peer_id={bank} AND {u}.owner_address=''
+ AND NOT EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id={u}.id)
+ AND NOT EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id={u}.id)
+ AND NOT EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref={u}.id::text AND r.status IN ('listed','rented'))
+ AND EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id={u}.id AND ps.owner_peer_type='user' AND ps.owner_peer_id={bank}
+   AND ps.lifecycle_status='active')"""
+
+# цена модели в звёздах («флор»): ручная → мин. цена на MRKT → средняя из последних продаж → флор коллекции → цена подарка × редкость
+DROP_VALUE_SQL = """SELECT COALESCE(json_object_agg(x.mid::text, x.v),'{}') FROM (
+SELECT m.id AS mid, GREATEST(50, COALESCE(
+  (SELECT stars FROM wipo_drop_prices dp WHERE dp.model_id=m.id),
+  (SELECT min(l.price)/10000000 FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id WHERE u.model_attribute_id=m.id AND %(valid)s),
+  (SELECT avg(z.price)::bigint/10000000 FROM (SELECT s.price FROM wipo_mrkt_sales s JOIN unique_star_gifts u ON u.id=s.gift_id
+     WHERE s.gift_id>0 AND u.model_attribute_id=m.id ORDER BY s.id DESC LIMIT 5) z),
+  (SELECT min(l.price)/10000000 * LEAST(4, GREATEST(1, 150.0/GREATEST(m.rarity_permille,1)))::numeric
+     FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id
+     WHERE u.gift_id=(SELECT u3.gift_id FROM unique_star_gifts u3 WHERE u3.model_attribute_id=m.id LIMIT 1) AND %(valid)s),
+  ((SELECT (cr.stars + COALESCE(col.upgrade_stars,0)) FROM unique_star_gifts u4 JOIN star_gift_catalog c ON c.gift_id=u4.gift_id
+     JOIN star_gift_catalog_revisions cr ON cr.id=c.active_revision_id
+     LEFT JOIN star_gift_collectible_revisions col ON col.id=c.collectible_revision_id
+     WHERE u4.model_attribute_id=m.id LIMIT 1) * LEAST(6, GREATEST(1, 250.0/GREATEST(m.rarity_permille,1))))::bigint,
+  500))::bigint AS v
+FROM star_gift_collectible_models m WHERE m.id = ANY(%(ids)s)) x"""
+
+
+def drop_cfg():
+    c = dict(DROP_DEFAULT)
+    c.update(STATEDATA.get("drop") or {})
+    return c
+
+
+def drop_save_cfg(c):
+    with LOCK:
+        STATEDATA["drop"] = {k: c[k] for k in DROP_DEFAULT}
+    save_state()
+
+
+def drop_token():
+    try:
+        st = os.stat(DROP_TOKEN_FILE)
+        if st.st_mtime != _DROP["token_mtime"]:
+            with open(DROP_TOKEN_FILE) as f:
+                t = f.read().strip()
+            _DROP["token"] = t if re.match(r"^\d{3,15}:[A-Za-z0-9_-]{20,}$", t) else ""
+            _DROP["token_mtime"] = st.st_mtime
+            _DROP["bot"] = {}
+    except OSError:
+        _DROP["token"] = ""
+    return _DROP["token"]
+
+
+def drop_api(method, _t=30, **params):
+    tok = drop_token()
+    if not tok:
+        return {"ok": False, "description": "no token"}
+    data = urllib.parse.urlencode({k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+                                   for k, v in params.items() if v is not None}).encode()
+    req = urllib.request.Request("%s/bot%s/%s" % (MRKT_BOTAPI, tok, method), data=data)
+    try:
+        with urllib.request.urlopen(req, timeout=_t + 10) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode())
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "description": "HTTP %d" % e.code}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "description": str(e)}
+
+
+def drop_url():
+    return drop_cfg().get("url") or route_url("drop", _DROP["url"])
+
+
+def drop_auth(init_data):
+    tok = drop_token()
+    if not tok or not init_data or len(init_data) > 4096:
+        return None
+    try:
+        d = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    except Exception:  # noqa: BLE001
+        return None
+    h = d.pop("hash", "")
+    if not re.match(r"^[0-9a-f]{64}$", h):
+        return None
+    dcs = "\n".join("%s=%s" % (k, d[k]) for k in sorted(d))
+    secret = hmac.new(b"WebAppData", tok.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest(), h):
+        return None
+    try:
+        if time.time() - int(d.get("auth_date") or 0) > 86400:
+            return None
+        u = json.loads(d.get("user") or "{}")
+        uid = int(u.get("id") or 0)
+    except Exception:  # noqa: BLE001
+        return None
+    return uid if uid > 0 else None
+
+
+def drop_bank():
+    if not _MK["bank"]:
+        try:
+            mk_bank_sync()
+        except Exception:  # noqa: BLE001
+            pass
+    return int(_MK["bank"] or 0)
+
+
+def drop_values(model_ids):
+    """цены моделей в звёздах (кэш 60 с)"""
+    now = time.time()
+    if now - _DROP_VAL["t"] > 60 or _DROP_VAL["ver"] != _MK["ver"]:
+        _DROP_VAL.update(t=now, ver=_MK["ver"], v={})
+    need = sorted({int(x) for x in model_ids if x} - set(_DROP_VAL["v"]))
+    if need:
+        got = mjson(DROP_VALUE_SQL % {"valid": MK_VALID, "ids": "ARRAY[%s]::bigint[]" % ",".join(str(x) for x in need)}, {}) or {}
+        for k, v in got.items():
+            _DROP_VAL["v"][int(k)] = int(v)
+    return {int(m): _DROP_VAL["v"].get(int(m), 500) for m in model_ids if m}
+
+
+DROP_GIFT_COLS = MK_GIFT_COLS
+
+
+def drop_pool(fresh=False):
+    """свободные подарки хранилища; по моделям"""
+    bank = drop_bank()
+    if not bank:
+        return []
+
+    def f():
+        return mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT %s FROM unique_star_gifts u %s WHERE %s ORDER BY u.id LIMIT 3000) x"""
+                     % (DROP_GIFT_COLS, MK_GIFT_JOIN, DROP_POOL_T.format(u="u", bank=bank)), []) or []
+    rows = f() if fresh else mk_cached(("drop_pool",), 15, f)
+    vals = drop_values([r["model_id"] for r in rows])
+    for r in rows:
+        r["value"] = vals.get(int(r["model_id"]), 500)
+    return rows
+
+
+def _nice(n):
+    n = max(10, int(n))
+    step = 10 if n < 1000 else 50 if n < 5000 else 100
+    return int(round(n / step) * step)
+
+
+def _solve_probs(vals, target):
+    """вероятности p_i ~ v_i^-k, подобранные так, чтобы средний выигрыш = target"""
+    def ev(k):
+        w = [v ** -k for v in vals]
+        s = sum(w)
+        return sum(v * x for v, x in zip(vals, w)) / s, w, s
+    lo, hi = 0.0, 40.0
+    e0 = ev(0.0)[0]
+    if e0 <= target:
+        k = 0.0
+    else:
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            if ev(mid)[0] > target:
+                lo = mid
+            else:
+                hi = mid
+        k = hi
+    _, w, s = ev(k)
+    return [x / s for x in w]
+
+
+def drop_case_build(key, pool=None):
+    """содержимое кейса из того, что сейчас есть в хранилище"""
+    cdef = next((c for c in DROP_CASES if c[0] == key), None)
+    if not cdef:
+        raise MAErr("Кейс не найден")
+    k, name, price, color = cdef
+    c = drop_cfg()
+    target = price * int(c["rtp_bp"]) / 10000
+    pool = drop_pool() if pool is None else pool
+    by_model = {}
+    for g in pool:
+        by_model.setdefault(g["model_id"], []).append(g)
+    cands = sorted(((ms[0]["value"], mid, ms) for mid, ms in by_model.items() if price * 0.6 <= ms[0]["value"] <= price * 25),
+                   key=lambda t: (t[0], t[1]))
+    if len(cands) > 9:
+        idx = sorted({round(i * (len(cands) - 1) / 8) for i in range(9)})
+        cands = [cands[i] for i in idx]
+    entries = [{"type": "stars", "stars": _nice(price * f)} for f in (0.12, 0.25, 0.45, 0.7)]
+    for v, mid, ms in cands:
+        g = ms[0]
+        entries.append({"type": "nft", "model_id": mid, "stars": v, "left": len(ms),
+                        "gift": {kk: g[kk] for kk in ("title", "col", "model_id", "pattern_id", "model", "mr", "backdrop", "pattern", "c1", "c2", "c3")}})
+    ok = any(e["type"] == "nft" and e["stars"] > target for e in entries)
+    probs = _solve_probs([float(e["stars"]) for e in entries], target) if ok else [0.0] * len(entries)
+    for e, p in zip(entries, probs):
+        e["p"] = p
+    entries.sort(key=lambda e: -e["stars"])
+    return {"key": k, "name": name, "price": price, "gram": str(price * 10 ** 9 // int(c["rate"])), "color": color,
+            "ok": ok, "items": entries}
+
+
+def drop_cases_list():
+    def f():
+        pool = drop_pool()
+        out = []
+        for c in DROP_CASES:
+            b = drop_case_build(c[0], pool)
+            nft = [e for e in b["items"] if e["type"] == "nft"]
+            b["top"] = nft[:3]
+            b["count"] = len(b["items"])
+            b.pop("items")
+            out.append(b)
+        return out
+    return mk_cached(("drop_cases",), 15, f)
+
+
+def drop_balances(uid):
+    r = _balances(uid)
+    return {"stars": r["stars"], "gram": r["balance"]}
+
+
+def _drop_cost(price, cur):
+    c = drop_cfg()
+    if cur == "stars":
+        return int(price)
+    if cur == "gram":
+        return int(price) * 10 ** 9 // int(c["rate"])
+    raise MAErr("Выбери валюту")
+
+
+def drop_open(uid, key, cur):
+    c = drop_cfg()
+    if not c["on"]:
+        raise MAErr("WipoDrop на обслуживании — загляни чуть позже")
+    if mone("SELECT " + MK_FROZEN % uid) in ("t", "true"):
+        raise MAErr("Аккаунт заморожен")
+    bank = drop_bank()
+    if not bank:
+        raise MAErr("Хранилище призов не настроено")
+    with DROP_LOCK, _game_lock(uid):
+        case = drop_case_build(key, drop_pool(fresh=True))
+        if not case["ok"]:
+            raise MAErr("Кейс пополняется — попробуй другой")
+        cost = _drop_cost(case["price"], cur)
+        seed = _seed_row(uid)
+        nonce = int(seed["nonce"])
+        fl = _floats(seed, nonce, 2)
+        acc, pick = 0.0, case["items"][-1]
+        for e in case["items"]:
+            acc += e["p"]
+            if fl[0] < acc:
+                pick = e
+                break
+        title = "WipoDrop: кейс «%s»" % case["name"]
+        gift_id = None
+        body = "DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, cur, -cost, title)
+        if pick["type"] == "nft":
+            ms = [g for g in drop_pool(fresh=True) if g["model_id"] == pick["model_id"]]
+            if not ms:
+                raise MAErr("Призы обновились — открой ещё раз")
+            g = ms[int(fl[1] * len(ms)) % len(ms)]
+            gift_id = int(g["id"])
+            body += ("PERFORM 1 FROM unique_star_gifts u WHERE u.id=%d AND %s FOR UPDATE;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;\n"
+                     % (gift_id, DROP_POOL_T.format(u="u", bank=bank)))
+            body += mk_move_sql(gift_id, bank, uid, bank)
+        else:
+            body += _bal_sql(uid, "stars", int(pick["stars"]), title + ", выигрыш")
+        info = {"name": case["name"], "p": round(pick["p"], 6)}
+        body += ("INSERT INTO wipo_drop_log(user_id,kind,case_key,currency,cost,prize_gift,prize_stars,value,win,roll,nonce,info) "
+                 "VALUES (%d,'case',%s,%s,%d,%s,%d,%d,%s,%s,%d,%s);\n" % (
+                     uid, lit(key), lit(cur), cost, gift_id or "NULL", 0 if gift_id else int(pick["stars"]), int(pick["stars"]),
+                     "true" if gift_id else "false", "%.8f" % fl[0], nonce, lit(json.dumps(info, ensure_ascii=False))))
+        body += "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid
+        bal = _drop_tx(body, uid)
+        _seed_used(uid)
+    mk_bump()
+    res = {"prize": dict(pick, gift=(dict(g, id=str(g["id"])) if gift_id else None)), "roll": fl[0], "nonce": nonce}
+    res.update(bal)
+    return res
+
+
+def _drop_tx(body, uid):
+    try:
+        out = sql("DO $wipo$ %s\nEND $wipo$;\n%s" % (body, BAL_SQL % (uid, uid)))
+    except RuntimeError as e:
+        m = str(e)
+        if "WIPO_NOFUNDS" in m:
+            raise MAErr("Недостаточно GRAM на балансе")
+        if "WIPO_NOSTARS" in m:
+            raise MAErr("Недостаточно звёзд")
+        if "WIPO_GONE" in m:
+            raise MAErr("Подарок уже занят — попробуй ещё раз")
+        if "WIPO_NOT_YOURS" in m:
+            raise MAErr("Этот подарок уже не твой или его сейчас нельзя ставить")
+        log("drop sql:", m[:300])
+        raise MAErr("Не получилось, попробуй ещё раз")
+    for line in reversed(out):
+        if "|" in line:
+            a, b = line.split("|", 1)
+            return {"stars": a.strip() or "0", "gram": b.strip() or "0"}
+    return drop_balances(uid)
+
+
+# ---------- апгрейд ----------
+DROP_STAKE_OK_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_peer_id={uid} AND {u}.owner_address=''
+ AND NOT EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id={u}.id)
+ AND NOT EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id={u}.id)
+ AND NOT EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref={u}.id::text AND r.status IN ('listed','rented'))
+ AND EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id={u}.id AND ps.owner_peer_type='user' AND ps.owner_peer_id={uid}
+   AND ps.lifecycle_status='active' AND GREATEST(ps.can_transfer_at, 0) <= extract(epoch from now()))"""
+
+
+def drop_inventory(uid):
+    rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT %s FROM unique_star_gifts u %s WHERE %s ORDER BY u.id DESC LIMIT 300) x"""
+                 % (DROP_GIFT_COLS, MK_GIFT_JOIN, DROP_STAKE_OK_T.format(u="u", uid=uid)), []) or []
+    vals = drop_values([r["model_id"] for r in rows])
+    for r in rows:
+        r["value"] = vals.get(int(r["model_id"]), 500)
+    rows.sort(key=lambda r: -r["value"])
+    return {"items": rows}
+
+
+def _stake_value(uid, st):
+    t = (st or {}).get("type")
+    c = drop_cfg()
+    if t == "gift":
+        gid = mk_int(st.get("id"), "id подарка")
+        r = mjson("SELECT row_to_json(x) FROM (SELECT %s FROM unique_star_gifts u %s WHERE u.id=%d AND %s) x"
+                  % (DROP_GIFT_COLS, MK_GIFT_JOIN, gid, DROP_STAKE_OK_T.format(u="u", uid=uid)))
+        if not r:
+            raise MAErr("Этот подарок нельзя поставить — он не твой, выставлен на продажу или ещё не передаётся")
+        r["value"] = drop_values([r["model_id"]]).get(int(r["model_id"]), 500)
+        return "gift", gid, int(r["value"]), r
+    if t in ("stars", "gram"):
+        s_ = str(st.get("amount") or "").strip().replace(" ", "").replace(",", ".")
+        if t == "stars":
+            if not s_.isdigit():
+                raise MAErr("Ставка в звёздах — целое число")
+            a = int(s_)
+            if not 50 <= a <= 200000:
+                raise MAErr("Ставка от 50 до 200 000 звёзд")
+            return "stars", a, a, None
+        a = parse_gram_nano(s_)
+        v = a * int(c["rate"]) // 10 ** 9
+        if not 50 <= v <= 200000:
+            raise MAErr("Ставка от %s до %s GRAM" % (fmt_gram(50 * 10 ** 9 // int(c["rate"])), fmt_gram(200000 * 10 ** 9 // int(c["rate"]))))
+        return "gram", a, v, None
+    raise MAErr("Выбери ставку")
+
+
+def _up_chance(sv, tv):
+    edge = int(drop_cfg()["up_edge_bp"]) / 10000
+    return max(0.0001, min(0.9, sv / tv * edge))
+
+
+def drop_targets(uid, b):
+    kind, ref, sv, _ = _stake_value(uid, b.get("stake"))
+    try:
+        mult = float(b.get("mult") or 2)
+    except (TypeError, ValueError):
+        mult = 2.0
+    mult = min(UP_MULTS, key=lambda m: abs(m - mult))
+    want = sv * mult
+    pool = drop_pool()
+    by_model = {}
+    for g in pool:
+        if kind == "gift" and str(g["id"]) == str(ref):
+            continue
+        by_model.setdefault(g["model_id"], []).append(g)
+    out = []
+    for mid, ms in by_model.items():
+        v = ms[0]["value"]
+        if v < sv * 1.2 or v > sv * 25:
+            continue
+        g = dict(ms[0])
+        g["id"] = str(g["id"])
+        g["left"] = len(ms)
+        g["x"] = round(v / sv, 2)
+        g["chance"] = round(_up_chance(sv, v) * 100, 2)
+        g["d"] = abs(math.log(v / want))
+        out.append(g)
+    out.sort(key=lambda g: (g["d"], g["value"]))
+    for g in out:
+        g.pop("d", None)
+    return {"stake_value": sv, "mult": mult, "items": out[:24]}
+
+
+def drop_upgrade(uid, b):
+    c = drop_cfg()
+    if not c["on"]:
+        raise MAErr("WipoDrop на обслуживании — загляни чуть позже")
+    if mone("SELECT " + MK_FROZEN % uid) in ("t", "true"):
+        raise MAErr("Аккаунт заморожен")
+    bank = drop_bank()
+    if not bank:
+        raise MAErr("Хранилище призов не настроено")
+    tid = mk_int(b.get("target"), "id цели")
+    with DROP_LOCK, _game_lock(uid):
+        kind, ref, sv, sg = _stake_value(uid, b.get("stake"))
+        tg_ = next((g for g in drop_pool(fresh=True) if int(g["id"]) == tid), None)
+        if not tg_:
+            raise MAErr("Этот подарок уже забрали — выбери другую цель")
+        tv = int(tg_["value"])
+        if tv < sv * 1.2:
+            raise MAErr("Цель должна стоить хотя бы в 1.2 раза больше ставки")
+        if tv > sv * 25:
+            raise MAErr("Слишком большой разрыв — максимум ×25")
+        chance = _up_chance(sv, tv)
+        seed = _seed_row(uid)
+        nonce = int(seed["nonce"])
+        roll = _floats(seed, nonce, 1)[0]
+        win = roll < chance
+        title = "WipoDrop: апгрейд"
+        body = "DECLARE psid bigint; nmsg int; BEGIN\n"
+        body += ("PERFORM 1 FROM unique_star_gifts u WHERE u.id=%d AND %s FOR UPDATE;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;\n"
+                 % (tid, DROP_POOL_T.format(u="u", bank=bank)))
+        if kind == "gift":
+            body += ("PERFORM 1 FROM unique_star_gifts u WHERE u.id=%d AND %s FOR UPDATE;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_YOURS'; END IF;\n"
+                     % (ref, DROP_STAKE_OK_T.format(u="u", uid=uid)))
+            body += mk_move_sql(ref, uid, bank, uid)          # ставка всегда уходит в хранилище
+        else:
+            body += _bal_sql(uid, kind, -ref, title + ", ставка")
+        if win:
+            body += mk_move_sql(tid, bank, uid, bank)
+        info = {"x": round(tv / sv, 2), "target_title": tg_["title"], "target_num": tg_["num"]}
+        body += ("INSERT INTO wipo_drop_log(user_id,kind,currency,cost,stake_gift,stake_value,prize_gift,value,win,chance,roll,nonce,info) "
+                 "VALUES (%d,'upgrade',%s,%d,%s,%d,%s,%d,%s,%.6f,%.8f,%d,%s);\n" % (
+                     uid, lit(kind), ref if kind != "gift" else 0, ref if kind == "gift" else "NULL", sv, tid if win else "NULL", tv,
+                     "true" if win else "false", chance, roll, nonce, lit(json.dumps(info, ensure_ascii=False))))
+        body += "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid
+        bal = _drop_tx(body, uid)
+        _seed_used(uid)
+    mk_bump()
+    out = {"win": win, "roll": roll, "chance": chance, "nonce": nonce, "target": dict(tg_, id=str(tg_["id"])), "value": tv, "stake_value": sv}
+    out.update(bal)
+    return out
+
+
+def drop_live():
+    def f():
+        return mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT d.id, d.kind, d.value, d.info->>'x' AS mult,
+ COALESCE(NULLIF(trim(us.first_name),''),'Игрок') AS name, %s
+ FROM wipo_drop_log d JOIN unique_star_gifts u ON u.id=d.prize_gift %s JOIN users us ON us.id=d.user_id
+ WHERE d.win ORDER BY d.id DESC LIMIT 24) x""" % (DROP_GIFT_COLS, MK_GIFT_JOIN), []) or []
+    return mk_cached(("drop_live",), 5, f)
+
+
+def drop_history(uid):
+    return {"items": mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT d.id, d.kind, d.case_key, d.currency, d.cost::text AS cost,
+ d.prize_stars, d.value, d.stake_value, d.win, d.chance, d.info, extract(epoch from d.created_at)::bigint AS t,
+ u.title, u.num, u.model_attribute_id::text AS model_id, m.name AS model, b.center_color AS c1, b.edge_color AS c2, b.pattern_color AS c3
+ FROM wipo_drop_log d LEFT JOIN unique_star_gifts u ON u.id=COALESCE(d.prize_gift, d.stake_gift)
+ LEFT JOIN star_gift_collectible_models m ON m.id=u.model_attribute_id LEFT JOIN star_gift_collectible_backdrops b ON b.id=u.backdrop_attribute_id
+ WHERE d.user_id=%d ORDER BY d.id DESC LIMIT 40) x""" % uid, []) or []}
+
+
+_DROP_AVA = {}
+
+
+def drop_dispatch(uid, path, b):
+    if path in ("open", "upgrade"):
+        mk_check_rate(uid, "dw", 2)
+    else:
+        mk_check_rate(uid, "dr", 20)
+    if path == "me":
+        r = mjson("SELECT row_to_json(x) FROM (SELECT first_name, last_name, username FROM users WHERE id=%d) x" % uid) or {}
+        c = drop_cfg()
+        return {"id": str(uid), "name": (r.get("first_name") or "") + (" " + r["last_name"] if r.get("last_name") else ""),
+                "username": r.get("username") or "", "on": c["on"], "rate": int(c["rate"]), "mults": list(UP_MULTS),
+                "bal": drop_balances(uid), "live": drop_live(), "cases": drop_cases_list()}
+    if path == "avatar":
+        hit = _DROP_AVA.get(uid)
+        if hit and hit[0] > time.time():
+            return {"src": hit[1]}
+        src = ""
+        try:
+            data = wipo_avatar(uid)
+            if data and len(data) < 1500000:
+                ctype = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+                src = "data:%s;base64,%s" % (ctype, base64.b64encode(data).decode())
+        except Exception as e:  # noqa: BLE001
+            log("drop avatar", repr(e))
+        if len(_DROP_AVA) > 2000:
+            _DROP_AVA.clear()
+        _DROP_AVA[uid] = (time.time() + 600, src)
+        return {"src": src}
+    if path == "bal":
+        return {"bal": drop_balances(uid), "live": drop_live()}
+    if path == "cases":
+        return {"items": drop_cases_list()}
+    if path == "case":
+        return mk_cached(("drop_case", str(b.get("key") or "")), 15, lambda: drop_case_build(str(b.get("key") or "")))
+    if path == "inv":
+        return drop_inventory(uid)
+    if path == "targets":
+        return drop_targets(uid, b)
+    if path == "history":
+        return drop_history(uid)
+    if path == "fair":
+        return _fair_info(_seed_row(uid))
+    if path == "open":
+        return drop_open(uid, str(b.get("key") or ""), str(b.get("cur") or "stars"))
+    if path == "upgrade":
+        return drop_upgrade(uid, b)
+    raise MAErr("Неизвестный запрос")
+
+
+DROP_FALLBACK = b"<!doctype html><meta charset=utf-8><title>WipoDrop</title><body style='background:#07070a;color:#fff;font:16px system-ui;display:grid;place-items:center;height:100vh'>WipoDrop \xd0\xbe\xd0\xb1\xd0\xbd\xd0\xbe\xd0\xb2\xd0\xbb\xd1\x8f\xd0\xb5\xd1\x82\xd1\x81\xd1\x8f\xe2\x80\xa6</body>"
+
+
+class DropHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", cache="no-store"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        if isinstance(body, str):
+            body = body.encode()
+        gz = len(body) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+        if gz:
+            import gzip
+            body = gzip.compress(body, 6)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Init-Data")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p in ("/", "/index.html"):
+            try:
+                with open(os.path.join(DROP_DIR, "index.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8", "no-cache")
+            except OSError:
+                return self._send(200, DROP_FALLBACK, "text/html; charset=utf-8")
+        if p == "/lottie.js":
+            return _send_lottie(self)
+        if p == "/ping":
+            return self._send(200, {"ok": True})
+        m = re.match(r"^/(anim|pat)/(\d{1,19})\.json$", p)
+        if m:
+            return _send_anim(self, m.group(1), int(m.group(2)))
+        return self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        p = self.path.split("?")[0]
+        if not re.match(r"^/api/[a-z_]{2,20}$", p):
+            return self._send(404, {"error": "not found"})
+        try:
+            n_ = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n_) if 0 < n_ <= 16384 else b""
+            body = json.loads(raw or b"{}")
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:  # noqa: BLE001
+            body = {}
+        uid = drop_auth(self.headers.get("X-Init-Data", "") or str(body.pop("_init", "") or ""))
+        if not uid:
+            return self._send(401, {"error": "auth"})
+        try:
+            return self._send(200, drop_dispatch(uid, p[5:], body))
+        except MAErr as e:
+            return self._send(400, {"error": str(e)})
+        except Exception as e:  # noqa: BLE001
+            log("drop api %s:" % p, repr(e))
+            return self._send(500, {"error": "Сервер занят, попробуй ещё раз"})
+
+
+_LOTTIE = {"data": None}
+
+
+def _send_lottie(h):
+    """lottie отдаём со своего адреса — страница не зависит от внешних CDN (важно с VPN и без)"""
+    if _LOTTIE["data"] is None:
+        for path_ in (os.path.join(MRKT_DIR, "lottie.js"), os.path.join(DROP_DIR, "lottie.js"), os.path.join(MINIAPP_DIR, "lottie.js")):
+            try:
+                with open(path_, "rb") as f:
+                    _LOTTIE["data"] = f.read()
+                    break
+            except OSError:
+                continue
+    if not _LOTTIE["data"]:
+        return h._send(404, {"error": "no lottie"})
+    return h._send(200, _LOTTIE["data"], "application/javascript; charset=utf-8", "public, max-age=604800")
+
+
+def _send_anim(h, kind, id_):
+    key = (kind, id_)
+    raw = _ANIM_CACHE.get(key)
+    if raw is None:
+        tbl = "star_gift_collectible_models" if kind == "anim" else "star_gift_collectible_patterns"
+        try:
+            raw = "\n".join(mq("SELECT COALESCE(animation_json::text,'') FROM %s WHERE id=%d" % (tbl, id_)))
+        except Exception:  # noqa: BLE001
+            return h._send(503, {"error": "busy"})
+        if len(_ANIM_CACHE) > 400:
+            _ANIM_CACHE.clear()
+        _ANIM_CACHE[key] = raw
+    if not raw:
+        return h._send(404, {"error": "no animation"})
+    return h._send(200, raw, cache="public, max-age=86400")
+
+
+DROP_WELCOME = ("<b>WipoDrop</b> — кейсы и апгрейд NFT-подарков WipoGram\n\n"
+                "Открывай кейсы, улучшай свои подарки до более дорогих и забирай настоящие NFT прямо в профиль.\n"
+                "Платить можно звёздами или GRAM.")
+
+
+def drop_open_kb():
+    u = drop_url()
+    return {"inline_keyboard": [[{"text": "Открыть WipoDrop", "web_app": {"url": u}, "style": "primary"}]]} if u else None
+
+
+def drop_bot_loop():
+    offset = 0
+    last_url = None
+    while True:
+        try:
+            if not drop_token():
+                time.sleep(15)
+                continue
+            if not _DROP["bot"]:
+                me = drop_api("getMe")
+                if me.get("ok"):
+                    _DROP["bot"] = me["result"]
+                    log("WipoDrop бот @%s запущен" % me["result"].get("username"))
+                    last_url = None
+                else:
+                    time.sleep(15)
+                    continue
+            if drop_url() != last_url:
+                last_url = drop_url()
+                if last_url:
+                    r = drop_api("setChatMenuButton", menu_button={"type": "web_app", "text": "WipoDrop", "web_app": {"url": last_url}})
+                    if not r.get("ok"):
+                        log("drop menu button:", r.get("description"))
+                drop_api("setMyCommands", commands=[{"command": "start", "description": "Открыть WipoDrop"}])
+            r = drop_api("getUpdates", _t=25, offset=offset, timeout=25, allowed_updates=["message"])
+            if not r.get("ok"):
+                time.sleep(5)
+                continue
+            for up in r.get("result") or []:
+                offset = max(offset, int(up["update_id"]) + 1)
+                m = up.get("message") or {}
+                ch = (m.get("chat") or {}).get("id")
+                if not ch or (m.get("chat") or {}).get("type") != "private":
+                    continue
+                kb_ = drop_open_kb()
+                drop_api("sendMessage", chat_id=ch, parse_mode="HTML", text=DROP_WELCOME if kb_ else
+                         "<b>WipoDrop</b>\n\nЗапускается — попробуй через минуту.", reply_markup=kb_)
+        except Exception as e:  # noqa: BLE001
+            log("drop bot:", repr(e))
+            time.sleep(5)
+
+
+def drop_tunnel_url():
+    cmd = ("journalctl -u wipo-drop-tunnel -o cat --no-pager -n 2000 2>/dev/null | "
+           "grep -o 'https://[a-z0-9-]*\\.trycloudflare\\.com' | tail -1")
+    try:
+        return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=30).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def drop_keeper():
+    while True:
+        try:
+            active = subprocess.run(["systemctl", "is-active", "wipo-drop-tunnel"], capture_output=True, text=True,
+                                    timeout=20).stdout.strip() == "active"
+            _DROP["url"] = (drop_tunnel_url() or _DROP["url"]) if active else ""
+        except Exception as e:  # noqa: BLE001
+            log("drop keeper:", repr(e))
+        time.sleep(30)
+
+
+def start_drop():
+    try:
+        sql(GAMES_SCHEMA)
+        sql(DROP_SCHEMA)
+    except Exception as e:  # noqa: BLE001
+        log("drop schema", repr(e))
+    try:
+        srv = ThreadingHTTPServer(DROP_LISTEN, DropHandler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    except OSError as e:
+        log("drop: порт %d занят: %r" % (DROP_LISTEN[1], e))
+    for fn in (drop_keeper, drop_bot_loop):
+        threading.Thread(target=fn, daemon=True).start()
+
+
+def drop_admin(chat_id, message_id=None, note=""):
+    PENDING.pop(chat_id, None)
+    c = drop_cfg()
+    tok = drop_token()
+    bot = "@" + _DROP["bot"].get("username", "") if _DROP["bot"] else ("токен есть, бот запускается" if tok else "не подключён — пункт 22 в bat")
+    try:
+        st = mjson("""SELECT json_build_object(
+ 'opens',(SELECT count(*) FROM wipo_drop_log WHERE kind='case'),
+ 'opens24',(SELECT count(*) FROM wipo_drop_log WHERE kind='case' AND created_at>now()-interval '24 hours'),
+ 'ups',(SELECT count(*) FROM wipo_drop_log WHERE kind='upgrade'),
+ 'upwins',(SELECT count(*) FROM wipo_drop_log WHERE kind='upgrade' AND win),
+ 'in_stars',(SELECT COALESCE(sum(cost),0) FROM wipo_drop_log WHERE kind='case' AND currency='stars'),
+ 'in_gram',(SELECT COALESCE(sum(cost),0) FROM wipo_drop_log WHERE kind='case' AND currency='gram')::text,
+ 'out_val',(SELECT COALESCE(sum(value),0) FROM wipo_drop_log WHERE kind='case'))""", {}) or {}
+    except Exception as e:  # noqa: BLE001
+        st = {}
+        note = (note + "\n" if note else "") + "База: " + esc(str(e)[:120])
+    try:
+        pool = drop_pool(fresh=True)
+    except Exception:  # noqa: BLE001
+        pool = []
+    pv = sum(int(g["value"]) for g in pool)
+    bank = drop_bank()
+    text = ("%s<b>WipoDrop — кейсы и апгрейд</b>%s\n\nСтатус: <b>%s</b>\nБот: <b>%s</b>\nАдрес: %s\n\n"
+            "Призы: <b>%d NFT</b> на @%s (≈ %s ⭐)\nВозврат в кейсах: <b>%g%%</b> · апгрейд: <b>%g%%</b>\nКурс: <b>1 GRAM = %d ⭐</b>\n\n"
+            "Открытий: <b>%s</b> (за 24 ч %s) · апгрейдов: <b>%s</b>, побед %s\n"
+            "Получено: <b>%s ⭐</b> и <b>%s GRAM</b> · выдано призов на ≈ <b>%s ⭐</b>\n\n"
+            "Чтобы пополнить призы — передай NFT-подарки аккаунту @%s (не выставляя их на MRKT).") % (
+        em("msg.title"), ("\n\n" + note) if note else "", "работает" if c["on"] else "на обслуживании", esc(bot),
+        esc(drop_url() or "нет — запусти пункт 22"), len(pool), esc(mk_cfg().get("bank") or ""), "{:,}".format(pv).replace(",", " "),
+        int(c["rtp_bp"]) / 100, int(c["up_edge_bp"]) / 100, int(c["rate"]),
+        st.get("opens", "?"), st.get("opens24", "?"), st.get("ups", "?"), st.get("upwins", "?"),
+        "{:,}".format(int(st.get("in_stars") or 0)).replace(",", " "), fmt_gram(int(st.get("in_gram") or 0)),
+        "{:,}".format(int(st.get("out_val") or 0)).replace(",", " "), esc(mk_cfg().get("bank") or ""))
+    text += "\n\n" + routes_line()
+    if not bank:
+        text += "\n\n<b>Хранилище не найдено</b> — без него кейсы не работают."
+    screen(chat_id, text, kb(
+        [btn("Выключить" if c["on"] else "Включить", "dpo", "main.drop", "danger" if c["on"] else "success")],
+        [btn("Возврат кейсов %g%%" % (int(c["rtp_bp"]) / 100), "dpr", "main.drop"),
+         btn("Апгрейд %g%%" % (int(c["up_edge_bp"]) / 100), "dpu", "main.drop")],
+        [btn("Обновить", "dp", "u.refresh"), back()]), message_id)
+
+
+# ====================================================================================================
+# Вход в мини-аппы с VPN и без (пункт 23 в bat).
+# У каждого мини-аппа два независимых пути: Cloudflare (trycloudflare.com) и запасной — localhost.run (lhr.life).
+# Кнопки ботов ведут на постоянную страницу-«прихожую» на GitHub Pages (github.io):
+# она за секунду проверяет оба пути и открывает тот, что доступен у человека (с VPN или без).
+# Актуальные адреса сервер сам кладёт в репозиторий (ветка wipo-pages) — IP сервера нигде не виден.
+# ====================================================================================================
+ROUTE_APPS = {"app": ("wipo-miniapp-tunnel", 2610), "mrkt": ("wipo-mrkt-tunnel", 2630), "drop": ("wipo-drop-tunnel", 2640)}
+GH_PAGES_FILE = "/opt/wipobot/gh_pages.json"
+ROUTES_STATUS_FILE = "/opt/wipobot/routes_status.json"
+GH_BRANCH = "wipo-pages"
+LAUNCHER_VER = "1"
+_ROUTES = {"ready": False, "base": "", "pub": None, "fail": 0, "err": "", "static_ok": False, "pages_try": 0, "cfg_mtime": 0, "cfg": {}}
+
+LAUNCHER_HTML = r"""<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<title>WipoGram</title><!-- WIPO-LAUNCHER v__VER__ -->
+<style>
+html,body{margin:0;height:100%;background:#08080b;color:#f4efe6;font:600 15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.w{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;box-sizing:border-box;text-align:center;
+ background:radial-gradient(60% 40% at 50% 0,rgba(247,195,90,.14),transparent 70%)}
+.sp{width:46px;height:46px;border-radius:50%;border:3px solid rgba(255,214,140,.15);border-top-color:#f7c35a;animation:r .8s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+b{font-size:18px}p{margin:0;color:#a8a196;font-weight:500;max-width:300px}
+button{margin-top:6px;height:48px;padding:0 26px;border:0;border-radius:16px;font:800 16px/1 inherit;color:#1b1204;background:linear-gradient(180deg,#ffe9a8,#f7c35a 55%,#d99a2b);cursor:pointer}
+.hid{display:none}
+</style></head><body><div class="w" id="w"><div class="sp" id="sp"></div><b id="t">Подключаемся…</b><p id="d">Выбираем самый быстрый путь до сервера</p>
+<button class="hid" id="re" onclick="location.reload()">Повторить</button></div>
+<script>
+(function(){
+  var Q=new URLSearchParams(location.search), app=(Q.get("a")||"").replace(/[^a-z]/g,""); Q.delete("a");
+  var OK=/^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|lhr\.life|lhrtunnel\.link|lhr\.rocks)$/;
+  var K="wipo_routes_"+app, LK="wipo_last_"+app;
+  function stored(){ try{ return JSON.parse(localStorage.getItem(K)||"[]"); }catch(e){ return []; } }
+  function fail(){ document.getElementById("sp").className="hid"; document.getElementById("t").textContent="Не удалось подключиться";
+    document.getElementById("d").textContent="Проверь интернет. Если включён VPN — попробуй другую страну или выключи его на минуту.";
+    document.getElementById("re").className=""; }
+  function go(h){ try{ localStorage.setItem(LK,h); }catch(e){} var q=Q.toString(); location.replace(h+"/"+(q?"?"+q:"")+location.hash); }
+  function ping(h,ms){ return new Promise(function(res,rej){ var done=false, c=("AbortController" in window)?new AbortController():null;
+    var t=setTimeout(function(){ if(done) return; done=true; try{ c&&c.abort(); }catch(e){} rej(); },ms);
+    fetch(h+"/ping?t="+Date.now(),{cache:"no-store",mode:"cors",signal:c?c.signal:undefined}).then(function(r){ if(done) return; done=true; clearTimeout(t); r.ok?res(h):rej(); })
+      .catch(function(){ if(done) return; done=true; clearTimeout(t); rej(); }); }); }
+  function first(list,ms){ return new Promise(function(res,rej){ var n=list.length; if(!n) return rej(); list.forEach(function(h){ ping(h,ms).then(res,function(){ if(--n===0) rej(); }); }); }); }
+  function load(){ return fetch("wipo.json?t="+Date.now(),{cache:"no-store"}).then(function(r){ return r.json(); }).then(function(j){
+      var L=((j&&j.apps&&j.apps[app])||[]).filter(function(h){ return OK.test(h); }); try{ localStorage.setItem(K,JSON.stringify(L)); }catch(e){} return L; })
+    .catch(function(){ return stored(); }); }
+  if(!app){ return fail(); }
+  var last=""; try{ last=localStorage.getItem(LK)||""; }catch(e){}
+  var quick=(OK.test(last)?[last]:[]);
+  (quick.length?first(quick,2500):Promise.reject()).then(go,function(){
+    return load().then(function(L){ var all=L.concat(stored()).filter(function(h,i,a){ return OK.test(h)&&a.indexOf(h)===i; });
+      return first(all,7000).then(go,function(){ return first(all,12000).then(go,fail); }); });
+  });
+})();
+</script></body></html>
+"""
+
+
+def gh_cfg():
+    try:
+        st = os.stat(GH_PAGES_FILE)
+        if st.st_mtime != _ROUTES["cfg_mtime"]:
+            with open(GH_PAGES_FILE) as f:
+                c = json.load(f)
+            ok = isinstance(c, dict) and re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", str(c.get("repo") or "")) and c.get("token")
+            _ROUTES["cfg"] = {"repo": c["repo"], "token": str(c["token"]).strip()} if ok else {}
+            _ROUTES["cfg_mtime"] = st.st_mtime
+            _ROUTES.update(static_ok=False, pages_try=0, pub=None)
+    except (OSError, ValueError):
+        _ROUTES["cfg"] = {}
+    return _ROUTES["cfg"]
+
+
+def gh_api(method, path, body=None, _t=30):
+    c = gh_cfg()
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request("https://api.github.com" + path, data=data, method=method, headers={
+        "Authorization": "Bearer " + c.get("token", ""), "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "wipogram-routes"})
+    try:
+        with urllib.request.urlopen(req, timeout=_t) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except Exception:  # noqa: BLE001
+            return e.code, {}
+    except Exception as e:  # noqa: BLE001
+        return 0, {"message": str(e)}
+
+
+def gh_pages_base():
+    c = gh_cfg()
+    if not c:
+        return ""
+    owner, repo = c["repo"].split("/", 1)
+    return "https://%s.github.io/%s/" % (owner.lower(), repo)
+
+
+def lhr_url(app):
+    svc = "wipo-%s-lhr" % app
+    try:
+        if subprocess.run(["systemctl", "is-active", svc], capture_output=True, text=True, timeout=20).stdout.strip() != "active":
+            return ""
+        out = subprocess.run(["sh", "-c", "journalctl -u %s -o cat --no-pager -n 400 2>/dev/null | "
+                              "grep -oE '[a-z0-9-]+\\.(lhr\\.life|lhrtunnel\\.link|lhr\\.rocks)' | tail -1" % svc],
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        return ("https://" + out) if out else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def route_direct(app):
+    return {"app": _MA_TUNNEL.get("url") or "", "mrkt": _MK.get("url") or "", "drop": _DROP.get("url") or ""}.get(app, "")
+
+
+def route_url(app, direct):
+    """адрес для кнопок бота: «прихожая» на github.io (если настроена и проверена), иначе прямой адрес туннеля"""
+    if _ROUTES["ready"] and _ROUTES["base"] and app in (_ROUTES.get("apps") or {}):
+        return _ROUTES["base"] + "go.html?a=" + app
+    return direct
+
+
+def _gh_put(path, content_bytes, msg):
+    c = gh_cfg()
+    st, cur = gh_api("GET", "/repos/%s/contents/%s?ref=%s" % (c["repo"], path, GH_BRANCH))
+    body = {"message": msg, "content": base64.b64encode(content_bytes).decode(), "branch": GH_BRANCH}
+    if st == 200 and isinstance(cur, dict) and cur.get("sha"):
+        try:
+            if base64.b64decode(cur.get("content") or "") == content_bytes:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        body["sha"] = cur["sha"]
+    st, r = gh_api("PUT", "/repos/%s/contents/%s" % (c["repo"], path), body)
+    if st not in (200, 201):
+        _ROUTES["err"] = "GitHub: не записался %s (%s %s)" % (path, st, str(r.get("message", ""))[:120])
+        return False
+    return True
+
+
+def _gh_ensure_branch(files):
+    """отдельная ветка только с файлами «прихожей» (основной код не трогаем, сборки не запускаются)"""
+    c = gh_cfg()
+    st, r = gh_api("GET", "/repos/%s/git/ref/heads/%s" % (c["repo"], GH_BRANCH))
+    if st == 200:
+        return True
+    if st != 404:
+        _ROUTES["err"] = "GitHub: нет доступа к репозиторию %s (%s %s)" % (c["repo"], st, str(r.get("message", ""))[:120])
+        return False
+    tree = []
+    for path, data in files.items():
+        st, b = gh_api("POST", "/repos/%s/git/blobs" % c["repo"], {"content": base64.b64encode(data).decode(), "encoding": "base64"})
+        if st != 201:
+            _ROUTES["err"] = "GitHub: %s %s" % (st, str(b.get("message", ""))[:120])
+            return False
+        tree.append({"path": path, "mode": "100644", "type": "blob", "sha": b["sha"]})
+    st, t = gh_api("POST", "/repos/%s/git/trees" % c["repo"], {"tree": tree})
+    if st != 201:
+        _ROUTES["err"] = "GitHub: %s %s" % (st, str(t.get("message", ""))[:120])
+        return False
+    st, cm = gh_api("POST", "/repos/%s/git/commits" % c["repo"], {"message": "WipoGram: вход в мини-аппы", "tree": t["sha"], "parents": []})
+    if st != 201:
+        _ROUTES["err"] = "GitHub: %s %s" % (st, str(cm.get("message", ""))[:120])
+        return False
+    st, rf = gh_api("POST", "/repos/%s/git/refs" % c["repo"], {"ref": "refs/heads/" + GH_BRANCH, "sha": cm["sha"]})
+    if st != 201:
+        _ROUTES["err"] = "GitHub: %s %s" % (st, str(rf.get("message", ""))[:120])
+        return False
+    log("routes: создана ветка %s" % GH_BRANCH)
+    return True
+
+
+def _gh_ensure_pages():
+    c = gh_cfg()
+    st, r = gh_api("GET", "/repos/%s/pages" % c["repo"])
+    if st == 200:
+        src = (r.get("source") or {})
+        if src.get("branch") == GH_BRANCH and src.get("path", "/") == "/":
+            return True
+        st, r = gh_api("PUT", "/repos/%s/pages" % c["repo"], {"source": {"branch": GH_BRANCH, "path": "/"}})
+        if st in (200, 204):
+            return True
+    else:
+        st, r = gh_api("POST", "/repos/%s/pages" % c["repo"], {"source": {"branch": GH_BRANCH, "path": "/"}})
+        if st in (201, 409):
+            return True
+    _ROUTES["err"] = ("GitHub Pages не включился сам (%s). Включи вручную: репозиторий -> Settings -> Pages -> "
+                      "Branch: %s, папка / (root) -> Save" % (st, GH_BRANCH))
+    return False
+
+
+def _http_get(url, _t=20):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "wipogram-routes", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=_t) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+    except Exception:  # noqa: BLE001
+        return 0, b""
+
+
+def routes_tick():
+    apps = {}
+    for app in ROUTE_APPS:
+        lst = [u for u in (route_direct(app), lhr_url(app)) if u]
+        if lst:
+            apps[app] = lst
+    _ROUTES["apps"] = apps
+    status = {"apps": apps, "ready": _ROUTES["ready"], "base": "", "err": "", "t": int(time.time())}
+    c = gh_cfg()
+    if not c:
+        _ROUTES.update(ready=False, base="", err="")
+        status["err"] = "GitHub не подключён — запусти пункт 23"
+    else:
+        _ROUTES["err"] = ""
+        base = gh_pages_base()
+        launcher = LAUNCHER_HTML.replace("__VER__", LAUNCHER_VER).encode()
+        payload = json.dumps({"v": 1, "apps": apps}, ensure_ascii=False, sort_keys=True).encode()
+        if not _ROUTES["static_ok"]:
+            if _gh_ensure_branch({"go.html": launcher, ".nojekyll": b"", "wipo.json": payload}) and \
+                    _gh_put("go.html", launcher, "WipoGram: прихожая v" + LAUNCHER_VER) and _gh_put(".nojekyll", b"", "WipoGram: без Jekyll"):
+                _ROUTES["static_ok"] = True
+        if _ROUTES["static_ok"] and apps and _ROUTES["pub"] != payload:
+            if _gh_put("wipo.json", payload, "WipoGram: адреса мини-аппов"):
+                _ROUTES["pub"] = payload
+        if _ROUTES["static_ok"] and _ROUTES["pages_try"] % 20 == 0:
+            _gh_ensure_pages()
+        _ROUTES["pages_try"] += 1
+        # проверяем, что github.io реально отдаёт «прихожую» и свежие адреса
+        ok = False
+        st1, b1 = _http_get(base + "go.html?check=%d" % int(time.time()))
+        if st1 == 200 and ("WIPO-LAUNCHER v" + LAUNCHER_VER).encode() in b1:
+            st2, b2 = _http_get(base + "wipo.json?t=%d" % int(time.time()))
+            try:
+                live = json.loads(b2.decode()).get("apps") or {}
+                ok = st2 == 200 and any(set(v) & set(live.get(k) or []) for k, v in apps.items())
+            except Exception:  # noqa: BLE001
+                ok = False
+            if not ok and not _ROUTES["err"]:
+                _ROUTES["err"] = "github.io ещё не обновился — подожди пару минут"
+        elif not _ROUTES["err"]:
+            _ROUTES["err"] = "github.io пока не открывает прихожую (%s) — Pages включается до 10 минут" % (st1 or "нет связи")
+        if ok:
+            if not _ROUTES["ready"]:
+                log("routes: прихожая работает — " + base)
+            _ROUTES.update(ready=True, base=base, fail=0)
+        else:
+            _ROUTES["fail"] += 1
+            if _ROUTES["fail"] >= 6:     # ~6 минут без github.io — временно ведём кнопки прямо на туннель
+                _ROUTES["ready"] = False
+        status.update(ready=_ROUTES["ready"], base=base, err="" if ok else _ROUTES["err"])
+    try:
+        with open(ROUTES_STATUS_FILE + ".new", "w") as f:
+            json.dump(status, f, ensure_ascii=False)
+        os.replace(ROUTES_STATUS_FILE + ".new", ROUTES_STATUS_FILE)
+    except OSError:
+        pass
+    return status
+
+
+def routes_line():
+    if _ROUTES["ready"]:
+        return "Вход с VPN: <b>работает</b> (через %sgo.html, запасной путь localhost.run)" % esc(_ROUTES["base"])
+    if gh_cfg():
+        return "Вход с VPN: <b>настраивается</b> — %s" % esc(_ROUTES.get("err") or "жду github.io")
+    return "Вход с VPN: <b>не настроен</b> — пункт 23 в bat"
+
+
+def routes_keeper():
+    time.sleep(20)
+    while True:
+        try:
+            routes_tick()
+        except Exception as e:  # noqa: BLE001
+            log("routes:", repr(e))
+        time.sleep(60)
 
 
 def mk_tunnel_url():
@@ -7314,7 +8415,7 @@ def mk_admin(chat_id, message_id=None, note=""):
         pass
     bank_s = ("@%s (ID %d) — выставленные подарки лежат на нём" % (esc(c.get("bank") or ""), _MK["bank"])) if _MK["bank"] else \
         ("НЕ НАЙДЕН — зарегистрируй в WipoGram аккаунт с юзернеймом @%s, без него выставлять нельзя" % esc(c.get("bank") or ""))
-    note = (note + "\n\n" if note else "") + "Хранилище: <b>%s</b>" % bank_s
+    note = (note + "\n\n" if note else "") + "Хранилище: <b>%s</b>\n%s" % (bank_s, routes_line())
     text = ("%s<b>MRKT — маркет подарков за GRAM</b>%s\n\nСтатус: <b>%s</b>\nБот: <b>%s</b>\nАдрес: %s\nСтраница: <b>%s</b>\n\n"
             "Комиссия с продавца: <b>%s%%</b>\nКомиссия идёт: <b>%s</b>\nМинимальная цена: <b>%s GRAM</b>\nСрок предложений: <b>%d дн.</b>\n\n"
             "На продаже: <b>%s</b> · активных предложений: <b>%s</b> (заморожено %s GRAM)\nЗа 24 ч: <b>%s</b> сделок на <b>%s GRAM</b>\n"
@@ -7469,11 +8570,20 @@ class MKHandler(BaseHTTPRequestHandler):
             body = json.dumps(body, ensure_ascii=False)
         if isinstance(body, str):
             body = body.encode()
+        gz = len(body) > 1400 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+        if gz:
+            import gzip
+            body = gzip.compress(body, 6)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        if self.path.split("?")[0] == "/ping":
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -7486,6 +8596,10 @@ class MKHandler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html; charset=utf-8", "no-cache")
             except OSError:
                 return self._send(200, MK_FALLBACK, "text/html; charset=utf-8")
+        if p == "/lottie.js":
+            return _send_lottie(self)
+        if p == "/ping":
+            return self._send(200, {"ok": True})
         m = re.match(r"^/(anim|pat)/(\d{1,19})\.json$", p)
         if m:
             key = (m.group(1), int(m.group(2)))
@@ -8312,6 +9426,8 @@ def main():
     start_otp_server()
     start_miniapp()
     start_mrkt()
+    start_drop()
+    threading.Thread(target=routes_keeper, daemon=True).start()
     tg("setMyCommands", commands=[{"command": "start", "description": "Получить номер для входа"},
                                   {"command": "number", "description": "Мой номер в WipoGram"}])
     for owner in STATEDATA.get("owners", []):
