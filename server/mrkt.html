@@ -253,7 +253,7 @@ h2{font-size:22px;margin:4px 2px 12px;letter-spacing:-.01em}
 .cat.on{background:var(--acc);border-color:var(--acc);color:var(--onacc);box-shadow:0 8px 22px -12px rgba(255,214,10,.8)}
 .cat.on .ci{background:var(--onacc);color:var(--acc)}
 .cat.on small{color:rgba(17,18,20,.62)}
-@media(max-width:470px){.cats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;overflow:visible;margin:0 0 12px;padding:0}
+@media(max-width:470px){.cats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;overflow:visible;margin:0 0 12px;padding:0}
   .cat{justify-content:center;padding:0 8px 0 5px;gap:6px;font-size:13px;letter-spacing:-.01em;height:42px;min-width:0}
   .cat .ci{width:28px;height:28px}.cat .ci svg{width:16px;height:16px}
   .cat small{display:none}}
@@ -393,7 +393,7 @@ const io=("IntersectionObserver" in window)? new IntersectionObserver(es=>es.for
 function paint(img){ renderImg("m", img.dataset.m).then(u=>{ if(u){ img.src=u; img.onload=()=>img.classList.add("ld"); } }); }
 function hydrate(root){ root.querySelectorAll("img.md[data-m]:not([src])").forEach(i=> io? io.observe(i) : paint(i)); }
 /* юзернеймы и номера */
-const CATS=[["gifts","Подарки",IC.gift],["usernames","Юзернеймы",IC.at],["phones","Номера",IC.phone]];
+const CATS=[["gifts","Подарки",IC.gift],["usernames","Юзернеймы",IC.at]];
 const GRADS=[["#ffd60a","#ff9f0a"],["#5ef0ff","#3d8bff"],["#ff6bd6","#a35cff"],["#7cff8a","#22c3a4"],["#ff8a5c","#ff3d6e"],["#b4a1ff","#6e7bff"],["#fff27a","#9dff5c"],["#ffb3e6","#ff6b8b"]];
 function itInfo(g){ if(!g) return null;
   let k=(g.kind==="username"||g.kind==="phone")?g.kind:"", r=k?g.ref:"";
@@ -469,7 +469,7 @@ function drawCats(){ const c=$("#cats"); if(!c) return; const st=(S.me&&S.me.sta
   c.querySelectorAll(".cat").forEach(b=>b.onclick=()=>{ const k=b.dataset.cat; if(S.f.cat===k) return; haptic("light");
     S.f=Object.assign(S.f,{cat:k,col:"",models:[],backdrops:[],patterns:[],lens:[],pmin:"",pmax:"",q:""});
     if(!sortsFor(k).some(x=>x[0]===S.f.sort)) S.f.sort="price_asc";
-    const q=$("#q"); if(q) q.value=""; q&&(q.placeholder=k==="usernames"?"Поиск по юзернейму":k==="phones"?"Поиск по номеру":"Поиск");
+    const q=$("#q"); if(q) q.value=""; q&&(q.placeholder=k==="usernames"?"Поиск по юзернейму":"Поиск");
     drawCats(); drawChips(); drawFlt(); loadMarket(true); });
 }
 function vMarket(){
@@ -494,7 +494,6 @@ function drawFlt(){ const n=fcount(), b=$("#b-flt"); if(!b) return; b.classList.
 async function drawChips(){
   const c0=$("#chips"); if(!c0) return;
   if(S.f.cat!=="gifts"){
-    if(S.f.cat==="phones"){ c0.innerHTML=""; c0.style.display="none"; return; }
     c0.style.display="";
     const L=[["","Любая длина"],["3","3"],["4","4"],["5","5"],["6","6"],["7","7"],["8","8+"]];
     c0.innerHTML=L.map(([v,t])=>`<button class="chip all ${v?(S.f.lens.includes(+v)?"on":""):(!S.f.lens.length?"on":"")}" data-l="${v}">${v?t+" симв.":t}</button>`).join("");
@@ -534,7 +533,7 @@ async function loadMarket(reset){
     if(id!==S.reqId) return;
     if(reset) grid.innerHTML="";
     S.list=S.list.concat(r.items); S.next=r.next; S.total=r.total;
-    if(!S.list.length){ const ci=S.f.cat==="usernames"?IC.at:S.f.cat==="phones"?IC.phone:IC.box;
+    if(!S.list.length){ const ci=S.f.cat==="usernames"?IC.at:IC.box;
       grid.innerHTML=`<div class="empty" style="grid-column:1/-1">${ci}<b>Ничего не нашлось</b>${fcount()||S.f.q||S.f.col||S.f.lens.length?"Попробуй смягчить фильтры":"Пока никто ничего не выставил — будь первым во вкладке «Мои»"}</div>`; }
     else { grid.insertAdjacentHTML("beforeend", r.items.map(g=>card(g)).join("")); bindCards(grid); }
     more.textContent = S.next!=null ? "Загружаю ещё…" : (S.list.length>8?"Это всё — "+S.total+" шт.":"");
@@ -718,10 +717,10 @@ async function vCols(){
   }catch(e){ $("#clist").innerHTML=`<div class="empty">${esc(e.message)}</div>`; }
 }
 
-/* ---------- Мои: подарки, юзернеймы, номера ---------- */
+/* ---------- Мои: подарки и юзернеймы ---------- */
 async function invLoad(c){ if(S.invc[c]) return S.invc[c]; const r=await api("inventory", c==="gifts"?{}:{cat:c}); S.invc[c]=r.items; return r.items; }
 async function vInv(){
-  const v=$("#v-inv"), c=S.icat, T={gifts:"Мои подарки",usernames:"Мои юзернеймы",phones:"Мои номера"};
+  const v=$("#v-inv"), c=S.icat, T={gifts:"Мои подарки",usernames:"Мои юзернеймы"};
   v.innerHTML=`<h2>${T[c]}</h2><div class="cats" id="icats"></div><div class="pillrow" id="ipills"></div><div class="grid" id="igrid">${'<div class="sk" style="aspect-ratio:.72"></div>'.repeat(6)}</div>`;
   const drawIC=()=>{ const n={}; CATS.forEach(([k])=>{ if(S.invc[k]) n[k]=S.invc[k].length; }); const x=$("#icats"); if(!x) return; x.innerHTML=catPills(S.icat,n);
     x.querySelectorAll(".cat").forEach(b=>b.onclick=()=>{ if(S.icat===b.dataset.cat) return; haptic("light"); S.icat=b.dataset.cat; vInv(); }); };
@@ -731,8 +730,7 @@ async function vInv(){
     const listed=items.filter(x=>x.listed_price).length;
     $("#ipills").innerHTML=`<span class="pill">Всего: ${items.length}</span><span class="pill">В продаже: ${listed}</span>`;
     if(!items.length){ const E={gifts:[IC.box,"Улучшенные подарки из твоего профиля появятся здесь — их можно выставить на продажу"],
-        usernames:[IC.at,"NFT-юзернеймы твоего аккаунта появятся здесь — их можно выставить на продажу"],
-        phones:[IC.phone,"Анонимный номер твоего аккаунта появится здесь — его можно выставить на продажу"]}[c];
+        usernames:[IC.at,"NFT-юзернеймы твоего аккаунта появятся здесь — их можно выставить на продажу"]}[c]||[IC.box,""];
       g.outerHTML=`<div class="empty">${E[0]}<b>Здесь пока пусто</b>${E[1]}</div>`; return; }
     g.innerHTML=items.map(x=>card(x,"inv")).join(""); bindCards(g);
   }catch(e){ const g=$("#igrid"); if(g) g.outerHTML=`<div class="empty"><b>Не загрузилось</b>${esc(e.message)}</div>`; }

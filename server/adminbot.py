@@ -6361,10 +6361,10 @@ def mk_stats():
    +(SELECT count(*) FROM wipo_mrkt_items WHERE status='active'),
  'cats',json_build_object('gifts',(SELECT count(*) FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id WHERE %s),
    'usernames',(SELECT count(*) FROM wipo_mrkt_items i WHERE i.kind='username' AND %s),
-   'phones',(SELECT count(*) FROM wipo_mrkt_items i WHERE i.kind='phone' AND %s)),
+   'phones',0),
  'vol24',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales WHERE created_at>now()-interval '24 hours')::text,
  'sales24',(SELECT count(*) FROM wipo_mrkt_sales WHERE created_at>now()-interval '24 hours'),
- 'vol',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales)::text)""" % (MK_VALID, MK_VALID, MK_ITEM_VALID, MK_ITEM_VALID), {})
+ 'vol',(SELECT COALESCE(sum(price),0) FROM wipo_mrkt_sales)::text)""" % (MK_VALID, MK_VALID, MK_ITEM_VALID), {})
     return mk_cached("stats", 20, f)
 
 
@@ -6964,7 +6964,7 @@ def mk_auth(init_data):
 #  1) в базе одной транзакцией: деньги + статус объявления 'sold'/'delist' (кому отдать) + уведомления;
 #  2) передача с @mrkt_bank получателю через API. Если сервер не ответил — фоновая доставка повторяет, пока не отдаст.
 # Пока вещь на хранении, её не может трогать никто, кроме этой доставки (триггер wipo_mrkt_item_guard).
-MK_KINDS = ("username", "phone")
+MK_KINDS = ("username",)   # номера на MRKT не продаются
 MK_ITEM_COLS = """('i'||i.id)::text AS id, i.id AS iid, i.kind, i.ref, i.title, i.price::text AS price, i.seller_id::text AS seller_id,
  extract(epoch from i.created_at)::bigint AS t,
  CASE WHEN i.kind='username' THEN length(i.ref) ELSE NULL END AS len,
@@ -6992,7 +6992,7 @@ def mk_iid(v):
 
 def mk_item_ref(kind, ref):
     if kind not in MK_KINDS:
-        raise MAErr("Неизвестный тип")
+        raise MAErr("На MRKT можно продавать только подарки и юзернеймы")
     return norm_ref(kind, ref)
 
 
@@ -7399,8 +7399,10 @@ def mk_dispatch(uid, path, b):
         mk_check_rate(uid, "w", 4)
     if path == "market":
         cat = b.get("cat")
-        if cat in ("usernames", "phones"):
-            return mk_items_market(b, "username" if cat == "usernames" else "phone")
+        if cat == "usernames":
+            return mk_items_market(b, "username")
+        if cat == "phones":
+            return {"total": 0, "items": [], "next": None}
         return mk_market(b)
     if path == "collections":
         return {"items": mk_collections(), "stats": mk_stats()}
@@ -7412,8 +7414,10 @@ def mk_dispatch(uid, path, b):
         return mk_gift(uid, mk_int(b.get("id")))
     if path == "inventory":
         cat = b.get("cat")
-        if cat in ("usernames", "phones"):
-            return mk_items_inventory(uid, "username" if cat == "usernames" else "phone")
+        if cat == "usernames":
+            return mk_items_inventory(uid, "username")
+        if cat == "phones":
+            return {"items": []}
         return mk_inventory(uid)
     if path == "offers":
         return mk_offers(uid, "in" if b.get("box") == "in" else "out")
