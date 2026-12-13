@@ -416,7 +416,7 @@ function left(t){ const d=t-Date.now()/1000; if(d<=0) return "истекло"; i
 async function api(path, body={}){
   let r;
   try{ r=await fetch("api/"+path,{method:"POST",headers:{"Content-Type":"application/json","X-Init-Data":INIT},body:JSON.stringify(body)}); }
-  catch(e){ throw new Error("Нет связи — проверь интернет"); }
+  catch(e){ throw new Error("Нет связи с сервером — выключи VPN или проверь интернет"); }
   let j={}; try{ j=await r.json(); }catch(e){}
   if(r.status===401){ authGate(); throw new Error("Открой MRKT заново из бота"); }
   if(!r.ok) throw new Error(j.error||("Ошибка "+r.status));
@@ -430,7 +430,10 @@ async function busy(btn, fn){ if(btn.classList.contains("ld")) return; btn.class
 /* ---------- картинки подарков: каждая модель рисуется один раз, дальше — готовая картинка ---------- */
 const IMG={}, IMGQ={}, ANIM={};
 function loadJSON(kind,id){ if(!id) return Promise.resolve(null); const k=kind+id; if(!ANIM[k]) ANIM[k]=fetch(kind+"/"+id+".json").then(r=>r.ok?r.json():null).catch(()=>null); return ANIM[k]; }
-function waitLottie(){ return new Promise(res=>{ const f=()=>window.lottie?res(window.lottie):setTimeout(f,80); f(); }); }
+let lotBackup=false;
+function waitLottie(){ return new Promise(res=>{ let n=0; const f=()=>{ if(window.lottie) return res(window.lottie);
+    if(++n===60&&!lotBackup){ lotBackup=true; const sc=document.createElement("script"); sc.src="https://cdnjs.cloudflare.com/ajax/libs/lottie-web/5.12.2/lottie_light.min.js"; document.head.appendChild(sc); }
+    setTimeout(f,80); }; f(); }); }
 let stageBusy=Promise.resolve();
 function renderImg(kind, id, color){
   const key=kind+id+(color||""); if(IMG[key]) return Promise.resolve(IMG[key]); if(IMGQ[key]) return IMGQ[key];
