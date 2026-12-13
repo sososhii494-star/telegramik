@@ -5143,7 +5143,10 @@ WHERE pp.owner_peer_type='user' AND pp.owner_peer_id=%d AND pp.active ORDER BY p
         key = qone("SELECT backend||'|'||object_key FROM file_blobs WHERE location_key=%s" % lit("photo:%s:%s" % (pid, x["type"])))
         if not key or not key.startswith("localfs|"):
             continue
-        path = "/var/lib/telesrv/blobs/" + key.split("|", 1)[1].lstrip("/")
+        ok_ = key.split("|", 1)[1].lstrip("/")
+        if "/" not in ok_:
+            ok_ = (ok_[:2] + "/" + ok_[2:4] + "/" + ok_) if len(ok_) >= 4 else ("_/" + ok_)
+        path = "/var/lib/telesrv/blobs/" + ok_
         tmp = "/tmp/wipo-ava-%s" % secrets.token_hex(6)
         try:
             pr = subprocess.run(COMPOSE + ["cp", "server:" + path, tmp], capture_output=True, timeout=30)
@@ -6226,7 +6229,11 @@ SELECT id INTO psid FROM peer_star_gifts WHERE unique_gift_id=%(g)s AND owner_pe
 IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;
 DELETE FROM star_gift_collection_items WHERE saved_gift_id=psid;
 DELETE FROM star_gift_user_message_refs WHERE saved_gift_id=psid;
-UPDATE peer_star_gifts SET owner_peer_id=%(to)s,from_user_id=%(snd)s,msg_id=(1000000000+%(g)s)::int,upgrade_msg_id=(1000000000+%(g)s)::int,
+PERFORM pg_advisory_xact_lock(424242, ((%(to)s) %% 2000000000)::int);
+SELECT GREATEST(1500000000, COALESCE(max(msg_id),0)+1) INTO nmsg FROM peer_star_gifts
+ WHERE owner_peer_type='user' AND owner_peer_id=%(to)s AND msg_id>=1500000000;
+IF nmsg >= 2147483000 THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;
+UPDATE peer_star_gifts SET owner_peer_id=%(to)s,from_user_id=%(snd)s,msg_id=nmsg,upgrade_msg_id=nmsg,
  saved_id=0,gift_date=extract(epoch from now())::int,name_hidden=false,unsaved=false,pinned_order=0,can_transfer_at=0,can_resell_at=0
  WHERE id=psid;
 DELETE FROM star_gift_listings WHERE unique_gift_id=%(g)s;
@@ -6281,7 +6288,7 @@ def mk_int(v, name="id"):
         n_ = int(str(v).strip())
     except (TypeError, ValueError):
         raise MAErr("Неверный " + name)
-    if n_ <= 0 or n_ > 9000000000000000:
+    if n_ <= 0 or n_ > 9223372036854775807:
         raise MAErr("Неверный " + name)
     return n_
 
@@ -6507,7 +6514,7 @@ def mk_activity(uid, scope, col):
 def mk_list(uid, gid, raw):
     """новое объявление: подарок уходит на хранение аккаунту @mrkt_bank; повтор — только смена цены"""
     price = mk_price(raw)
-    mk_exec("""DECLARE ps record; was bigint; bank bigint; psid bigint; BEGIN
+    mk_exec("""DECLARE ps record; was bigint; bank bigint; psid bigint; nmsg int; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
 IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
 IF %(fz)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
@@ -6542,7 +6549,7 @@ INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) SELECT 
 
 def mk_delist(uid, gid):
     """снять с продажи: подарок возвращается с @mrkt_bank владельцу"""
-    mk_exec("""DECLARE pr bigint; bank bigint; psid bigint; BEGIN
+    mk_exec("""DECLARE pr bigint; bank bigint; psid bigint; nmsg int; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
 IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
 DELETE FROM wipo_mrkt_listings WHERE gift_id=%(g)d AND seller_id=%(u)d RETURNING price INTO pr;
@@ -6559,7 +6566,7 @@ def mk_buy(uid, gid, raw):
     price = parse_gram_nano(raw)
     fee = mk_fee_sql("pr")
     c = mk_cfg()
-    mk_exec("""DECLARE s bigint; pr bigint; psid bigint; fee bigint; col bigint; oa bigint; bank bigint; BEGIN
+    mk_exec("""DECLARE s bigint; pr bigint; psid bigint; nmsg int; fee bigint; col bigint; oa bigint; bank bigint; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
 IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
 SELECT seller_id, price INTO s, pr FROM wipo_mrkt_listings WHERE gift_id=%(g)d FOR UPDATE;
@@ -6638,7 +6645,7 @@ IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_OFFER_GONE'; END IF;
 def mk_offer_accept(uid, oid, raw):
     amount = parse_gram_nano(raw)
     c = mk_cfg()
-    mk_exec("""DECLARE g bigint; a bigint; bu bigint; s bigint; psid bigint; fee bigint; col bigint; bank bigint; BEGIN
+    mk_exec("""DECLARE g bigint; a bigint; bu bigint; s bigint; psid bigint; nmsg int; fee bigint; col bigint; bank bigint; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
 IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
 SELECT gift_id, amount, buyer_id INTO g, a, bu FROM wipo_mrkt_offers WHERE id=%(o)d AND status='active' FOR UPDATE;
@@ -6686,7 +6693,7 @@ def mk_bank_sync():
     for gid_, sid_ in [r.split("|") for r in mq("""SELECT l.gift_id||'|'||l.seller_id FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id
  WHERE NOT u.burned AND u.owner_peer_type='user' AND u.owner_peer_id=l.seller_id AND u.owner_address='' AND l.seller_id<>%d LIMIT 50""" % bid)]:
         try:
-            mk_exec("""DECLARE psid bigint; bank bigint; pr bigint; s bigint; BEGIN
+            mk_exec("""DECLARE psid bigint; nmsg int; bank bigint; pr bigint; s bigint; BEGIN
 SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
 SELECT price, seller_id INTO pr, s FROM wipo_mrkt_listings WHERE gift_id=%(g)s AND seller_id=%(s)s FOR UPDATE;
 IF NOT FOUND THEN RETURN; END IF;
@@ -7046,7 +7053,7 @@ class MKHandler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html; charset=utf-8", "no-cache")
             except OSError:
                 return self._send(200, MK_FALLBACK, "text/html; charset=utf-8")
-        m = re.match(r"^/(anim|pat)/(\d{1,18})\.json$", p)
+        m = re.match(r"^/(anim|pat)/(\d{1,19})\.json$", p)
         if m:
             key = (m.group(1), int(m.group(2)))
             raw = _ANIM_CACHE.get(key)

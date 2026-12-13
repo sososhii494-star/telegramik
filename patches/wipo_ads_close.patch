@@ -1,0 +1,70 @@
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index ed4fb0b..74d7c31 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -5365,7 +5365,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             guard let self else {
+                 return
+             }
+-            if self.context.isPremium {
++            if self.context.isPremium || !self.context.isPremium { // WipoGram: крестик прячет рекламу до перезапуска (без Premium)
+                 self.present(UndoOverlayController(presentationData: self.presentationData, content: .actionSucceeded(title: nil, text: self.presentationData.strings.ReportAd_Hidden, cancel: nil, destructive: false), elevatedLayout: false, action: { _ in
+                     return true
+                 }), in: .current)
+@@ -5379,7 +5379,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 if adOpaqueId == nil, let panelMessage = self.chatDisplayNode.adPanelMessage, let adAttribute = panelMessage.adAttribute {
+                     adOpaqueId = adAttribute.opaqueId
+                 }
+-                let _ = self.context.engine.accountData.updateAdMessagesEnabled(enabled: false).start()
+                 if let adOpaqueId {
+                     self.removeAd(opaqueId: adOpaqueId)
+                 }
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index 0ce47aa..d1ccc71 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -1007,7 +1007,7 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                 break
+             }
+         }
+-        if let displayAdPeer {
++        if let displayAdPeer, !wipoAdsHidden() { // WipoGram
+             self.adMessagesContext = context.engine.messages.adMessages(peerId: displayAdPeer, activateManually: true)
+         } else {
+             self.adMessagesContext = nil
+@@ -1919,7 +1919,7 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                         guard let self, let adMessage = self.chatPresentationInterfaceState.adMessage else {
+                             return
+                         }
+-                        if self.context.isPremium, let adAttribute = adMessage.adAttribute {
++                        if let adAttribute = adMessage.adAttribute { // WipoGram: прячем рекламу без Premium
+                             self.controllerInteraction.removeAd(adAttribute.opaqueId)
+                         } else {
+                             self.controllerInteraction.openNoAdsDemo()
+diff --git a/submodules/TelegramUI/Sources/ChatControllerRemoveAd.swift b/submodules/TelegramUI/Sources/ChatControllerRemoveAd.swift
+index 086744b..165c65b 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerRemoveAd.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerRemoveAd.swift
+@@ -8,8 +8,22 @@ import TelegramPresentationData
+ import PresentationDataUtils
+ import ChatMessageItemView
+ 
++// WipoGram: крестик на рекламе прячет её во всех чатах до перезапуска приложения
++private let wipoAdsLaunchTime: Double = Date().timeIntervalSince1970
++
++func wipoAdsHidden() -> Bool {
++    let launch = wipoAdsLaunchTime
++    return UserDefaults.standard.double(forKey: "wipo.adsHiddenAt") >= launch
++}
++
++func wipoHideAds() {
++    let launch = wipoAdsLaunchTime
++    UserDefaults.standard.set(max(launch, Date().timeIntervalSince1970), forKey: "wipo.adsHiddenAt")
++}
++
+ public extension ChatControllerImpl {
+     func removeAd(opaqueId: Data) {
++        wipoHideAds()
+         var foundItemNode: ChatMessageItemView?
+         self.chatDisplayNode.historyNode.forEachItemNode { itemNode in
+             if let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item, let adAttribute = item.message.adAttribute, adAttribute.opaqueId == opaqueId {

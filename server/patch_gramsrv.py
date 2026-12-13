@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-12c"
+WIPO_PATCH_VERSION = "2026-12-13a"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2780,4 +2780,104 @@ _wipo_sub("internal/botapi/server.go", [(
 	}
 	ok, err := h.gateway.BotAPIDeleteMessage(r.Context(), botID, chatID, messageID)""")])
 print("Bot API: модерация в группах для чат-менеджера")
+# 49. Реклама MRKT внизу каналов и групп (messages.getSponsoredMessages). Текст, ссылку и кнопку меняет админ-бот
+#     (таблица wipo_ads, обновляется у сервера раз в 30 секунд).
+open(os.path.join(root, "internal/rpc/wipo_ads.go"), "w", encoding="utf-8").write(r"""package rpc
+
+// WipoGram: one sponsored message (MRKT ad) for channels and supergroups, configured from the admin bot.
+
+import (
+	"context"
+	"crypto/sha256"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/iamxvbaba/td/tg"
+)
+
+type wipoAdConf struct {
+	On     bool
+	Title  string
+	Body   string
+	URL    string
+	Button string
+	Info   string
+}
+
+var (
+	wipoAdVal  atomic.Value // wipoAdConf
+	wipoAdOnce sync.Once
+)
+
+func wipoAdLoad() {
+	pool := wipoCardDB()
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var a wipoAdConf
+	err := pool.QueryRow(ctx, `SELECT enabled, title, body, url, button, info FROM wipo_ads WHERE id=1`).
+		Scan(&a.On, &a.Title, &a.Body, &a.URL, &a.Button, &a.Info)
+	if err != nil {
+		a = wipoAdConf{}
+	}
+	wipoAdVal.Store(a)
+}
+
+func wipoSponsoredFor(peer tg.InputPeerClass) tg.MessagesSponsoredMessagesClass {
+	wipoAdOnce.Do(func() {
+		wipoAdLoad()
+		go func() {
+			for range time.Tick(30 * time.Second) {
+				wipoAdLoad()
+			}
+		}()
+	})
+	a, _ := wipoAdVal.Load().(wipoAdConf)
+	if !a.On || a.URL == "" || a.Body == "" || a.Title == "" {
+		return &tg.MessagesSponsoredMessagesEmpty{}
+	}
+	switch peer.(type) {
+	case *tg.InputPeerChannel, *tg.InputPeerChannelFromMessage:
+	default:
+		return &tg.MessagesSponsoredMessagesEmpty{}
+	}
+	button := a.Button
+	if button == "" {
+		button = "Open"
+	}
+	sum := sha256.Sum256([]byte("wipo-ad|" + a.Title + "|" + a.Body + "|" + a.URL + "|" + button))
+	msg := tg.SponsoredMessage{
+		RandomID:   append([]byte(nil), sum[:16]...),
+		URL:        a.URL,
+		Title:      a.Title,
+		Message:    a.Body,
+		ButtonText: button,
+	}
+	if a.Info != "" {
+		msg.SetSponsorInfo(a.Info)
+	}
+	return &tg.MessagesSponsoredMessages{
+		Messages: []tg.SponsoredMessage{msg},
+		Chats:    []tg.ChatClass{},
+		Users:    []tg.UserClass{},
+	}
+}
+""")
+_wipo_sub("internal/rpc/messages_reports.go", [(
+    """func (r *Router) onMessagesGetSponsoredMessages(ctx context.Context, req *tg.MessagesGetSponsoredMessagesRequest) (tg.MessagesSponsoredMessagesClass, error) {
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return nil, internalErr()
+	}
+	return &tg.MessagesSponsoredMessagesEmpty{}, nil
+}""",
+    """func (r *Router) onMessagesGetSponsoredMessages(ctx context.Context, req *tg.MessagesGetSponsoredMessagesRequest) (tg.MessagesSponsoredMessagesClass, error) {
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return nil, internalErr()
+	}
+	return wipoSponsoredFor(req.Peer), nil // WipoGram: реклама MRKT
+}""")])
+print("реклама MRKT в каналах и группах")
 print("патч 11 декабря: применён")

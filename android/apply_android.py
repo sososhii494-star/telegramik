@@ -345,6 +345,44 @@ def patch_wallet_engine_crash():
     print("кошелёк: без встроенного TON-движка")
 
 
+def patch_ads_close():
+    # реклама MRKT: крестик прячет рекламу во всех каналах до перезапуска приложения (без Premium)
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
+    s = read(p)
+    if "WipoGram: ads hidden" in s:
+        return
+    old_hide = """    private void hideAds() {
+        if (getUserConfig().isPremium()) {
+            BulletinFactory.of(ChatActivity.this)
+                    .createAdReportedBulletin(LocaleController.getString(R.string.AdHidden))
+                    .show();
+            getMessagesController().disableAds(true);
+            removeFromSponsored(selectedObject);
+            removeMessageWithThanos(selectedObject);
+        } else {
+            showDialog(new PremiumFeatureBottomSheet(ChatActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_ADS, true));
+        }
+    }"""
+    new_hide = """    private static boolean wipoAdsHidden; // WipoGram: ads hidden until the app restarts
+
+    private void hideAds() {
+        wipoAdsHidden = true;
+        BulletinFactory.of(ChatActivity.this)
+                .createAdReportedBulletin(LocaleController.getString(R.string.AdHidden))
+                .show();
+        removeFromSponsored(selectedObject);
+        removeMessageWithThanos(selectedObject);
+    }"""
+    old_add = """        if (sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {"""
+    new_add = """        if (wipoAdsHidden || sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {"""
+    for old in (old_hide, old_add):
+        if s.count(old) != 1:
+            die("ChatActivity: реклама — шаблон найден %d раз" % s.count(old))
+    s = s.replace(old_hide, new_hide).replace(old_add, new_add)
+    write(p, s)
+    print("реклама: крестик прячет её до перезапуска")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -360,6 +398,7 @@ if __name__ == "__main__":
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
+    patch_ads_close()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
     print("готово")
