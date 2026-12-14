@@ -6980,7 +6980,7 @@ DROP_CASES = [
 UP_MULTS = (1.5, 2, 3, 5, 10)
 _DROP = {"token": "", "token_mtime": 0, "bot": {}, "url": ""}
 DROP_LOCK = threading.Lock()
-_DROP_VAL = {"t": 0, "ver": -1, "v": {}, "b": {}}
+_DROP_VAL = {"t": 0, "ver": -1, "v": {}}
 
 DROP_SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS wipo_drop_log(id bigserial PRIMARY KEY, user_id bigint NOT NULL, kind text NOT NULL, case_key text NOT NULL DEFAULT '',
@@ -7011,18 +7011,11 @@ DROP_POOL_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_pee
 # если есть и лоты, и продажи — берём меньшее; рыночная цена не выше 10× «базовой».
 # База: (цена подарка + улучшение) × коэффициент дороговизны подарка (дешёвый 10 ⭐ → ×1, 500 ⭐ → ×5, 2500 ⭐ → ×7.6) × редкость модели (до ×3).
 # Поэтому «нищий» подарок за 10 ⭐ никогда не будет стоить тысячи, а дорогие коллекции — окупные призы для дорогих кейсов.
-# ГЛАВНОЕ ПРАВИЛО: если подарок сейчас можно купить в магазине подарков и улучшить, он не может стоить дороже,
-# чем это стоит (цена подарка + улучшение) — иначе купил за 15, поставил/продал за 100. buy = эта цена или NULL.
-DROP_VALUE_SQL = """SELECT COALESCE(json_object_agg(x.mid::text, json_build_array(x.v, COALESCE(x.buy, 0))),'{}') FROM (
-SELECT q.mid, q.buy, LEAST(%(cap)d, COALESCE(q.buy, %(cap)d), GREATEST(10, COALESCE(q.manual, GREATEST(COALESCE(q.colmin, 0),
+DROP_VALUE_SQL = """SELECT COALESCE(json_object_agg(x.mid::text, x.v),'{}') FROM (
+SELECT q.mid, LEAST(%(cap)d, GREATEST(50, COALESCE(q.manual, GREATEST(COALESCE(q.colmin, 0),
   COALESCE(CASE WHEN COALESCE(q.floor, q.sales) IS NULL THEN NULL ELSE LEAST(COALESCE(LEAST(q.floor, q.sales), q.floor, q.sales), q.base * 10) END,
   q.base, 500)))))::bigint AS v FROM (
 SELECT m.id AS mid,
-  (SELECT (r.stars + cr.upgrade_stars) FROM star_gift_collectible_revisions cr
-     JOIN star_gift_catalog c ON c.gift_id=cr.gift_id AND c.collectible_revision_id=cr.id AND c.enabled
-     JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
-     WHERE cr.id=m.collectible_revision_id AND cr.status='published' AND cr.issued < cr.supply_total
-       AND NOT r.sold_out AND NOT r.auction AND (NOT r.limited OR c.availability_remains > 0)) AS buy,
   (SELECT cp.stars FROM wipo_drop_col_prices cp JOIN star_gift_collectible_revisions cr ON cr.id=m.collectible_revision_id
      JOIN star_gift_catalog c ON c.gift_id=cr.gift_id JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
      WHERE cp.title=lower(trim(r.title))) AS colmin,
@@ -7153,21 +7146,15 @@ def drop_values(model_ids):
     """цены моделей в звёздах (кэш 2 мин); потолок — DROP_VALUE_CAP"""
     now = time.time()
     if now - _DROP_VAL["t"] > 120 or _DROP_VAL["ver"] != _MK["ver"]:
-        _DROP_VAL.update(t=now, ver=_MK["ver"], v={}, b={})
+        _DROP_VAL.update(t=now, ver=_MK["ver"], v={})
     need = sorted({int(x) for x in model_ids if x} - set(_DROP_VAL["v"]))
     cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
     for i in range(0, len(need), 800):
         part = need[i:i + 800]
         got = mjson(DROP_VALUE_SQL % {"valid": MK_VALID, "cap": cap, "ids": "ARRAY[%s]::bigint[]" % ",".join(str(x) for x in part)}, {}) or {}
         for k, v in got.items():
-            _DROP_VAL["v"][int(k)] = int(v[0])
-            _DROP_VAL["b"][int(k)] = int(v[1] or 0)
+            _DROP_VAL["v"][int(k)] = int(v)
     return {int(m): _DROP_VAL["v"].get(int(m), 500) for m in model_ids if m}
-
-
-def drop_buycap(model_id):
-    """сколько стоит получить такой подарок в магазине (подарок + улучшение); 0 — купить нельзя"""
-    return int(_DROP_VAL.get("b", {}).get(int(model_id), 0))
 
 
 DROP_GIFT_COLS = MK_GIFT_COLS + ", u.backdrop_attribute_id::text AS backdrop_id"
@@ -7184,11 +7171,7 @@ def _is_black(g):
 def gift_value(model_value, g):
     """цена конкретного подарка: цена модели × фон (чёрный дороже), не выше потолка"""
     v = int(model_value) * (BLACK_MULT if _is_black(g) else 1)
-    v = min(int(drop_cfg().get("cap") or DROP_VALUE_CAP), round(v))
-    buy = drop_buycap(g.get("model_id") or 0)
-    if buy:                       # можно купить в магазине — даже чёрный фон не дороже цены покупки
-        v = min(v, buy)
-    return int(v)
+    return int(min(int(drop_cfg().get("cap") or DROP_VALUE_CAP), round(v)))
 
 
 def drop_pool(fresh=False):
