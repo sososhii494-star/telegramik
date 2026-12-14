@@ -6962,7 +6962,7 @@ def mk_notifier():
 DROP_DIR = "/root/wipo-drop"
 DROP_LISTEN = ("127.0.0.1", 2640)
 DROP_TOKEN_FILE = "/opt/wipobot/drop_token"
-DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
+DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "odds_v4": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
                 "sell_bp": 9000, "cap": 40000}
 DROP_VALUE_CAP = 40000
 # кейсы: ключ, название, цена в звёздах, цвет
@@ -7056,6 +7056,11 @@ def drop_cfg():
         c["up_edge_bp"] = min(int(c["up_edge_bp"]), 8500)
         c["sell_bp"] = min(int(c.get("sell_bp") or 9000), 8500)
         c["odds_v3"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v4"):
+        # апгрейд ещё чуть строже (один раз): в среднем возвращает не больше 80% ставки
+        c["up_edge_bp"] = min(int(c["up_edge_bp"]), 8000)
+        c["odds_v4"] = True
         drop_save_cfg(c)
     return c
 
@@ -7743,17 +7748,18 @@ def _stake_value(uid, st):
     raise MAErr("Выбери ставку")
 
 
-UP_PRICE_KNEE = 3000      # до этой цены подарок в апгрейде стоит как обычно
-UP_PRICE_POW = 0.62       # дороже — цена «сжимается»: 10 000 → ~6 300, 20 000 → ~9 700, 50 000 → ~17 200
+UP_PRICE_KNEE = 2000      # до этой цены подарок в апгрейде стоит 90% обычной
+UP_PRICE_POW = 0.58       # дороже — цена «сжимается»: 5 000 → ~3 060, 20 000 → ~6 840, 50 000 → ~11 650
+UP_PRICE_K = 0.9
 
 
 def up_price(v):
     """цена подарка именно в апгрейде (и для ставки, и для цели — одинаково, чтобы не было перекоса):
     дешёвые как есть, дорогие в 2–3 раза дешевле, порядок цен сохраняется"""
     v = int(v)
-    if v <= UP_PRICE_KNEE:
-        return v
-    return int(round(UP_PRICE_KNEE * (v / UP_PRICE_KNEE) ** UP_PRICE_POW))
+    if v > UP_PRICE_KNEE:
+        v = UP_PRICE_KNEE * (v / UP_PRICE_KNEE) ** UP_PRICE_POW
+    return max(10, int(round(v * UP_PRICE_K)))
 
 
 def _stake_max():
@@ -7761,7 +7767,7 @@ def _stake_max():
     return int(up_price(int(drop_cfg().get("cap") or DROP_VALUE_CAP)) / 1.25)
 
 
-UP_CHANCE_MAX = 0.8        # даже самый «близкий» апгрейд — не больше 80%: проигрыши бывают всегда
+UP_CHANCE_MAX = 0.75       # даже самый «близкий» апгрейд — не больше 75%: проигрыши бывают всегда
 
 
 def _up_chance(sv, tv):
@@ -7778,9 +7784,10 @@ def drop_targets(uid, b):
     mult = min(UP_MULTS, key=lambda m: abs(m - mult))
     want = sv * mult
     out = []
+    lo_x, hi_x = max(1.2, mult * 0.8), min(12.0, mult * 1.3)
     for m in _pool_models(drop_pool()):
         v = up_price(m["stars"])
-        if v < sv * 1.2 or v > sv * 12:
+        if v < sv * lo_x or v > sv * hi_x:
             continue
         g = dict(m["gift"])
         g.update(value=v, left=m["left"], x=round(v / sv, 2), chance=round(_up_chance(sv, v) * 100, 2), d=abs(math.log(v / want)))
