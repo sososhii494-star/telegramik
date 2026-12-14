@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-14c"
+WIPO_PATCH_VERSION = "2026-12-14d"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -3145,3 +3145,17 @@ _wipo_sub("internal/app/bots/botfather.go", [
      "/cancel - cancel the current operation\n/help - show this message`"),
 ])
 print("BotFather: /api выдаёт api_id и api_hash")
+
+# 40. Пункт «Платные сообщения» в настройках группы на iPhone/Android: приложения показывают его,
+#     только если сервер говорит paid_messages_available. Сервер ставил флаг лишь когда цена УЖЕ задана —
+#     включить было неоткуда. Теперь флаг есть у каждой супергруппы (как в Telegram).
+_wipo_sub("internal/rpc/convert_channels_core.go", [(
+    "\tif ch.SendPaidMessagesStars > 0 || ch.BroadcastMessagesAllowed {\n"
+    "\t\tfull.SetPaidMessagesAvailable(true)\n"
+    "\t\tfull.SetSendPaidMessagesStars(ch.SendPaidMessagesStars)\n\t}\n",
+    "\tif ch.SendPaidMessagesStars > 0 || ch.BroadcastMessagesAllowed {\n"
+    "\t\tfull.SetPaidMessagesAvailable(true)\n"
+    "\t\tfull.SetSendPaidMessagesStars(ch.SendPaidMessagesStars)\n"
+    "\t} else if ch.Megagroup && !ch.Broadcast && !ch.Monoforum { // WipoGram: группы — можно включить\n"
+    "\t\tfull.SetPaidMessagesAvailable(true)\n\t}\n")])
+print("платные сообщения: пункт виден в настройках групп")
