@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-14d"
+WIPO_PATCH_VERSION = "2026-12-14e"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -3159,3 +3159,81 @@ _wipo_sub("internal/rpc/convert_channels_core.go", [(
     "\t} else if ch.Megagroup && !ch.Broadcast && !ch.Monoforum { // WipoGram: группы — можно включить\n"
     "\t\tfull.SetPaidMessagesAvailable(true)\n\t}\n")])
 print("платные сообщения: пункт виден в настройках групп")
+
+# 41. Админ-выдача NFT с КРАФТ-моделью (Uncommon/Rare/Epic/Legendary, как у скрафченных в Telegram) и крафт-фоном.
+#     Раньше сервер принимал для выдачи только обычные модели. Теперь админ может явно выбрать крафт-модель:
+#     NFT выдаётся помеченным «скрафченным» (crafted), как результат настоящего крафта. Обычные улучшения не меняются.
+_wipo_sub("internal/store/postgres/star_gift_upgrade.go", [(
+    "\t\t\tif revision.Issued >= revision.SupplyTotal {\n"
+    "\t\t\t\treturn domain.ErrStarGiftCollectibleSoldOut\n\t\t\t}\n"
+    "\t\t\tmodelID, err := resolveCollectibleAttribute(ctx, tx, \"star_gift_collectible_models\", revision.ID, req.ModelAttributeID)\n",
+    "\t\t\tif revision.Issued >= revision.SupplyTotal {\n"
+    "\t\t\t\treturn domain.ErrStarGiftCollectibleSoldOut\n\t\t\t}\n"
+    "\t\t\twipoCrafted, err := wipoIsCraftedModel(ctx, tx, revision.ID, req.ModelAttributeID)\n"
+    "\t\t\tif err != nil {\n\t\t\t\treturn err\n\t\t\t}\n"
+    "\t\t\tvar modelID int64\n"
+    "\t\t\tif wipoCrafted { // WipoGram: админ выдаёт крафт-модель\n"
+    "\t\t\t\tmodelID = req.ModelAttributeID\n"
+    "\t\t\t} else {\n"
+    "\t\t\t\tmodelID, err = resolveCollectibleAttribute(ctx, tx, \"star_gift_collectible_models\", revision.ID, req.ModelAttributeID)\n"
+    "\t\t\t}\n"),
+  (
+    "\t\t\tbackdropID, err := resolveCollectibleAttribute(ctx, tx, \"star_gift_collectible_backdrops\", revision.ID, req.BackdropAttributeID)\n"
+    "\t\t\tif err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\n"
+    "\t\t\tvar craftable bool\n",
+    "\t\t\tbackdropID, err := wipoAdminBackdrop(ctx, tx, revision.ID, req.BackdropAttributeID)\n"
+    "\t\t\tif err != nil {\n\t\t\t\treturn err\n\t\t\t}\n\n"
+    "\t\t\tvar craftable bool\n"),
+  (
+    "\t\t\tcraftChancePermille, canCraftAt := 0, 0\n"
+    "\t\t\tif craftable {\n",
+    "\t\t\tcraftChancePermille, canCraftAt := 0, 0\n"
+    "\t\t\tif craftable && !wipoCrafted { // скрафченный NFT повторно не крафтится (как в Telegram)\n"),
+  (
+    "\t\t\tif _, err := tx.Exec(ctx, `UPDATE star_gift_collectible_revisions SET issued=issued+1 WHERE id=$1`, revision.ID); err != nil {\n"
+    "\t\t\t\treturn fmt.Errorf(\"increment admin collectible issuance: %w\", err)\n\t\t\t}\n",
+    "\t\t\tif _, err := tx.Exec(ctx, `UPDATE star_gift_collectible_revisions SET issued=issued+1 WHERE id=$1`, revision.ID); err != nil {\n"
+    "\t\t\t\treturn fmt.Errorf(\"increment admin collectible issuance: %w\", err)\n\t\t\t}\n"
+    "\t\t\tif wipoCrafted {\n"
+    "\t\t\t\tif _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET crafted=true,craft_chance_permille=0 WHERE id=$1`, uniqueID); err != nil {\n"
+    "\t\t\t\t\treturn fmt.Errorf(\"mark admin crafted star gift: %w\", err)\n\t\t\t\t}\n"
+    "\t\t\t}\n"),
+])
+open(os.path.join(root, "internal/store/postgres/wipo_admin_crafted.go"), "w", encoding="utf-8").write("""package postgres
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// wipoIsCraftedModel: явно выбранная админом модель — крафт-модель этого пула (любая редкость craft-модели).
+func wipoIsCraftedModel(ctx context.Context, tx pgx.Tx, revisionID, modelID int64) (bool, error) {
+	if modelID <= 0 {
+		return false, nil
+	}
+	var ok bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM star_gift_collectible_models
+WHERE id=$1 AND collectible_revision_id=$2 AND crafted)`, modelID, revisionID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("validate crafted collectible model: %w", err)
+	}
+	return ok, nil
+}
+
+// wipoAdminBackdrop: как resolveCollectibleAttribute, но админ может явно выбрать и крафт-фон («Crafted Gradient …»).
+func wipoAdminBackdrop(ctx context.Context, tx pgx.Tx, revisionID, explicitID int64) (int64, error) {
+	if explicitID > 0 {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM star_gift_collectible_backdrops
+WHERE id=$1 AND collectible_revision_id=$2 AND name LIKE 'Crafted Gradient %')`, explicitID, revisionID).Scan(&ok); err != nil {
+			return 0, fmt.Errorf("validate crafted collectible backdrop: %w", err)
+		}
+		if ok {
+			return explicitID, nil
+		}
+	}
+	return resolveCollectibleAttribute(ctx, tx, "star_gift_collectible_backdrops", revisionID, explicitID)
+}
+""")
+print("админ-выдача крафт-моделей")
