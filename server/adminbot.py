@@ -2520,19 +2520,22 @@ COMMIT;""" % {"n": n_, "w": where})
     # --- WipoDrop ---
     if a == "dp":
         return drop_admin(chat_id, mid)
+    if a == "dpc":
+        if args:
+            return drop_set_cap(chat_id, args[0], mid)
+        return drop_ask_cap(chat_id, mid)
+    if a == "dpp":
+        return drop_prices_admin(chat_id, mid)
     if a == "dpn":
         threading.Thread(target=drop_restock, kwargs={"limit": 40}, daemon=True).start()
         return drop_admin(chat_id, mid, "Пополнение запущено — нажми «Обновить» через минуту.")
-    if a in ("dpo", "dpr", "dpu", "dpa", "dps", "dpc"):
+    if a in ("dpo", "dpr", "dpu", "dpa", "dps"):
         c = drop_cfg()
         if a == "dpa":
             c["autostock"] = not c.get("autostock", True)
         elif a == "dps":
             seq = [8000, 8500, 9000, 9500]
             c["sell_bp"] = seq[(seq.index(int(c.get("sell_bp") or 9000)) + 1) % len(seq)] if int(c.get("sell_bp") or 9000) in seq else 9000
-        elif a == "dpc":
-            seq = [20000, 30000, 40000, 60000, 100000]
-            c["cap"] = seq[(seq.index(int(c.get("cap") or 40000)) + 1) % len(seq)] if int(c.get("cap") or 40000) in seq else 40000
         if a == "dpo":
             c["on"] = not c["on"]
         elif a == "dpr":
@@ -3437,6 +3440,10 @@ def on_input(chat_id, msg, p):
     uid = p.get("uid")
     if kind == "shop_field":
         return shop_input(chat_id, p, text)
+    if kind == "drop_cap":
+        return drop_set_cap(chat_id, text)
+    if kind == "drop_colprice":
+        return drop_set_colprice(chat_id, text)
     if kind in ("ma_field", "ma_emoji"):
         return ma_input(chat_id, msg, p, text)
 
@@ -6982,6 +6989,8 @@ CREATE TABLE IF NOT EXISTS wipo_drop_log(id bigserial PRIMARY KEY, user_id bigin
 CREATE INDEX IF NOT EXISTS wipo_drop_log_user ON wipo_drop_log(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS wipo_drop_log_live ON wipo_drop_log(id DESC) WHERE win;
 CREATE TABLE IF NOT EXISTS wipo_drop_prices(model_id bigint PRIMARY KEY, stars bigint NOT NULL CHECK (stars > 0));
+CREATE TABLE IF NOT EXISTS wipo_drop_col_prices(title text PRIMARY KEY, stars bigint NOT NULL CHECK (stars > 0));
+INSERT INTO wipo_drop_col_prices(title, stars) VALUES ('scared cat', 900) ON CONFLICT DO NOTHING;
 ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'done';
 ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS tries int NOT NULL DEFAULT 0;
 ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS err text NOT NULL DEFAULT '';
@@ -7002,10 +7011,13 @@ DROP_POOL_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_pee
 # База: (цена подарка + улучшение) × коэффициент дороговизны подарка (дешёвый 10 ⭐ → ×1, 500 ⭐ → ×5, 2500 ⭐ → ×7.6) × редкость модели (до ×3).
 # Поэтому «нищий» подарок за 10 ⭐ никогда не будет стоить тысячи, а дорогие коллекции — окупные призы для дорогих кейсов.
 DROP_VALUE_SQL = """SELECT COALESCE(json_object_agg(x.mid::text, x.v),'{}') FROM (
-SELECT q.mid, LEAST(%(cap)d, GREATEST(50, COALESCE(q.manual,
-  CASE WHEN COALESCE(q.floor, q.sales) IS NULL THEN NULL ELSE LEAST(COALESCE(LEAST(q.floor, q.sales), q.floor, q.sales), q.base * 10) END,
-  q.base, 500)))::bigint AS v FROM (
+SELECT q.mid, LEAST(%(cap)d, GREATEST(50, COALESCE(q.manual, GREATEST(COALESCE(q.colmin, 0),
+  COALESCE(CASE WHEN COALESCE(q.floor, q.sales) IS NULL THEN NULL ELSE LEAST(COALESCE(LEAST(q.floor, q.sales), q.floor, q.sales), q.base * 10) END,
+  q.base, 500)))))::bigint AS v FROM (
 SELECT m.id AS mid,
+  (SELECT cp.stars FROM wipo_drop_col_prices cp JOIN star_gift_collectible_revisions cr ON cr.id=m.collectible_revision_id
+     JOIN star_gift_catalog c ON c.gift_id=cr.gift_id JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+     WHERE cp.title=lower(trim(r.title))) AS colmin,
   (SELECT stars FROM wipo_drop_prices dp WHERE dp.model_id=m.id) AS manual,
   (SELECT min(l.price)/10000000 FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id
      WHERE u.model_attribute_id=m.id AND l.created_at < now()-interval '6 hours' AND %(valid)s) AS floor,
@@ -7036,8 +7048,8 @@ def drop_cfg():
 
 def drop_save_cfg(c):
     with LOCK:
-        STATEDATA["drop"] = {k: c[k] for k in DROP_DEFAULT}
-    save_state()
+        STATEDATA["drop"] = {k: c[k] for k in DROP_DEFAULT if k in c}
+        save_state(STATEDATA)
 
 
 def drop_token():
@@ -7190,12 +7202,17 @@ def _solve_probs(vals, target):
 
 def _case_range(price):
     cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
-    return price * 0.1, min(cap, price * 4)
+    return price * 0.2, min(cap, price * 4)
 
 
-def _pick_models(models, price, used_cols, n=8, prefer=()):
-    """до n моделей разных коллекций, равномерно по цене.
-    Обязательно 3 «окупных» — дороже цены кейса (лучше всего от ×1.2 до ×3), остальные — дешевле."""
+DROP_CASE_NFT = 20       # сколько разных NFT в каждом кейсе
+DROP_CASE_UP = 6         # из них «окупных» — дороже цены кейса
+
+
+def _pick_models(models, price, used_cols, n=DROP_CASE_NFT, prefer=()):
+    """до n моделей, подходящих кейсу по цене (от 20% цены до ×4, не выше потолка).
+    Обязательно до DROP_CASE_UP «окупных» — дороже цены кейса (лучше от ×1.2 до ×3); остальные равномерно по цене.
+    Сначала разные коллекции, потом другие модели тех же коллекций."""
     lo, hi = _case_range(price)
     cands = [m for m in models if lo <= m["stars"] <= hi]
     if not cands:
@@ -7204,29 +7221,39 @@ def _pick_models(models, price, used_cols, n=8, prefer=()):
     rnd.shuffle(cands)
     key = lambda m: (used_cols.get(m["col"], 0), 0 if m["model_id"] in prefer else 1)
     cands.sort(key=key)
-    pick, cols = [], set()
+    pick, ids, cols = [], set(), {}
 
-    def take(pool, k):
+    def take(pool, k, per_col):
         for m in pool:
             if k <= 0:
                 break
-            if m["col"] in cols or m in pick:
+            if m["model_id"] in ids or cols.get(m["col"], 0) >= per_col:
                 continue
             pick.append(m)
-            cols.add(m["col"])
+            ids.add(m["model_id"])
+            cols[m["col"]] = cols.get(m["col"], 0) + 1
             k -= 1
-    up = [m for m in cands if m["stars"] > price * 1.05]
-    up.sort(key=lambda m: (0 if price * 1.2 <= m["stars"] <= price * 3 else 1,) + key(m))
-    take(up, 3)
-    low = [m for m in cands if m["stars"] <= price * 1.05]
-    rest = sorted(low, key=lambda m: m["stars"])
-    if len(rest) > n - len(pick):              # дешёвые — равномерно по цене
-        k = n - len(pick)
-        spread = [rest[round(i * (len(rest) - 1) / max(1, k * 2 - 1))] for i in range(k * 2)]
-        take(spread + low, k)
-    else:
-        take(rest, n - len(pick))
-    take(cands, n - len(pick))
+        return k
+
+    up = sorted([m for m in cands if m["stars"] > price * 1.05],
+                key=lambda m: (0 if price * 1.2 <= m["stars"] <= price * 3 else 1,) + key(m))
+    low = sorted([m for m in cands if m["stars"] <= price * 1.05], key=lambda m: m["stars"])
+    n_up = min(DROP_CASE_UP, len(up))
+    for per in (1, 2, 99):
+        if take(up, n_up - len(pick), per) <= 0:
+            break
+    need = n - len(pick)
+    if need > 0 and low:
+        # равномерно по цене: дешёвые делим на need «корзин» и берём по модели из каждой
+        buckets = [low[round(i * len(low) / need):round((i + 1) * len(low) / need)] for i in range(need)]
+        for per in (1, 2, 99):
+            for bk in buckets:
+                if len(pick) >= n:
+                    break
+                if bk and not any(m["model_id"] in ids for m in bk):
+                    take(sorted(bk, key=key), 1, per)
+        take(low, n - len(pick), 99)
+    take(sorted(up, key=key), n - len(pick), 99)
     pick.sort(key=lambda m: m["stars"])
     return pick[:n]
 
@@ -7253,7 +7280,8 @@ def _drop_cases_all():
             for e, p in zip(entries, probs):
                 e["p"] = p
             entries.sort(key=lambda e: -e["stars"])
-            out[key] = {"key": key, "name": name, "price": price, "gram": str(price * 10 ** 9 // int(c["rate"])), "color": color,
+            sig = hashlib.sha1(json.dumps([[e["type"], e.get("model_id"), e["stars"], round(e["p"], 6)] for e in entries]).encode()).hexdigest()[:16]
+            out[key] = {"sig": sig, "key": key, "name": name, "price": price, "gram": str(price * 10 ** 9 // int(c["rate"])), "color": color,
                         "ok": ok, "items": entries, "hot": price >= 10000}
         return out
     return mk_cached(("drop_cases_all",), 30, f)
@@ -7293,16 +7321,18 @@ def drop_catalog():
 
 
 def drop_stock_plan():
-    """какие модели должны лежать на @mrkt_bank: по 8 на кейс + «лестница» цен для апгрейда"""
+    """какие модели должны лежать на @mrkt_bank: по DROP_CASE_NFT на кейс + «лестница» цен для апгрейда"""
     cat = drop_catalog()
     if not cat:
         return {}
     want, used = {}, {}
     have = {m["model_id"] for m in _pool_models(drop_pool())}
     for key, name, price, color in DROP_CASES:
-        for m in _pick_models(cat, price, used, 8, have):    # то, что уже лежит в хранилище, — в первую очередь
+        pk = _pick_models(cat, price, used, DROP_CASE_NFT, have)    # то, что уже лежит в хранилище, — в первую очередь
+        for i, m in enumerate(pk):
             used[m["col"]] = used.get(m["col"], 0) + 1
-            want[m["model_id"]] = max(want.get(m["model_id"], 0), 2)
+            # дешёвые выпадают чаще — их держим по 3, дорогие по 1–2
+            want[m["model_id"]] = max(want.get(m["model_id"], 0), 3 if i < len(pk) // 2 else 2 if m["stars"] <= price else 1)
     # лестница для апгрейда: 30 ступеней цен от 150 до потолка
     cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
     steps = [150 * (cap / 150) ** (i / 29) for i in range(30)]
@@ -7316,7 +7346,13 @@ def drop_stock_plan():
 _STOCK_LOCK = threading.Lock()
 
 
-def drop_restock(limit=12):
+def drop_restock_soon():
+    """после выигрыша NFT — сразу довыпустить его замену в фоне, чтобы кейс не серел"""
+    if drop_cfg().get("autostock", True):
+        threading.Thread(target=drop_restock, kwargs={"limit": 6}, daemon=True).start()
+
+
+def drop_restock(limit=20):
     """выпускает недостающее на @mrkt_bank (не больше limit за раз)"""
     if not _STOCK_LOCK.acquire(blocking=False):
         return 0
@@ -7370,7 +7406,11 @@ def _drop_restock(limit):
         body = {"user_id": int(bank), "gift_id": int(m["col"]), "upgrade": True, "model_attribute_id": int(mid),
                 "backdrop_attribute_id": 0, "pattern_attribute_id": 0, "message": "WipoDrop: пополнение призов"}
         meta = dict(cmd_meta("give"), command_id="wipo-stock-%s-%s" % (mid, secrets.token_hex(8)))
-        st, res = admin("POST", "/v1/gifts/give", dict(meta, **body))
+        try:
+            st, res = admin("POST", "/v1/gifts/give", dict(meta, **body))
+        except Exception as e:  # noqa: BLE001 — один сбой не останавливает пополнение остальных
+            log("drop restock %s:" % mid, repr(e)[:160])
+            continue
         ok = admin_ok(st, res)
         if not ok and _give_hidden_fix(body, admin_err(st, res)):
             try:
@@ -7438,12 +7478,21 @@ def _take_sql(gid, uid, bank):
             % (int(gid), DROP_POOL_T.format(u="u", bank=bank))) + mk_move_sql(int(gid), bank, uid, bank)
 
 
-def drop_open(uid, key, cur):
+DROP_CHANGED = "Призы в кейсе обновились — посмотри новый список и открой ещё раз. Звёзды не списаны"
+
+
+def drop_open(uid, key, cur, sig=""):
     bank = _drop_check(uid)
     with DROP_LOCK, _game_lock(uid):
         case = drop_case_build(key)
         if not case["ok"]:
             raise MAErr("Кейс пополняется — загляни через пару минут")
+        if sig and sig != case["sig"]:          # игрок видел другой список призов — не крутим, пусть посмотрит актуальный
+            raise MAErr(DROP_CHANGED)
+        cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
+        if any(e["stars"] > cap for e in case["items"]):
+            mk_bump()
+            raise MAErr(DROP_CHANGED)
         cost = _drop_cost(case["price"], cur)
         seed = _seed_row(uid)
         nonce = int(seed["nonce"])
@@ -7459,9 +7508,9 @@ def drop_open(uid, key, cur):
         gift_id, info = None, {"name": case["name"], "p": round(pick["p"], 6)}
         if pick["type"] == "nft":
             g = _pool_gift_for(pick["model_id"], (pick.get("gift") or {}).get("id"))
-            if not g:
+            if not g or int(g["value"]) != int(pick["stars"]):    # приз ровно тот и по той цене, что в списке
                 mk_bump()
-                raise MAErr("Призы обновились — открой ещё раз, звёзды не списаны")
+                raise MAErr(DROP_CHANGED)
             gift_id = int(g["id"])
             body += _take_sql(gift_id, uid, bank)
             info.update(_prize_info(g, {"num": g.get("num")}))
@@ -7475,6 +7524,8 @@ def drop_open(uid, key, cur):
         bal = _drop_tx(body, uid)
         _seed_used(uid)
     mk_bump()
+    if gift_id:
+        drop_restock_soon()
     prize = dict(pick)
     lid = None
     if gift_id:
@@ -7673,7 +7724,7 @@ def drop_targets(uid, b):
     out = []
     for m in _pool_models(drop_pool()):
         v = m["stars"]
-        if v < sv * 1.2 or v > sv * 25:
+        if v < sv * 1.2 or v > sv * 12:
             continue
         g = dict(m["gift"])
         g.update(value=v, left=m["left"], x=round(v / sv, 2), chance=round(_up_chance(sv, v) * 100, 2), d=abs(math.log(v / want)))
@@ -7693,10 +7744,16 @@ def drop_upgrade(uid, b):
         if not tg_:
             raise MAErr("Этот подарок уже забрали — выбери другую цель")
         tv = int(tg_["value"])
+        seen = b.get("tv")
+        if seen not in (None, "") and str(seen).isdigit() and int(seen) != tv:
+            raise MAErr("Цена цели обновилась — проверь шанс и нажми ещё раз")
+        if tv > int(drop_cfg().get("cap") or DROP_VALUE_CAP):
+            mk_bump()
+            raise MAErr("Цена цели обновилась — проверь шанс и нажми ещё раз")
         if tv < sv * 1.2:
             raise MAErr("Цель должна стоить хотя бы в 1.2 раза больше ставки")
-        if tv > sv * 25:
-            raise MAErr("Слишком большой разрыв — максимум ×25")
+        if tv > sv * 12:
+            raise MAErr("Слишком большой разрыв — максимум ×12. Увеличь ставку")
         chance = _up_chance(sv, tv)
         seed = _seed_row(uid)
         nonce = int(seed["nonce"])
@@ -7723,6 +7780,8 @@ def drop_upgrade(uid, b):
         bal = _drop_tx(body, uid)
         _seed_used(uid)
     mk_bump()
+    if win:
+        drop_restock_soon()
     lid = mone("SELECT max(id) FROM wipo_drop_log WHERE user_id=%d AND kind='upgrade' AND nonce=%d" % (uid, nonce)) if win else ""
     out = {"win": win, "roll": roll, "chance": chance, "nonce": nonce, "target": dict(tg_, id=str(tg_["id"])), "value": tv,
            "stake_value": sv, "log_id": str(lid or ""), "sell": _sell_price(tv) if win else 0}
@@ -7804,7 +7863,7 @@ def drop_dispatch(uid, path, b):
     if path == "fair":
         return _fair_info(_seed_row(uid))
     if path == "open":
-        return drop_open(uid, str(b.get("key") or ""), str(b.get("cur") or "stars"))
+        return drop_open(uid, str(b.get("key") or ""), str(b.get("cur") or "stars"), str(b.get("sig") or "")[:32])
     if path == "upgrade":
         return drop_upgrade(uid, b)
     if path == "sell":
@@ -8519,7 +8578,7 @@ def drop_keeper():
             drop_settle_all()
             if time.time() - _DROP.get("stock_t", 0) > 55:
                 _DROP["stock_t"] = time.time()
-                drop_restock()
+                drop_restock(40)
         except Exception as e:  # noqa: BLE001
             log("drop keeper:", repr(e))
         time.sleep(30)
@@ -8539,6 +8598,73 @@ def start_drop():
         log("drop: порт %d занят: %r" % (DROP_LISTEN[1], e))
     for fn in (drop_keeper, drop_bot_loop):
         threading.Thread(target=fn, daemon=True).start()
+
+
+DROP_CAP_MIN, DROP_CAP_MAX = 1000, 1000000
+
+
+def drop_ask_cap(chat_id, message_id=None):
+    PENDING[chat_id] = {"kind": "drop_cap"}
+    cur = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
+    screen(chat_id, ("%s<b>Потолок цены подарка в WipoDrop</b>\n\nСейчас: <b>%s ⭐</b>\n\n"
+                     "Ни один подарок в кейсах и апгрейде не будет стоить дороже. Нажми кнопку или напиши любое число от %s до %s.\n\n"
+                     "Чтобы в кейсе были окупные призы, потолок должен быть выше его цены: самый дорогой кейс стоит %s ⭐.") % (
+        em("msg.ask"), "{:,}".format(cur).replace(",", " "), "{:,}".format(DROP_CAP_MIN).replace(",", " "),
+        "{:,}".format(DROP_CAP_MAX).replace(",", " "), "{:,}".format(max(p for _, _, p, _ in DROP_CASES)).replace(",", " ")),
+        kb([btn("{:,}".format(v).replace(",", " "), "dpc:%d" % v) for v in (20000, 40000, 60000)],
+           [btn("{:,}".format(v).replace(",", " "), "dpc:%d" % v) for v in (80000, 100000, 150000)],
+           [back("dp")]), message_id)
+
+
+def drop_set_cap(chat_id, raw, message_id=None):
+    raw = re.sub(r"[\s_.,]", "", str(raw))
+    if not raw.isdigit() or not DROP_CAP_MIN <= int(raw) <= DROP_CAP_MAX:
+        PENDING[chat_id] = {"kind": "drop_cap"}
+        return done(chat_id, "Нужно число от %s до %s." % ("{:,}".format(DROP_CAP_MIN).replace(",", " "), "{:,}".format(DROP_CAP_MAX).replace(",", " ")),
+                    kb([back("dp")]), ok=False)
+    PENDING.pop(chat_id, None)
+    c = drop_cfg()
+    c["cap"] = int(raw)
+    drop_save_cfg(c)
+    _DROP_VAL.update(t=0, v={})
+    mk_bump()
+    grey = [n for _, n, p, _ in DROP_CASES if p >= c["cap"]]
+    note = "Потолок: <b>%s ⭐</b> — цены пересчитаны, кейсы и апгрейд обновились." % "{:,}".format(c["cap"]).replace(",", " ")
+    if grey:
+        note += "\nКейсы не дешевле потолка (%s) будут «пополняться»: в них не может быть окупных призов." % esc(", ".join(grey))
+    return drop_admin(chat_id, None if not message_id else message_id, note)
+
+
+def drop_prices_admin(chat_id, message_id=None, note=""):
+    PENDING[chat_id] = {"kind": "drop_colprice"}
+    rows = mjson("SELECT COALESCE(json_agg(x ORDER BY x.title),'[]') FROM (SELECT title, stars FROM wipo_drop_col_prices) x", []) or []
+    lst = "\n".join("• %s — от <b>%s ⭐</b>" % (esc(r["title"].title()), "{:,}".format(int(r["stars"])).replace(",", " ")) for r in rows) or "пока нет"
+    screen(chat_id, ("%s<b>Минимальные цены коллекций</b>%s\n\n%s\n\n"
+                     "Ни одна модель этой коллекции в кейсах и апгрейде не будет стоить дешевле — "
+                     "например, «Scared Cat» не выпадет при ставке 50 ⭐.\n\n"
+                     "Напиши <code>Название | цена</code>, например <code>Scared Cat | 900</code>.\n"
+                     "Убрать: <code>Scared Cat | 0</code>.") % (em("msg.ask"), ("\n\n" + note) if note else "", lst),
+           kb([back("dp")]), message_id)
+
+
+def drop_set_colprice(chat_id, text):
+    parts = [x.strip() for x in str(text).split("|")]
+    num = re.sub(r"[\s_.,]", "", parts[1]) if len(parts) == 2 else ""
+    if len(parts) != 2 or not parts[0] or not num.isdigit() or int(num) > DROP_CAP_MAX:
+        return drop_prices_admin(chat_id, None, "Не понял. Формат: <code>Scared Cat | 900</code>")
+    title = re.sub(r"\s+", " ", parts[0]).lower()[:80]
+    found = mone("SELECT count(*) FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id WHERE lower(trim(r.title))=%s" % lit(title))
+    if int(num) == 0:
+        sql("DELETE FROM wipo_drop_col_prices WHERE title=%s" % lit(title))
+        note = "Убрал минимальную цену для «%s»." % esc(parts[0])
+    else:
+        sql("INSERT INTO wipo_drop_col_prices(title,stars) VALUES (%s,%d) ON CONFLICT (title) DO UPDATE SET stars=EXCLUDED.stars" % (lit(title), int(num)))
+        note = "«%s» теперь стоит от <b>%s ⭐</b>." % (esc(parts[0]), "{:,}".format(int(num)).replace(",", " "))
+        if not int(found or 0):
+            note += "\n⚠️ Коллекции с таким названием в каталоге нет — проверь написание."
+    _DROP_VAL.update(t=0, v={})
+    mk_bump()
+    return drop_prices_admin(chat_id, None, note)
 
 
 def drop_admin(chat_id, message_id=None, note=""):
@@ -8601,7 +8727,7 @@ def drop_admin(chat_id, message_id=None, note=""):
          btn("Апгрейд %g%%" % (int(c["up_edge_bp"]) / 100), "dpu", "main.drop")],
         [btn("Выкуп %g%%" % (int(c.get("sell_bp") or 9000) / 100), "dps", "main.drop"),
          btn("Потолок %s ⭐" % "{:,}".format(int(c.get("cap") or DROP_VALUE_CAP)).replace(",", " "), "dpc", "main.drop")],
-        [btn("Пополнить сейчас", "dpn", "main.drop")],
+        [btn("Пополнить сейчас", "dpn", "main.drop"), btn("Цены коллекций", "dpp", "main.drop")],
         [btn("Обновить", "dp", "u.refresh"), back()]), message_id)
 
 
@@ -8726,8 +8852,57 @@ def route_direct(app):
     return {"app": _MA_TUNNEL.get("url") or "", "mrkt": _MK.get("url") or "", "drop": _DROP.get("url") or ""}.get(app, "")
 
 
+# ---------- свой постоянный домен (пункт 24 в bat): https://домен/app/, /mrkt/, /drop/ через Caddy ----------
+DOMAIN_FILE = "/opt/wipobot/domain.json"
+_DOMAIN = {"host": "", "mtime": 0, "ok": {}, "fail": {}, "err": ""}
+
+
+def domain_host():
+    try:
+        st = os.stat(DOMAIN_FILE)
+        if st.st_mtime != _DOMAIN["mtime"]:
+            with open(DOMAIN_FILE) as f:
+                h = str(json.load(f).get("host") or "").strip().lower()
+            if not re.match(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$", h):
+                h = ""
+            _DOMAIN.update(host=h, mtime=st.st_mtime, ok={}, fail={})
+    except (OSError, ValueError):
+        _DOMAIN.update(host="", mtime=0, ok={}, fail={})
+    return _DOMAIN["host"]
+
+
+def domain_tick():
+    h = domain_host()
+    if not h:
+        return
+    errs = []
+    for app in ROUTE_APPS:
+        ok = False
+        try:
+            with urllib.request.urlopen(urllib.request.Request("https://%s/%s/ping" % (h, app), headers={"User-Agent": "WipoGram-check"}), timeout=12) as r:
+                ok = r.status == 200 and b'"ok"' in r.read(200)
+        except Exception as e:  # noqa: BLE001
+            errs.append("%s: %s" % (app, str(getattr(e, "reason", e))[:80]))
+        if ok:
+            _DOMAIN["ok"][app] = True
+            _DOMAIN["fail"][app] = 0
+        else:
+            _DOMAIN["fail"][app] = _DOMAIN["fail"].get(app, 0) + 1
+            if _DOMAIN["fail"][app] >= 3:          # 3 минуты не отвечает — кнопки временно ведут на запасной путь
+                _DOMAIN["ok"][app] = False
+    _DOMAIN["err"] = "; ".join(errs)
+
+
+def domain_url(app):
+    h = _DOMAIN["host"]
+    return "https://%s/%s/" % (h, app) if h and _DOMAIN["ok"].get(app) else ""
+
+
 def route_url(app, direct):
-    """адрес для кнопок бота: «прихожая» на github.io (если настроена и проверена), иначе прямой адрес туннеля"""
+    """адрес для кнопок бота: свой домен (если настроен и отвечает) → «прихожая» на github.io → прямой адрес туннеля"""
+    d = domain_url(app)
+    if d:
+        return d
     if _ROUTES["ready"] and _ROUTES["base"] and app in (_ROUTES.get("apps") or {}):
         return _ROUTES["base"] + "go.html?a=" + app
     return direct
@@ -8873,6 +9048,11 @@ def routes_tick():
 
 
 def routes_line():
+    if domain_host():
+        okn = [a for a in ROUTE_APPS if _DOMAIN["ok"].get(a)]
+        if okn:
+            return "Адрес мини-аппов: <b>https://%s/</b> — работает (%s)" % (esc(_DOMAIN["host"]), ", ".join(okn))
+        return "Адрес мини-аппов: <b>https://%s/</b> — проверяю… %s" % (esc(_DOMAIN["host"]), esc(_DOMAIN["err"])[:200])
     if _ROUTES["ready"]:
         return "Вход с VPN: <b>работает</b> (через %sgo.html, запасной путь localhost.run)" % esc(_ROUTES["base"])
     if gh_cfg():
@@ -8881,8 +9061,12 @@ def routes_line():
 
 
 def routes_keeper():
-    time.sleep(20)
+    time.sleep(8)
     while True:
+        try:
+            domain_tick()
+        except Exception as e:  # noqa: BLE001
+            log("domain:", repr(e))
         try:
             routes_tick()
         except Exception as e:  # noqa: BLE001

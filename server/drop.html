@@ -183,8 +183,9 @@ h2.hot{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}h2.hot span{font
 .uphero{position:relative;border-radius:28px;padding:16px 14px 14px;overflow:hidden}
 .ring-w{position:relative;display:flex;flex-direction:column;align-items:center}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;margin-top:14px}
-.stats .side{border-radius:16px;padding:10px 12px;display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.stats .side b{font-size:22px;font-weight:850;letter-spacing:-.02em}
+.stats .side{border-radius:16px;padding:10px 12px;display:flex;align-items:baseline;justify-content:space-between;gap:6px;min-width:0;overflow:hidden}
+.stats .side b{font-size:22px;font-weight:850;letter-spacing:-.02em;white-space:nowrap}
+@media(max-width:400px){.stats .side{padding:9px 10px}.stats .side b{font-size:19px}.stats .side span{font-size:11.5px}}
 .stats .side span{font-size:12.5px;color:var(--tx3);font-weight:650}
 .ring{position:relative;width:min(64vw,250px);aspect-ratio:1}
 .ring svg.rs{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg)}
@@ -324,8 +325,14 @@ h2.hot{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}h2.hot span{font
 .res p{margin:0;color:var(--tx2);font-size:14.5px}
 .res .val{display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:20px;font-weight:850;padding:8px 16px;border-radius:14px}
 .res.lose .glow::before{background:radial-gradient(circle,rgba(255,93,108,.35),transparent 66%)}
-.row2{display:flex;gap:8px}
-.row2 .bigbtn{flex:1}
+.row2{display:flex;gap:10px;margin-top:12px;align-items:stretch}
+.row2+.row2{margin-top:10px}
+.row2>button{margin:0!important;height:56px;min-width:0;border-radius:18px}
+.row2 .ghost{flex:1}.row2 .bigbtn{flex:1.45}
+.bigbtn.sell{flex-direction:row;gap:8px;white-space:nowrap;padding:0 14px;font-size:16.5px}
+.bigbtn.sell em{font-style:normal;display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:999px;background:rgba(0,0,0,.14);font-weight:850}
+.bigbtn.sell em .star{width:17px;height:17px}
+@media(max-width:370px){.bigbtn.sell{font-size:15px;padding:0 10px}.bigbtn.sell em{padding:4px 8px}}
 .ghost{width:100%;height:52px;border-radius:17px;margin-top:10px;font-weight:750;font-size:16px;background:rgba(255,255,255,.07);border:1px solid var(--edge)}
 /* история */
 .hrow{display:flex;align-items:center;gap:11px;padding:9px;border-radius:16px;margin-bottom:7px}
@@ -700,8 +707,15 @@ async function vCase(){
   $("#c-open").onclick=openCase;
   try{ S.caseData=await api("case",{key:S.caseKey}); }catch(e){ $("#c-items").innerHTML=`<div class="empty gl" style="grid-column:1/-1"><b>Не загрузилось</b>${esc(e.message)}</div>`; return; }
   if(S.view!=="case") return;
-  const d=S.caseData; $("#c-items").innerHTML=d.items.map(prizeCard).join(""); $("#c-cnt").textContent=d.items.length+" призов"; hydrate($("#c-items"));
+  drawCaseItems();
+}
+function drawCaseItems(){
+  const d=S.caseData; if(!d||!$("#c-items")) return;
+  $("#c-items").innerHTML=d.items.map(prizeCard).join(""); $("#c-cnt").textContent=d.items.length+" призов"; hydrate($("#c-items"));
   fillTrack(d.items, null); drawCaseBtn();
+}
+async function reloadCase(){
+  const key=S.caseKey; try{ const d=await api("case",{key}); if(S.caseKey!==key||S.view!=="case") return; S.caseData=d; drawCaseItems(); }catch(e){}
 }
 function drawCaseBtn(){ const d=S.caseData; const b=$("#c-open"); if(!b) return;
   document.querySelectorAll("#cur button").forEach(x=>x.classList.toggle("on",x.dataset.c===S.cur));
@@ -725,7 +739,8 @@ function fillTrack(items, winner){
 }
 async function openCase(){
   const d=S.caseData; if(!d||S.spinning) return; const btn=$("#c-open"); btn.disabled=true; S.spinning=true; haptic("medium");
-  let r; try{ r=await api("open",{key:d.key,cur:S.cur}); }catch(e){ S.spinning=false; drawCaseBtn(); return toast(e.message,"bad"); }
+  let r; try{ r=await api("open",{key:d.key,cur:S.cur,sig:d.sig||""}); }catch(e){ S.spinning=false; drawCaseBtn();
+    if(/обновил/.test(e.message)) reloadCase(); return toast(e.message,"bad"); }
   setBal(r); S.lastSell=r.log_id&&r.sell?{id:r.log_id,price:r.sell}:null;
   const win=r.prize; fillTrack(d.items, win);
   const tr=$("#track"), w=$("#roul").clientWidth; const jitter=(Math.random()-.5)*SLOT*.6;
@@ -742,8 +757,8 @@ function showCaseResult(p){
     <h3>${isN?"Тебе выпал NFT!":"Тебе выпало "+nf(p.stars)+" звёзд"}</h3>
     <p>${isN?esc(gname(p.gift))+" — уже в твоём профиле":"Звёзды уже на балансе"}</p>
     <div class="val gl">${STAR} ${nf(p.stars)}</div></div>
-    ${isN&&S.lastSell?`<div class="row2"><button class="ghost" id="r-ok" style="flex:1">Забрать</button><button class="bigbtn sell" id="r-sell" style="flex:1.3;margin-top:10px">Продать за ${STAR} ${nf(S.lastSell.price)}</button></div>`:""}
-    <div class="row2">${isN&&S.lastSell?"":`<button class="ghost" id="r-ok" style="flex:1">${isN?"Забрать":"Ок"}</button>`}<button class="bigbtn" id="r-again" style="flex:1.3;margin-top:10px">Открыть ещё</button></div>`);
+    ${isN&&S.lastSell?`<div class="row2"><button class="ghost" id="r-ok">Забрать</button><button class="bigbtn sell" id="r-sell"><span>Продать</span><em>${STAR}${nf(S.lastSell.price)}</em></button></div>`:""}
+    <div class="row2">${isN&&S.lastSell?"":`<button class="ghost" id="r-ok">${isN?"Забрать":"Ок"}</button>`}<button class="bigbtn" id="r-again">Открыть ещё</button></div>`);
   $("#r-ok",b).onclick=closeSheet; $("#r-again",b).onclick=()=>{ closeSheet(); setTimeout(openCase,250); };
   const sb=$("#r-sell",b); if(sb) sb.onclick=()=>sellWin(S.lastSell, sb);
 }
@@ -774,8 +789,8 @@ function vUp(){
   drawUp(); if(U.stake) loadTargets(); else drawTargets();
 }
 function stakeLabel(st){ if(!st) return null; if(st.type==="gift") return {art:art(st.g), name:gname(st.g), v:st.value};
-  if(st.type==="stars") return {art:`<div class="ph st">${STAR}</div>`, name:nf(st.amount)+" звёзд", v:st.value};
-  return {art:`<div class="ph st">${GEM}</div>`, name:fmtG(st.nano)+" GRAM", v:st.value}; }
+  if(st.type==="stars") return {art:`<div class="ph st">${STAR}</div>`, name:"Звёзды", v:st.value};
+  return {art:`<div class="ph st">${GEM}</div>`, name:"GRAM", v:st.value}; }
 function drawUp(){
   const U=S.up; if(S.view!=="up") return;
   document.querySelectorAll("#u-m button").forEach(b=>b.classList.toggle("on",+b.dataset.m===U.mult));
@@ -850,7 +865,8 @@ async function stakeSheet(){
 }
 async function doUpgrade(){
   const U=S.up; if(!U.stake||!U.target||S.spinning) return; S.spinning=true; drawUp(); haptic("medium");
-  let r; try{ r=await api("upgrade",{stake:stakeReq(U.stake),target:U.target.id}); }catch(e){ S.spinning=false; drawUp(); return toast(e.message,"bad"); }
+  let r; try{ r=await api("upgrade",{stake:stakeReq(U.stake),target:U.target.id,tv:String(U.target.value)}); }catch(e){ S.spinning=false; drawUp();
+    if(/обновил|забрали/.test(e.message)) loadTargets(); return toast(e.message,"bad"); }
   setBal(r);
   const ptr=$("#ptr"); const base=U.rot - (U.rot%360); const to=base+360*6+r.roll*360; U.rot=to;
   ptr.style.transition="transform 4.6s cubic-bezier(.12,.7,.1,1)"; ptr.style.transform=`rotate(${to}deg)`;
@@ -863,7 +879,7 @@ async function doUpgrade(){
     <h3>${r.win?"Апгрейд удался!":"Не повезло"}</h3>
     <p>${r.win?esc(gname(r.target))+" — уже в твоём профиле":"Шанс был "+(r.chance*100).toFixed(2).replace(".",",")+"%. "+(st.type==="gift"?"Ставка ушла в хранилище призов.":"Попробуй ещё раз!")}</p>
     ${r.win?`<div class="val gl">${STAR} ${nf(r.value)}</div>`:""}</div>
-    ${r.win&&r.sell?`<div class="row2"><button class="ghost" id="r-ok" style="flex:1">Забрать</button><button class="bigbtn sell" id="r-sell" style="flex:1.3;margin-top:10px">Продать за ${STAR} ${nf(r.sell)}</button></div>`
+    ${r.win&&r.sell?`<div class="row2"><button class="ghost" id="r-ok">Забрать</button><button class="bigbtn sell" id="r-sell"><span>Продать</span><em>${STAR}${nf(r.sell)}</em></button></div>`
       :`<button class="bigbtn" id="r-ok">${r.win?"Забрать":"Ок"}</button>`}`, ()=>{ drawUp(); loadTargets(); });
   $("#r-ok",b).onclick=closeSheet; const sb=$("#r-sell",b); if(sb) sb.onclick=()=>sellWin({id:r.log_id,price:r.sell}, sb); refreshSoft();
 }
