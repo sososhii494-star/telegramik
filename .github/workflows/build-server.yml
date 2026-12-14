@@ -45,6 +45,9 @@ jobs:
           done
           python3 patch_gramsrv.py gramsrv
           git -C gramsrv rev-parse HEAD > commit.txt
+          # версия правок WipoGram, с которой собран образ: VPS сверяет её с GitHub (пункт 1 bat)
+          sed -n 's/^WIPO_PATCH_VERSION = "\(.*\)"/\1/p' patch_gramsrv.py | head -1 > patch_version.txt
+          echo "WipoGram patch: $(cat patch_version.txt)"
           echo "gramsrv: $(cat commit.txt)"
           echo "commit=$(cat commit.txt)" >> "$GITHUB_OUTPUT"
 
@@ -102,5 +105,5 @@ jobs:
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
           fi
           # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch stickerfetch --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch stickerfetch patch_version.txt --clobber
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
