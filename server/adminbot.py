@@ -6962,7 +6962,7 @@ def mk_notifier():
 DROP_DIR = "/root/wipo-drop"
 DROP_LISTEN = ("127.0.0.1", 2640)
 DROP_TOKEN_FILE = "/opt/wipobot/drop_token"
-DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "odds_v4": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
+DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "odds_v4": False, "odds_v5": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
                 "sell_bp": 9000, "cap": 40000}
 DROP_VALUE_CAP = 40000
 # кейсы: ключ, название, цена в звёздах, цвет
@@ -6980,7 +6980,7 @@ DROP_CASES = [
 UP_MULTS = (1.5, 2, 3, 5, 10)
 _DROP = {"token": "", "token_mtime": 0, "bot": {}, "url": ""}
 DROP_LOCK = threading.Lock()
-_DROP_VAL = {"t": 0, "ver": -1, "v": {}}
+_DROP_VAL = {"t": 0, "ver": -1, "v": {}, "b": {}}
 
 DROP_SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS wipo_drop_log(id bigserial PRIMARY KEY, user_id bigint NOT NULL, kind text NOT NULL, case_key text NOT NULL DEFAULT '',
@@ -7061,6 +7061,12 @@ def drop_cfg():
         # апгрейд ещё чуть строже (один раз): в среднем возвращает не больше 80% ставки
         c["up_edge_bp"] = min(int(c["up_edge_bp"]), 8000)
         c["odds_v4"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v5"):
+        # строже (один раз): кейсы в среднем возвращают 78%, апгрейд — 75% (на крупных ставках ещё меньше)
+        c["rtp_bp"] = min(int(c["rtp_bp"]), 7800)
+        c["up_edge_bp"] = min(int(c["up_edge_bp"]), 7500)
+        c["odds_v5"] = True
         drop_save_cfg(c)
     return c
 
@@ -7146,7 +7152,7 @@ def drop_values(model_ids):
     """цены моделей в звёздах (кэш 2 мин); потолок — DROP_VALUE_CAP"""
     now = time.time()
     if now - _DROP_VAL["t"] > 120 or _DROP_VAL["ver"] != _MK["ver"]:
-        _DROP_VAL.update(t=now, ver=_MK["ver"], v={})
+        _DROP_VAL.update(t=now, ver=_MK["ver"], v={}, b={})
     need = sorted({int(x) for x in model_ids if x} - set(_DROP_VAL["v"]))
     cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
     for i in range(0, len(need), 800):
@@ -7767,11 +7773,21 @@ def _stake_max():
     return int(up_price(int(drop_cfg().get("cap") or DROP_VALUE_CAP)) / 1.25)
 
 
-UP_CHANCE_MAX = 0.75       # даже самый «близкий» апгрейд — не больше 75%: проигрыши бывают всегда
+UP_CHANCE_MAX = 0.6        # даже самый «близкий» апгрейд — не больше 60%: проигрыши бывают всегда
+
+
+def _up_size_k(sv):
+    """крупные ставки — шанс ниже: до 1 000 ⭐ ×1, 5 000 ⭐ ×0.9, от 20 000 ⭐ ×0.8 (плавно)"""
+    sv = max(1, int(sv))
+    if sv <= 1000:
+        return 1.0
+    if sv >= 20000:
+        return 0.8
+    return 1.0 - 0.2 * math.log(sv / 1000) / math.log(20)
 
 
 def _up_chance(sv, tv):
-    edge = int(drop_cfg()["up_edge_bp"]) / 10000
+    edge = int(drop_cfg()["up_edge_bp"]) / 10000 * _up_size_k(sv)
     return max(0.0001, min(UP_CHANCE_MAX, sv / tv * edge))
 
 

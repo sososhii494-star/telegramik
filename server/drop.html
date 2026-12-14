@@ -3,11 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover,user-scalable=no">
+<script>/* WipoGram: весь интерфейс чуть меньше (88%) */
+(function(){var S=.88;try{var m=document.querySelector('meta[name=viewport]');
+var mob=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+if(mob&&m&&screen.width){m.setAttribute('content','width='+Math.round(Math.min(screen.width,screen.height>screen.width?screen.width:screen.height)/S)+',viewport-fit=cover,user-scalable=no');}
+else{document.documentElement.style.zoom=S;}}catch(e){}})();</script>
 <meta name="theme-color" content="#08080b">
 <meta name="referrer" content="no-referrer">
 <title>WipoDrop</title>
 <script src="lottie.js" defer></script>
 <style>
+/* WipoGram: ночной фон со снежинками */
+html{background:#05060b}
+body{background:transparent!important}
+.wsnow{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;
+  background:radial-gradient(120% 70% at 50% -10%,#18203a 0%,#0b0f1d 45%,#05060b 100%)}
+.wsnow::before{content:"";position:absolute;inset:0;background:
+  radial-gradient(55% 35% at 85% 8%,rgba(120,150,255,.10),transparent 70%),
+  radial-gradient(50% 35% at 10% 40%,rgba(160,120,255,.08),transparent 70%),
+  radial-gradient(60% 40% at 70% 100%,rgba(90,140,220,.08),transparent 70%)}
+.wsnow canvas{position:absolute;inset:0;width:100%;height:100%}
+
 :root{--bg:#060608;--tx:#fffaf0;--tx2:#d4cab8;--tx3:#958d80;--g1:#fff0b0;--g2:#ffc93c;--g3:#f09a12;--g4:#9a6412;
   --glass:rgba(255,255,255,.05);--glass2:rgba(255,255,255,.085);--edge:rgba(255,214,140,.16);--edge2:rgba(255,214,140,.3);
   --ok:#3ee08f;--bad:#ff5d6c;--safeb:env(safe-area-inset-bottom,0px);--safet:env(safe-area-inset-top,0px);--r:22px}
@@ -41,7 +57,7 @@ input{font:inherit;color:inherit}
 .bgfx::after{content:"";position:absolute;inset:0;opacity:.5;background-image:radial-gradient(rgba(255,230,180,.07) 1px,transparent 1.2px);background-size:22px 22px;
   -webkit-mask:linear-gradient(#000,transparent 75%);mask:linear-gradient(#000,transparent 75%)}
 /* стекло */
-.gl{background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.07) 44%,transparent 52%),linear-gradient(160deg,rgba(255,255,255,.14),rgba(255,255,255,.045) 45%,rgba(255,255,255,.025));border:1px solid rgba(255,235,190,.22);
+.gl{background:linear-gradient(115deg,transparent 30%,rgba(255,255,255,.06) 44%,transparent 52%),linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03) 45%,rgba(255,255,255,.015)),rgba(8,10,20,.42);border:1px solid rgba(255,235,190,.16);
   backdrop-filter:blur(22px) saturate(1.7);-webkit-backdrop-filter:blur(22px) saturate(1.7);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 -1px 0 rgba(0,0,0,.35),0 18px 40px -20px rgba(0,0,0,.95)}
 .gold-tx{background:linear-gradient(180deg,var(--g1),var(--g2) 55%,var(--g3));-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -369,7 +385,7 @@ h2.hot{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}h2.hot span{font
 </style>
 </head>
 <body>
-<div class="bgfx"><i></i><i></i><i></i></div>
+<div class="wsnow"></div>
 <header class="top">
   <button class="back gl hidden" id="back" aria-label="Назад"></button>
   <div class="logo" id="logo"></div>
@@ -660,7 +676,7 @@ function vGames(){
     <button class="harr" id="h-prev" aria-label="Назад">${IC.back}</button><button class="harr" id="h-next" aria-label="Дальше">${IC.go}</button></div></div>
   <h2>Игры</h2>
   <button class="gcard up gl" id="g-up">${UP_ILL}<h4>Апгрейд</h4><p>Поставь подарок или звёзды и забери NFT дороже — до ×10</p>
-    <div class="chips"><span class="chip"><i></i>Шанс до 90%</span><span class="chip">×1.5 — ×10</span></div></button>`;
+    <div class="chips"><span class="chip"><i></i>Шанс до 60%</span><span class="chip">×1.5 — ×10</span></div></button>`;
   drawLive(v); hydrate(v);
   $("#p-open").onclick=()=>go("cases"); $("#p-up").onclick=()=>go("up"); $("#g-up").onclick=()=>go("up");
   const tr=$("#h-tr"), dots=[...$("#h-dots").children], n=dots.length;
@@ -934,5 +950,22 @@ document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==
 setInterval(()=>{ if(document.visibilityState==="visible"&&S.me&&!S.spinning) refreshSoft(); },20000);
 boot();
 </script>
+<script>/* WipoGram: маленькие падающие снежинки, мягкие и неяркие */
+(function(){var host=document.querySelector('.wsnow');if(!host)return;var c=document.createElement('canvas');host.appendChild(c);
+var x=c.getContext('2d'),W=0,H=0,D=1,F=[],last=0,raf=0,still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function size(){D=Math.min(2,window.devicePixelRatio||1);W=host.clientWidth;H=host.clientHeight;c.width=W*D;c.height=H*D;x.setTransform(D,0,0,D,0,0);
+  var n=Math.min(110,Math.round(W*H/7000));while(F.length<n)F.push(mk(true));F.length=n;}
+function mk(any){var r=Math.random();return{x:Math.random()*W,y:any?Math.random()*H:-6,r:.5+r*r*1.9,v:10+Math.random()*26+r*14,
+  a:.16+Math.random()*.42,s:Math.random()*6.28,w:.3+Math.random()*1.1};}
+function draw(t){var dt=Math.min(.05,(t-last)/1000||0);last=t;x.clearRect(0,0,W,H);
+  for(var i=0;i<F.length;i++){var f=F[i];if(!still){f.y+=f.v*dt;f.s+=dt*f.w;f.x+=Math.sin(f.s)*.35;}
+    if(f.y>H+6||f.x<-8||f.x>W+8){F[i]=mk(false);continue;}
+    x.globalAlpha=f.a;x.beginPath();x.arc(f.x,f.y,f.r,0,6.2832);x.fillStyle='#eaf2ff';x.fill();
+    if(f.r>1.4){x.globalAlpha=f.a*.25;x.beginPath();x.arc(f.x,f.y,f.r*2.4,0,6.2832);x.fill();}}
+  x.globalAlpha=1;if(!still)raf=requestAnimationFrame(draw);}
+function start(){cancelAnimationFrame(raf);last=performance.now();raf=requestAnimationFrame(draw);}
+addEventListener('resize',function(){size();if(still)draw(0);});
+document.addEventListener('visibilitychange',function(){if(document.hidden)cancelAnimationFrame(raf);else start();});
+size();start();})();</script>
 </body>
 </html>
