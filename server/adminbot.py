@@ -6962,7 +6962,8 @@ def mk_notifier():
 DROP_DIR = "/root/wipo-drop"
 DROP_LISTEN = ("127.0.0.1", 2640)
 DROP_TOKEN_FILE = "/opt/wipobot/drop_token"
-DROP_DEFAULT = {"on": True, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True, "sell_bp": 9000, "cap": 40000}
+DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
+                "sell_bp": 9000, "cap": 40000}
 DROP_VALUE_CAP = 40000
 # кейсы: ключ, название, цена в звёздах, цвет
 DROP_CASES = [
@@ -7043,6 +7044,19 @@ WHERE NOT m.crafted LIMIT 6000) x"""
 def drop_cfg():
     c = dict(DROP_DEFAULT)
     c.update(STATEDATA.get("drop") or {})
+    if not c.get("odds_v2"):
+        # шансы чуть ниже (один раз): кейсы −3 п.п. возврата, апгрейд −4 п.п.
+        c["rtp_bp"] = max(7000, int(c["rtp_bp"]) - 300)
+        c["up_edge_bp"] = max(7000, int(c["up_edge_bp"]) - 400)
+        c["odds_v2"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v3"):
+        # ещё чуть ниже (один раз): кейсы возвращают в среднем не больше 83%, апгрейд — 85%, выкуп выигрыша — 85%
+        c["rtp_bp"] = min(int(c["rtp_bp"]), 8300)
+        c["up_edge_bp"] = min(int(c["up_edge_bp"]), 8500)
+        c["sell_bp"] = min(int(c.get("sell_bp") or 9000), 8500)
+        c["odds_v3"] = True
+        drop_save_cfg(c)
     return c
 
 
@@ -7141,6 +7155,20 @@ def drop_values(model_ids):
 DROP_GIFT_COLS = MK_GIFT_COLS + ", u.backdrop_attribute_id::text AS backdrop_id"
 
 
+BLACK_MULT = 1.5           # подарки на чёрном фоне (Black, Onyx Black…) дороже в 1.5 раза
+
+
+def _is_black(g):
+    n = str(g.get("backdrop") or "").lower()
+    return "black" in n or "чёрн" in n or "черн" in n
+
+
+def gift_value(model_value, g):
+    """цена конкретного подарка: цена модели × фон (чёрный дороже), не выше потолка"""
+    v = int(model_value) * (BLACK_MULT if _is_black(g) else 1)
+    return int(min(int(drop_cfg().get("cap") or DROP_VALUE_CAP), round(v)))
+
+
 def drop_pool(fresh=False):
     """призы: NFT на @mrkt_bank, которые НЕ выставлены на MRKT (выставленные — чужие, их не трогаем)"""
     bank = drop_bank()
@@ -7153,18 +7181,19 @@ def drop_pool(fresh=False):
         vals = drop_values([r["model_id"] for r in rows])
         for r in rows:
             r["id"] = str(r["id"])
-            r["value"] = int(vals.get(int(r["model_id"]), 500))
+            r["value"] = gift_value(vals.get(int(r["model_id"]), 500), r)
         return rows
     return f() if fresh else mk_cached(("drop_pool",), 15, f)
 
 
 def _pool_models(pool):
-    """по одной записи на модель: сколько штук, цена, «лицо» (подарок для картинки)"""
+    """по одной записи на модель (чёрный фон — отдельной записью, он дороже): сколько штук, цена, «лицо»"""
     by = {}
     for g in pool:
-        m = by.get(g["model_id"])
+        k = (g["model_id"], int(g["value"]))
+        m = by.get(k)
         if not m:
-            by[g["model_id"]] = m = {"model_id": g["model_id"], "col": g["col"], "stars": g["value"], "left": 0, "gift": g}
+            by[k] = m = {"model_id": g["model_id"], "col": g["col"], "stars": g["value"], "left": 0, "gift": g}
         m["left"] += 1
     return sorted(by.values(), key=lambda m: (m["stars"], int(m["model_id"])))
 
@@ -7461,8 +7490,9 @@ def _bank_sql(bank, cur, delta, title):
     return _bal_sql(bank, cur, delta, title).replace("WIPO_NOSTARS", "WIPO_BANKLOW").replace("WIPO_NOFUNDS", "WIPO_BANKLOW")
 
 
-def _pool_gift_for(model_id, prefer_id=None, exclude=None):
-    ms = [g for g in drop_pool(fresh=True) if str(g["model_id"]) == str(model_id) and str(g["id"]) != str(exclude or "")]
+def _pool_gift_for(model_id, prefer_id=None, exclude=None, value=None):
+    ms = [g for g in drop_pool(fresh=True) if str(g["model_id"]) == str(model_id) and str(g["id"]) != str(exclude or "")
+          and (value is None or int(g["value"]) == int(value))]
     ms.sort(key=lambda g: 0 if str(g["id"]) == str(prefer_id) else 1)
     return ms[0] if ms else None
 
@@ -7507,7 +7537,7 @@ def drop_open(uid, key, cur, sig=""):
         body = "DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, cur, -cost, title) + _bank_sql(bank, cur, cost, title)
         gift_id, info = None, {"name": case["name"], "p": round(pick["p"], 6)}
         if pick["type"] == "nft":
-            g = _pool_gift_for(pick["model_id"], (pick.get("gift") or {}).get("id"))
+            g = _pool_gift_for(pick["model_id"], (pick.get("gift") or {}).get("id"), value=pick["stars"])
             if not g or int(g["value"]) != int(pick["stars"]):    # приз ровно тот и по той цене, что в списке
                 mk_bump()
                 raise MAErr(DROP_CHANGED)
@@ -7624,6 +7654,14 @@ def _sell_price(value):
     return int(int(value) * int(drop_cfg().get("sell_bp") or 9000) // 10000)
 
 
+# выигрыш можно продать, только пока подарок лежит у игрока с момента выигрыша: не уходил в апгрейд, на продажу,
+# другому человеку и обратно (иначе одну и ту же вещь можно было бы продать по двум старым выигрышам)
+DROP_SAME_WIN_T = """EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id=d.prize_gift AND ps.owner_peer_type='user'
+   AND ps.owner_peer_id={uid} AND ps.lifecycle_status='active' AND ps.gift_date <= extract(epoch from d.created_at)::int + 60)
+ AND NOT EXISTS(SELECT 1 FROM wipo_drop_log d2 WHERE d2.user_id={uid} AND d2.id > d.id
+   AND (d2.stake_gift = d.prize_gift OR d2.prize_gift = d.prize_gift))"""
+
+
 def drop_sell(uid, b):
     bank = _drop_check(uid)
     lid = mk_int(b.get("id"), "id")
@@ -7643,6 +7681,8 @@ def drop_sell(uid, b):
         body += ("PERFORM 1 FROM wipo_drop_log WHERE id=%d AND NOT (info ? 'sold') FOR UPDATE;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % lid)
         body += ("PERFORM 1 FROM unique_star_gifts u WHERE u.id=%d AND %s FOR UPDATE;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_YOURS'; END IF;\n"
                  % (gid, DROP_STAKE_OK_T.format(u="u", uid=uid)))
+        body += ("PERFORM 1 FROM wipo_drop_log d WHERE d.id=%d AND %s;\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_YOURS'; END IF;\n"
+                 % (lid, DROP_SAME_WIN_T.format(uid=uid)))
         body += mk_move_sql(gid, uid, bank, uid)
         body += _bank_sql(bank, "stars", -price, title) + _bal_sql(uid, "stars", price, title)
         body += "UPDATE wipo_drop_log SET info=info||jsonb_build_object('sold',%d) WHERE id=%d;\n" % (price, lid)
@@ -7667,7 +7707,7 @@ def drop_inventory(uid):
     vals = drop_values([r["model_id"] for r in rows])
     for r in rows:
         r["id"] = str(r["id"])
-        r["value"] = vals.get(int(r["model_id"]), 500)
+        r["value"] = up_price(gift_value(vals.get(int(r["model_id"]), 500), r))     # цена в апгрейде
         r["big"] = int(r["value"]) > _stake_max()
     rows.sort(key=lambda r: (r["big"], -r["value"]))
     return {"items": rows}
@@ -7682,7 +7722,7 @@ def _stake_value(uid, st):
                   % (DROP_GIFT_COLS, MK_GIFT_JOIN, gid, DROP_STAKE_OK_T.format(u="u", uid=uid)))
         if not r:
             raise MAErr("Этот подарок нельзя поставить — он не твой, выставлен на продажу или ещё не передаётся")
-        r["value"] = drop_values([r["model_id"]]).get(int(r["model_id"]), 500)
+        r["value"] = up_price(gift_value(drop_values([r["model_id"]]).get(int(r["model_id"]), 500), r))
         if int(r["value"]) > _stake_max():
             raise MAErr("Этот подарок слишком дорогой для апгрейда — дороже призов нет. Его можно продать на MRKT")
         return "gift", gid, int(r["value"]), r
@@ -7703,14 +7743,30 @@ def _stake_value(uid, st):
     raise MAErr("Выбери ставку")
 
 
+UP_PRICE_KNEE = 3000      # до этой цены подарок в апгрейде стоит как обычно
+UP_PRICE_POW = 0.62       # дороже — цена «сжимается»: 10 000 → ~6 300, 20 000 → ~9 700, 50 000 → ~17 200
+
+
+def up_price(v):
+    """цена подарка именно в апгрейде (и для ставки, и для цели — одинаково, чтобы не было перекоса):
+    дешёвые как есть, дорогие в 2–3 раза дешевле, порядок цен сохраняется"""
+    v = int(v)
+    if v <= UP_PRICE_KNEE:
+        return v
+    return int(round(UP_PRICE_KNEE * (v / UP_PRICE_KNEE) ** UP_PRICE_POW))
+
+
 def _stake_max():
-    """дороже потолка подарков нет — значит и ставка должна быть меньше, иначе нечего выиграть"""
-    return int(int(drop_cfg().get("cap") or DROP_VALUE_CAP) / 1.25)
+    """дороже самого дорогого приза ставить нет смысла — нечего выиграть"""
+    return int(up_price(int(drop_cfg().get("cap") or DROP_VALUE_CAP)) / 1.25)
+
+
+UP_CHANCE_MAX = 0.8        # даже самый «близкий» апгрейд — не больше 80%: проигрыши бывают всегда
 
 
 def _up_chance(sv, tv):
     edge = int(drop_cfg()["up_edge_bp"]) / 10000
-    return max(0.0001, min(0.9, sv / tv * edge))
+    return max(0.0001, min(UP_CHANCE_MAX, sv / tv * edge))
 
 
 def drop_targets(uid, b):
@@ -7723,7 +7779,7 @@ def drop_targets(uid, b):
     want = sv * mult
     out = []
     for m in _pool_models(drop_pool()):
-        v = m["stars"]
+        v = up_price(m["stars"])
         if v < sv * 1.2 or v > sv * 12:
             continue
         g = dict(m["gift"])
@@ -7743,11 +7799,11 @@ def drop_upgrade(uid, b):
         tg_ = next((g for g in drop_pool(fresh=True) if int(g["id"]) == tid), None)
         if not tg_:
             raise MAErr("Этот подарок уже забрали — выбери другую цель")
-        tv = int(tg_["value"])
+        tv = up_price(int(tg_["value"]))
         seen = b.get("tv")
         if seen not in (None, "") and str(seen).isdigit() and int(seen) != tv:
             raise MAErr("Цена цели обновилась — проверь шанс и нажми ещё раз")
-        if tv > int(drop_cfg().get("cap") or DROP_VALUE_CAP):
+        if tv > up_price(int(drop_cfg().get("cap") or DROP_VALUE_CAP)):
             mk_bump()
             raise MAErr("Цена цели обновилась — проверь шанс и нажми ещё раз")
         if tv < sv * 1.2:
@@ -7783,7 +7839,7 @@ def drop_upgrade(uid, b):
     if win:
         drop_restock_soon()
     lid = mone("SELECT max(id) FROM wipo_drop_log WHERE user_id=%d AND kind='upgrade' AND nonce=%d" % (uid, nonce)) if win else ""
-    out = {"win": win, "roll": roll, "chance": chance, "nonce": nonce, "target": dict(tg_, id=str(tg_["id"])), "value": tv,
+    out = {"win": win, "roll": roll, "chance": chance, "nonce": nonce, "target": dict(tg_, id=str(tg_["id"]), value=tv), "value": tv,
            "stake_value": sv, "log_id": str(lid or ""), "sell": _sell_price(tv) if win else 0}
     out.update(bal)
     return out
@@ -7810,8 +7866,8 @@ def drop_history(uid):
  CASE WHEN d.win OR d.kind='case' THEN (d.info->>'c2')::int ELSE (d.info->'stake'->>'c2')::int END AS c2,
  CASE WHEN d.win OR d.kind='case' THEN (d.info->>'c3')::int ELSE (d.info->'stake'->>'c3')::int END AS c3,
  (d.prize_gift IS NOT NULL AND EXISTS(SELECT 1 FROM unique_star_gifts u WHERE u.id=d.prize_gift AND u.owner_peer_type='user'
-   AND u.owner_peer_id=d.user_id AND NOT u.burned)) AS mine
- FROM wipo_drop_log d WHERE d.user_id=%d ORDER BY d.id DESC LIMIT 40) x""" % uid, []) or []
+   AND u.owner_peer_id=d.user_id AND NOT u.burned) AND %s) AS mine
+ FROM wipo_drop_log d WHERE d.user_id=%d ORDER BY d.id DESC LIMIT 40) x""" % (DROP_SAME_WIN_T.format(uid=uid), uid), []) or []
     for r in rows:
         r["sell"] = _sell_price(r["value"]) if (r.get("gift") and r.get("mine") and r.get("fresh") and not (r.get("info") or {}).get("sold")) else 0
     return {"items": rows}
