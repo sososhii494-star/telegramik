@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-13a"
+WIPO_PATCH_VERSION = "2026-12-14c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1549,7 +1549,7 @@ _wipo_sub("internal/app/help/service.go", [(
 import re as _re
 _hp = os.path.join(root, "internal/app/help/service.go")
 _h = open(_hp, encoding="utf-8").read()
-_h2, _n = _re.subn(r"const defaultAppConfigHash = \d+ ", "const defaultAppConfigHash = 4251 ", _h, count=1)
+_h2, _n = _re.subn(r"const defaultAppConfigHash = \d+ ", "const defaultAppConfigHash = 4252 ", _h, count=1)
 if _n != 1:
     die("help/service.go: не нашёл defaultAppConfigHash")
 open(_hp, "w", encoding="utf-8").write(_h2)
@@ -2881,3 +2881,267 @@ _wipo_sub("internal/rpc/messages_reports.go", [(
 }""")])
 print("реклама MRKT в каналах и группах")
 print("патч 11 декабря: применён")
+
+# 37. Платные личные сообщения (Настройки → Конфиденциальность → Сообщения → «Платные сообщения»).
+#     Сервер их уже списывает (85% получателю), но приложения прятали настройку: в конфиге не было
+#     stars_paid_messages_available. Включаем и задаём пределы (до 10 000 ⭐, как в Telegram).
+#     Номер конфига (defaultAppConfigHash) поднят в разделе 35 — приложения перечитают настройки сами.
+_wipo_sub("internal/app/help/service.go", [(
+    '"stars_revenue_withdrawal_min":1,',
+    '"stars_revenue_withdrawal_min":1,"stars_paid_messages_available":true,"stars_paid_message_amount_max":10000,'
+    '"stars_paid_message_commission_permille":850,')])
+print("платные личные сообщения: настройка видна в приложениях")
+
+
+# 38. Платные сообщения в группах (супергруппах), как в Telegram: админ ставит цену в настройках группы,
+#     каждое сообщение участника стоит N ⭐ (текст, фото, альбом — за каждый элемент, пересылка — за каждое,
+#     отложенные — при отправке, inline-боты). Бесплатно: создатель и админы, боты, служебные сообщения.
+#     85% цены — на баланс звёзд группы. Повторная отправка того же сообщения (random_id) второй раз не списывает.
+_wipo_sub("internal/domain/channel.go", [(
+    "\tSendAs      *Peer\n\tAction      *ChannelMessageAction\n\tDate        int\n\tTTLPeriod   int\n}\n\n// SendMonoforumMessageRequest",
+    "\tSendAs      *Peer\n\tAction      *ChannelMessageAction\n\tDate        int\n\tTTLPeriod   int\n"
+    "\t// AllowPaidStars (WipoGram): how many Stars the sender authorizes for this one message in a\n"
+    "\t// supergroup with paid messages; the debit is always the group's current price.\n"
+    "\tAllowPaidStars int64\n}\n\n// SendMonoforumMessageRequest")])
+_wipo_sub("internal/store/postgres/channel_message_send.go", [
+    ("\tif wait := channelSlowModeWait(channel, member, req.Date); wait > 0 {\n"
+     "\t\treturn domain.SendChannelMessageResult{}, domain.NewSlowModeWaitError(wait)\n\t}\n",
+     "\tif wait := channelSlowModeWait(channel, member, req.Date); wait > 0 {\n"
+     "\t\treturn domain.SendChannelMessageResult{}, domain.NewSlowModeWaitError(wait)\n\t}\n"
+     "\t// WipoGram: paid messages in a supergroup. Creator/admins, bots, support accounts and\n"
+     "\t// service messages are free; everyone else pays the current price inside this transaction,\n"
+     "\t// so a rollback (duplicate random_id, any later error) also returns the Stars.\n"
+     "\twipoPaidStars := int64(0)\n"
+     "\tvar wipoSenderBalance *domain.StarsBalance\n"
+     "\tif channel.Megagroup && !channel.Broadcast && !channel.Monoforum && channel.SendPaidMessagesStars > 0 && req.Action == nil &&\n"
+     "\t\tmember.Role != domain.ChannelRoleCreator && member.Role != domain.ChannelRoleAdmin {\n"
+     "\t\twipoExempt := false\n"
+     "\t\tif err := tx.QueryRow(ctx, `SELECT is_bot OR support FROM users WHERE id = $1`, req.UserID).Scan(&wipoExempt); err != nil && !errors.Is(err, pgx.ErrNoRows) {\n"
+     "\t\t\treturn domain.SendChannelMessageResult{}, fmt.Errorf(\"load paid-message sender: %w\", err)\n\t\t}\n"
+     "\t\tif !wipoExempt {\n"
+     "\t\t\tprice := channel.SendPaidMessagesStars\n"
+     "\t\t\tif req.AllowPaidStars < price {\n"
+     "\t\t\t\treturn domain.SendChannelMessageResult{}, &domain.StarsPaymentRequiredError{Stars: price}\n\t\t\t}\n"
+     "\t\t\tbalance := domain.StarsBalance{UserID: req.UserID}\n"
+     "\t\t\tif err := tx.QueryRow(ctx, `SELECT balance, granted FROM stars_balances WHERE user_id = $1 FOR UPDATE`, req.UserID).\n"
+     "\t\t\t\tScan(&balance.Balance, &balance.Granted); err != nil {\n"
+     "\t\t\t\tif errors.Is(err, pgx.ErrNoRows) {\n"
+     "\t\t\t\t\treturn domain.SendChannelMessageResult{}, domain.ErrStarsInsufficient\n\t\t\t\t}\n"
+     "\t\t\t\treturn domain.SendChannelMessageResult{}, fmt.Errorf(\"lock paid-message sender balance: %w\", err)\n\t\t\t}\n"
+     "\t\t\tif balance.Balance < price {\n"
+     "\t\t\t\treturn domain.SendChannelMessageResult{}, domain.ErrStarsInsufficient\n\t\t\t}\n"
+     "\t\t\tif err := tx.QueryRow(ctx, `UPDATE stars_balances SET balance = balance - $2, updated_at = now() WHERE user_id = $1 RETURNING balance`,\n"
+     "\t\t\t\treq.UserID, price).Scan(&balance.Balance); err != nil {\n"
+     "\t\t\t\treturn domain.SendChannelMessageResult{}, fmt.Errorf(\"debit paid-message sender balance: %w\", err)\n\t\t\t}\n"
+     "\t\t\tif err := insertStarsTxn(ctx, tx, req.UserID, -price, domain.StarsReasonPaidMessage,\n"
+     "\t\t\t\tdomain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, req.Date, \"Paid message\", \"\"); err != nil {\n"
+     "\t\t\t\treturn domain.SendChannelMessageResult{}, err\n\t\t\t}\n"
+     "\t\t\tif credit := price * paidMessageChannelCommissionPermille / 1000; credit > 0 {\n"
+     "\t\t\t\tif _, err := tx.Exec(ctx, `\n"
+     "INSERT INTO channel_stars_balances(channel_id, balance)\nVALUES($1, $2)\nON CONFLICT(channel_id) DO UPDATE\n"
+     "SET balance = channel_stars_balances.balance + EXCLUDED.balance, updated_at = now()`, channel.ID, credit); err != nil {\n"
+     "\t\t\t\t\treturn domain.SendChannelMessageResult{}, fmt.Errorf(\"credit paid-message group balance: %w\", err)\n\t\t\t\t}\n\t\t\t}\n"
+     "\t\t\twipoPaidStars = price\n"
+     "\t\t\twipoSenderBalance = &balance\n\t\t}\n\t}\n"),
+    ("\t\tFromBoostsApplied: fromBoostsApplied,\n\t\tPts:               pts,\n\t}\n",
+     "\t\tFromBoostsApplied: fromBoostsApplied,\n\t\tPts:               pts,\n\t\tPaidMessageStars:  wipoPaidStars,\n\t}\n"),
+    ("\t\tSkipDeliveryUserIDs: append([]int64(nil), req.SkipDeliveryUserIDs...),\n\t}\n\tif hooks.after != nil {",
+     "\t\tSkipDeliveryUserIDs: append([]int64(nil), req.SkipDeliveryUserIDs...),\n\t\tSenderStarsBalance:  wipoSenderBalance,\n\t}\n\tif hooks.after != nil {"),
+])
+# RPC: ошибки, баланс в ответе, сумма за каждый элемент альбома/пересылки, отложенные, inline
+open(os.path.join(root, "internal/rpc/wipo_paid_group.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"errors"
+
+	"github.com/iamxvbaba/td/tg"
+	"telesrv/internal/domain"
+)
+
+// wipoPaidChannelErr maps the supergroup paid-message errors (WipoGram) to the official RPC errors:
+// ALLOW_PAYMENT_REQUIRED_<stars> makes the client show "this message costs N Stars", and
+// BALANCE_TOO_LOW opens the Stars top-up. ok=false means the error is not about paid messages.
+func wipoPaidChannelErr(err error) (error, bool) {
+	var paymentRequired *domain.StarsPaymentRequiredError
+	switch {
+	case errors.As(err, &paymentRequired) && paymentRequired.Stars > 0:
+		return allowPaymentRequiredErr(paymentRequired.Stars), true
+	case errors.Is(err, domain.ErrStarsInsufficient):
+		return balanceTooLowErr(), true
+	}
+	return nil, false
+}
+
+// wipoAppendStarsBalance adds the sender's new Stars balance after a paid supergroup message,
+// so the client updates the balance immediately (only the sender receives these updates).
+func wipoAppendStarsBalance(updates *tg.Updates, results ...domain.SendChannelMessageResult) {
+	if updates == nil {
+		return
+	}
+	var last *domain.StarsBalance
+	for _, res := range results {
+		if res.SenderStarsBalance != nil {
+			last = res.SenderStarsBalance
+		}
+	}
+	if last == nil {
+		return
+	}
+	updates.Updates = append(updates.Updates, &tg.UpdateStarsBalance{Balance: &tg.StarsAmount{Amount: last.Balance}})
+}
+
+// wipoPerMessagePaidStars splits the client's authorization for a batch (album, forward of N
+// messages) into the amount authorized for each message: Telegram clients send price × count.
+func wipoPerMessagePaidStars(allow int64, count int) int64 {
+	if count > 1 && allow > 0 {
+		return allow / int64(count)
+	}
+	return allow
+}
+''')
+_wipo_sub("internal/rpc/channels_stubs.go", [(
+    "func channelInvalidErr(err error) error {\n\tswitch {\n",
+    "func channelInvalidErr(err error) error {\n\tif mapped, ok := wipoPaidChannelErr(err); ok {\n\t\treturn mapped\n\t}\n\tswitch {\n")])
+_wipo_sub("internal/rpc/send_media.go", [
+    ("\t\t\tRichMessage:            p.richMessage,\n\t\t\tSendAs:                 sendAs,\n\t\t\tDate:                   int(r.clock.Now().Unix()),\n\t\t})\n",
+     "\t\t\tRichMessage:            p.richMessage,\n\t\t\tSendAs:                 sendAs,\n\t\t\tDate:                   int(r.clock.Now().Unix()),\n\t\t\tAllowPaidStars:         p.allowPaidStars,\n\t\t})\n"),
+    ("\t\tupdates := r.channelMessageUpdatesWithPeerCache(ctx, userID, res, p.randomID, echoCache)\n",
+     "\t\tupdates := r.channelMessageUpdatesWithPeerCache(ctx, userID, res, p.randomID, echoCache)\n\t\twipoAppendStarsBalance(updates, res)\n"),
+    ("\t\t\tgroupedID:              groupedID,\n\t\t\tallowPaidStars:         req.AllowPaidStars,\n\t\t\tpaidStars:              albumPaidStars,\n",
+     "\t\t\tgroupedID:              groupedID,\n\t\t\tallowPaidStars:         wipoAlbumAllow,\n\t\t\tpaidStars:              albumPaidStars,\n"),
+    ("\tresults := make([]tg.UpdatesClass, 0, len(req.MultiMedia))\n\tclearDraftPending := req.ClearDraft\n",
+     "\tresults := make([]tg.UpdatesClass, 0, len(req.MultiMedia))\n\tclearDraftPending := req.ClearDraft\n"
+     "\twipoAlbumAllow := req.AllowPaidStars\n\tif peer.Type == domain.PeerTypeChannel {\n"
+     "\t\twipoAlbumAllow = wipoPerMessagePaidStars(req.AllowPaidStars, absentCount) // WipoGram: за каждый элемент альбома\n\t}\n"),
+])
+_wipo_sub("internal/rpc/messages_forward.go", [
+    ("\t\t\t\tSendAs:                 sendAs,\n\t\t\t\tDate:                   int(r.clock.Now().Unix()),\n\t\t\t})\n\t\t\tif err != nil {\n\t\t\t\treturn nil, channelInvalidErr(err)\n\t\t\t}\n",
+     "\t\t\t\tSendAs:                 sendAs,\n\t\t\t\tDate:                   int(r.clock.Now().Unix()),\n"
+     "\t\t\t\tAllowPaidStars:         wipoPerMessagePaidStars(req.AllowPaidStars, len(absentIndexes)),\n"
+     "\t\t\t})\n\t\t\tif err != nil {\n\t\t\t\treturn nil, channelInvalidErr(err)\n\t\t\t}\n"),
+    ("\t\tupdates := r.channelMessagesUpdatesWithPeerCache(ctx, userID, results, req.RandomID, true, extraUserIDs, echoCache)\n",
+     "\t\tupdates := r.channelMessagesUpdatesWithPeerCache(ctx, userID, results, req.RandomID, true, extraUserIDs, echoCache)\n"
+     "\t\twipoAppendStarsBalance(updates, fanoutResults...)\n"),
+])
+_wipo_sub("internal/rpc/messages_scheduled.go", [(
+    "\tscheduledPaidStars := p.paidStars\n",
+    "\tscheduledPaidStars := p.paidStars\n"
+    "\tif peer.Type == domain.PeerTypeChannel {\n"
+    "\t\tscheduledPaidStars = p.allowPaidStars // WipoGram: разрешённая сумма; списывается при отправке по цене группы\n\t}\n")])
+_wipo_sub("internal/rpc/bots_inline.go", [
+    ("\tif req.AllowPaidStars > 0 {\n\t\treturn nil, paymentUnsupportedErr()\n\t}\n\tuserID, _, err := r.currentUserID(ctx)\n",
+     "\t// WipoGram: allow_paid_stars > 0 допустим только для групп — проверка ниже, когда известен чат\n\tuserID, _, err := r.currentUserID(ctx)\n"),
+    ("\tif peer.Type != domain.PeerTypeUser && peer.Type != domain.PeerTypeChannel {\n\t\treturn nil, peerIDInvalidErr()\n\t}\n\tresults, result, ok := r.inlines.resultForSendContext(",
+     "\tif peer.Type != domain.PeerTypeUser && peer.Type != domain.PeerTypeChannel {\n\t\treturn nil, peerIDInvalidErr()\n\t}\n"
+     "\tif req.AllowPaidStars > 0 && peer.Type != domain.PeerTypeChannel {\n\t\treturn nil, paymentUnsupportedErr()\n\t}\n"
+     "\tresults, result, ok := r.inlines.resultForSendContext("),
+    ("\t\treplyMarkup:  result.ReplyMarkup,\n\t\tviaBotID:     results.BotUserID,\n\t})\n",
+     "\t\treplyMarkup:  result.ReplyMarkup,\n\t\tviaBotID:     results.BotUserID,\n\t\tallowPaidStars: req.AllowPaidStars,\n\t})\n"),
+])
+print("платные сообщения в группах: списание за каждое сообщение")
+
+# 39. BotFather: /api — api_id и api_hash для своих программ (Telethon, Pyrogram, TDLib), как my.telegram.org.
+#     Ключи постоянные для аккаунта (выводятся из секретного ключа сервера), там же адрес сервера и его
+#     публичный ключ — всё, что нужно программе, чтобы войти в WipoGram от имени этого аккаунта.
+open(os.path.join(root, "internal/app/bots/wipo_api.go"), "w", encoding="utf-8").write('''package bots
+
+import (
+	"crypto/hmac"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// wipoServerKeyFile returns the server's private MTProto key file (never shown to anyone):
+// it is the stable secret the per-account api_hash is derived from.
+func wipoServerKeyFile() []byte {
+	path := strings.TrimSpace(os.Getenv("TELESRV_RSA_KEY"))
+	if path == "" {
+		path = "/var/lib/telesrv/server_rsa.pem"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// wipoPublicKeyPEM converts the server private key into the public "RSA PUBLIC KEY" PEM clients need.
+func wipoPublicKeyPEM(private []byte) string {
+	block, _ := pem.Decode(private)
+	if block == nil {
+		return ""
+	}
+	var pub *rsa.PublicKey
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		pub = &key.PublicKey
+	} else if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+		if key, ok := parsed.(*rsa.PrivateKey); ok {
+			pub = &key.PublicKey
+		}
+	}
+	if pub == nil {
+		return ""
+	}
+	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(pub)})))
+}
+
+// wipoAPICredentials derives a stable api_id/api_hash pair for one account.
+func wipoAPICredentials(userID int64, secret []byte) (int, string) {
+	key := append([]byte("wipogram-api-v1:"), secret...)
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(strconv.FormatInt(userID, 10)))
+	sum := mac.Sum(nil)
+	apiID := 10000000 + int(binary.BigEndian.Uint32(sum[:4])%2000000000)
+	return apiID, hex.EncodeToString(sum[4:20])
+}
+
+func wipoServerAddress() (string, string) {
+	host := strings.TrimSpace(os.Getenv("TELESRV_ADVERTISE_IP"))
+	port := "2398"
+	if listen := strings.TrimSpace(os.Getenv("TELESRV_LISTEN")); listen != "" {
+		if i := strings.LastIndex(listen, ":"); i >= 0 && i+1 < len(listen) {
+			port = listen[i+1:]
+		}
+	}
+	return host, port
+}
+
+func (s *Service) wipoAPIReply(userID int64) botReply {
+	keyFile := wipoServerKeyFile()
+	apiID, apiHash := wipoAPICredentials(userID, keyFile)
+	host, port := wipoServerAddress()
+	var b strings.Builder
+	b.WriteString("Ваши ключи для своих программ (Telethon, Pyrogram, TDLib) — как на my.telegram.org:\\n\\n")
+	b.WriteString("api_id: " + strconv.Itoa(apiID) + "\\n")
+	b.WriteString("api_hash: " + apiHash + "\\n\\n")
+	if host != "" {
+		b.WriteString("Сервер: " + host + ", порт " + port + ", DC 2\\n\\n")
+	}
+	if pub := wipoPublicKeyPEM(keyFile); pub != "" {
+		b.WriteString("Публичный ключ сервера:\\n" + pub + "\\n\\n")
+	}
+	b.WriteString("Программа входит в ваш аккаунт по номеру телефона и коду, как обычное приложение, ")
+	b.WriteString("и может делать всё то же: писать в группы, отправлять и принимать подарки и NFT.\\n\\n")
+	b.WriteString("Никому не передавайте файл сессии программы и коды входа: с ними можно управлять вашим аккаунтом. ")
+	b.WriteString("Ключи постоянные — команда /api всегда показывает одни и те же.")
+	return botReply{Text: b.String()}
+}
+''')
+_wipo_sub("internal/app/bots/botfather.go", [
+    ("\tcase \"confirm\":\n\t\treturn s.handleBotFatherConfirmCommand(ctx, userID)\n",
+     "\tcase \"confirm\":\n\t\treturn s.handleBotFatherConfirmCommand(ctx, userID)\n"
+     "\tcase \"api\": // WipoGram: api_id/api_hash для своих программ\n"
+     "\t\t_ = s.bots.DeleteBotChatState(ctx, domain.BotFatherUserID, userID)\n"
+     "\t\treturn s.wipoAPIReply(userID)\n"),
+    ("/cancel - cancel the current operation\n/help - show this message`",
+     "WipoGram API\n/api - get api_id and api_hash for your own apps (Telethon, Pyrogram, TDLib)\n\n"
+     "/cancel - cancel the current operation\n/help - show this message`"),
+])
+print("BotFather: /api выдаёт api_id и api_hash")
