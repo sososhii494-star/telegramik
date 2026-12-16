@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16f"
+WIPO_PATCH_VERSION = "2026-12-16g"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2725,6 +2725,64 @@ _wipo_sub("internal/store/postgres/wallet_gram_transfer.go", [(
     """UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
  WHERE user_id=$1 AND balance_nanoton>=$2+(CASE WHEN granted THEN $3::bigint ELSE 0 END) RETURNING balance_nanoton`, fromUserID, amountNanoton, keepGrant).Scan(&fromBalance); err != nil {""")])
 print("кошелёк: переводы GRAM в личных сообщениях")
+
+# 44g. Переводы GRAM: причина отказа пишется в лог сервера («wipo wallet transfer failed»), а разбор
+#      запроса приложения терпит лишние поля (новые версии приложений не ломают перевод).
+_wipo_sub("internal/rpc/wallet_gram_transfer.go", [(
+    """func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTransferRequest) (any, error) {
+	uid, key, err := r.walletCaller(ctx, "transfer", 60)""",
+    """func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTransferRequest) (res any, retErr error) {
+	defer func() { // WipoGram: причина отказа — в лог
+		if retErr != nil && r.log != nil {
+			shape := ""
+			if req != nil {
+				shape = wipoTransferShape(req.GetDataNormal())
+			}
+			r.log.Warn("wipo wallet transfer failed", zap.Error(retErr), zap.String("body", shape))
+		}
+	}()
+	uid, key, err := r.walletCaller(ctx, "transfer", 60)"""), (
+    """	"github.com/iamxvbaba/td/tlprofile"
+	"strconv\"""",
+    """	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
+	"strconv\"""")])
+_wipo_sub("internal/app/wallet/transfer.go", [(
+    """	d.DisallowUnknownFields()
+	if d.Decode(&wire) != nil || d.Decode(new(any)) != io.EOF || wire.Version != 1 ||""",
+    """	if d.Decode(&wire) != nil || d.Decode(new(any)) != io.EOF || wire.Version < 1 ||""")])
+open(os.path.join(root, "internal/rpc/wipo_wallet_log.go"), "w", encoding="utf-8").write(r"""package rpc
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// wipoTransferShape describes the client's transfer body for the log without secrets:
+// field names and types only (never the tmp password or amounts).
+func wipoTransferShape(data []byte) string {
+	if len(data) == 0 {
+		return "empty"
+	}
+	var m map[string]any
+	if json.Unmarshal(data, &m) != nil {
+		n := len(data)
+		if n > 8 {
+			n = 8
+		}
+		return fmt.Sprintf("not-json len=%d head=%x", len(data), data[:n])
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		keys = append(keys, fmt.Sprintf("%s:%T", k, v))
+	}
+	sort.Strings(keys)
+	return "json{" + strings.Join(keys, ",") + "}"
+}
+""")
+print("кошелёк: причина отказа перевода в логе")
 
 # 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
 #     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).
