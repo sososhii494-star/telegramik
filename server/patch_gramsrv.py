@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16d"
+WIPO_PATCH_VERSION = "2026-12-16f"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2573,6 +2573,7 @@ open(os.path.join(root, "internal/rpc/wipo_gift_value.go"), "w", encoding="utf-8
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -2588,13 +2589,44 @@ func wipoStarRubKopecks() int64 {
 
 func init() {
 	go func() {
-		time.Sleep(45 * time.Second)
+		time.Sleep(15 * time.Second)
 		for {
 			wipoGiftValues()
 			time.Sleep(5 * time.Minute)
 		}
 	}()
 }
+
+// wipoGiftValueTrigger: ценность ставится сразу при улучшении (новый NFT) и после продажи —
+// не ждём пересчёта раз в 5 минут.
+const wipoGiftValueTrigger = `CREATE OR REPLACE FUNCTION wipo_gift_value_fill() RETURNS trigger LANGUAGE plpgsql AS $f$
+DECLARE st bigint;
+BEGIN
+  IF NEW.burned THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' AND NEW.last_sale_amount IS NOT DISTINCT FROM OLD.last_sale_amount
+     AND NEW.last_sale_currency IS NOT DISTINCT FROM OLD.last_sale_currency AND NEW.gift_id = OLD.gift_id
+     AND NEW.value_currency = 'RUB' THEN RETURN NEW; END IF;
+  IF NEW.last_sale_currency = 'XTR' AND NEW.last_sale_amount > 0 THEN
+    st := NEW.last_sale_amount;
+  ELSE
+    st := COALESCE(
+      (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
+        WHERE su.gift_id=NEW.gift_id AND sa.currency='XTR' AND sa.sold_at > EXTRACT(EPOCH FROM now())::int - 2592000),
+      (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
+        WHERE su.gift_id=NEW.gift_id AND sa.currency='XTR'),
+      (SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id
+        WHERE lu.gift_id=NEW.gift_id AND l.currency='XTR' AND NOT l.suspended),
+      (SELECT r.stars FROM star_gift_catalog gc JOIN star_gift_catalog_revisions r ON r.id=gc.active_revision_id WHERE gc.gift_id=NEW.gift_id),
+      0);
+  END IF;
+  IF st > 0 THEN
+    NEW.value_currency := 'RUB'; NEW.value_amount := st * %d; NEW.value_usd_amount := st * 13 / 10;
+  END IF;
+  RETURN NEW;
+END $f$;
+DROP TRIGGER IF EXISTS wipo_gift_value_fill ON unique_star_gifts;
+CREATE TRIGGER wipo_gift_value_fill BEFORE INSERT OR UPDATE OF last_sale_amount, last_sale_currency, gift_id, burned
+  ON unique_star_gifts FOR EACH ROW EXECUTE FUNCTION wipo_gift_value_fill();`
 
 func wipoGiftValues() {
 	db := wipoCardDB()
@@ -2605,6 +2637,7 @@ func wipoGiftValues() {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_star_gift_sales_unique_idx ON star_gift_sales (unique_gift_id)`)
+	_, _ = db.Exec(ctx, fmt.Sprintf(wipoGiftValueTrigger, rate))
 	_, _ = db.Exec(ctx, `WITH g AS (
   SELECT x.gift_id, COALESCE(
     (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
@@ -2669,6 +2702,29 @@ _wipo_sub("internal/rpc/wipo_gift_tiles.go", [(
 	}
 	return out""")])
 print("маркет: все копии подарка в одной перепродаже")
+
+# 44f. Переводы GRAM в личных сообщениях, как в Telegram (Android и iOS): «Отправить GRAM» в чате,
+#      сообщение о переводе в переписке. Включается TELESRV_WALLET_INTERNAL_TRANSFERS (ставит установщик).
+#      Стартовый бонус GRAM остаётся у каждого, но переводить его нельзя — только сверх бонуса (защита от
+#      накрутки через новые аккаунты); в играх и маркете бонус тратится как обычно.
+_wipo_sub("internal/config/config.go", [(
+    """	if cfg.WalletInternalTransfers && cfg.StarGiftTONStartingGrant != 0 {""",
+    """	if false && cfg.WalletInternalTransfers && cfg.StarGiftTONStartingGrant != 0 { // WipoGram: бонус не переводится (см. TransferWalletGram)""")])
+_wipo_sub("internal/store/postgres/wallet_gram_transfer.go", [(
+    """	if s.startingGrant != 0 {
+		return domain.WalletGramTransferResult{}, domain.ErrWalletTransferStartingGrant
+	}
+	fromUserID, toUserID""",
+    """	keepGrant := s.startingGrant // WipoGram: стартовый бонус остаётся на балансе, переводится только сверх него
+	if keepGrant < 0 {
+		keepGrant = 0
+	}
+	fromUserID, toUserID"""), (
+    """UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
+ WHERE user_id=$1 AND balance_nanoton>=$2 RETURNING balance_nanoton`, fromUserID, amountNanoton).Scan(&fromBalance); err != nil {""",
+    """UPDATE ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
+ WHERE user_id=$1 AND balance_nanoton>=$2+(CASE WHEN granted THEN $3::bigint ELSE 0 END) RETURNING balance_nanoton`, fromUserID, amountNanoton, keepGrant).Scan(&fromBalance); err != nil {""")])
+print("кошелёк: переводы GRAM в личных сообщениях")
 
 # 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
 #     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).
