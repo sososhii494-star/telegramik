@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16c"
+WIPO_PATCH_VERSION = "2026-12-16d"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2476,28 +2476,8 @@ _wipo_sub("internal/rpc/convert_channels_core.go", [(
 	}""")])
 print("премиум-реакции: группы и каналы")
 
-# 44b. Премиум-реакции и при «выборочных реакциях»: сервер принимает любые реакции (обычные и
-#      кастомные), клиентам отдаётся chatReactionsAll{allow_custom}. «Без реакций» по-прежнему выключает.
-_wipo_sub("internal/domain/channel.go", [(
-    """	case ChannelReactionPolicySome:
-		switch reaction.Type {""",
-    """	case ChannelReactionPolicySome:
-		// WipoGram: premium reactions everywhere — "some" accepts every valid reaction
-		if reaction.Type == MessageReactionEmoji || reaction.Type == MessageReactionCustomEmoji {
-			return true
-		}
-		switch reaction.Type {""")])
-_wipo_sub("internal/rpc/convert_channels_core.go", [(
-    """	case domain.ChannelReactionPolicySome:
-		reactions := make([]tg.ReactionClass, 0, len(policy.Emoticons)+len(policy.CustomEmojiIDs))""",
-    """	case domain.ChannelReactionPolicySome:
-		if true { // WipoGram: premium reactions everywhere
-			out := &tg.ChatReactionsAll{}
-			out.SetAllowCustom(true)
-			return out
-		}
-		reactions := make([]tg.ReactionClass, 0, len(policy.Emoticons)+len(policy.CustomEmojiIDs))""")])
-print("премиум-реакции: выборочные реакции")
+# 44b. (убрано) — при «выборочных реакциях» в канале/группе ставятся только реакции, которые выбрал владелец
+#      (обычные и премиум из его списка). «Все реакции» — любые, включая премиум; «Нет» — без реакций.
 
 # 44c. Плитки магазина: одна плитка на подарок (по названию) на всех устройствах.
 #      Приоритет: в продаже (не аукцион) → идущий аукцион → маркет (люди выставили NFT) → остальные.
