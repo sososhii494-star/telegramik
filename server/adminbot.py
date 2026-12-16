@@ -1589,8 +1589,10 @@ def act(kind, body):
 PAGE = 8
 
 
-def catalog(only_enabled=False, q=""):
+def catalog(only_enabled=False, q="", gid=0):
     where = ["true"]
+    if gid:
+        where.append("c.gift_id=%d" % int(gid))
     if only_enabled:
         where.append("c.enabled")
     if q:
@@ -1782,18 +1784,61 @@ def nft_step(chat_id, message_id=None):
         names = [f.get("names", {}).get(k[0], "случайно") for k in kinds]
         if not f.get("qty"):
             return ask_qty(chat_id, "nft", message_id)
-        return confirm(chat_id, "<b>Выдать NFT?</b>\nПодарок: <b>%d</b>\nКому: <b>%s</b>\nМодель: <b>%s</b>\nУзор: <b>%s</b>\nФон: <b>%s</b>\nКоличество: <b>%d</b>"
-                       % (f["gid"], esc(f["who"]), *[esc(n) for n in names], f["qty"]), "nx", message_id, "u:%d" % f["uid"])
+        return confirm(chat_id, "<b>Выдать NFT?</b>\nПодарок: <b>%d</b>\nКому: <b>%s</b>\nМодель: <b>%s</b>\nУзор: <b>%s</b>\nФон: <b>%s</b>\nКоличество: <b>%d</b>%s"
+                       % (f["gid"], esc(f["who"]), *[esc(n) for n in names], f["qty"],
+                          "\n✦ <b>Крафт-NFT</b>: будет помечен как скрафченный, повторно крафтить его нельзя (как в Telegram)."
+                          if "models" in (f.get("crafted") or []) else ""), "nx", message_id, "u:%d" % f["uid"])
     key, label = kinds[step]
     items = f["col"].get(key, [])
     page = f.get("page", 0)
     flt = (f.get("filter") or "").lower()
     shown = [x for x in enumerate(items) if flt in x[1]["name"].lower()] if flt else list(enumerate(items))
-    rows = pager(shown, page, lambda x: btn(x[1]["name"], "np:%d" % x[0]), "nq",
-                 ([[btn("Показать все", "nqa", "nav.back")]] if flt else []) + [[btn("Случайно", "np:-1", "nav.random")], cancel_row()])
+    # Обычные и крафт — раздельно, без путаницы:
+    #  модель: вкладки «Обычные» (по умолчанию) / «Крафт»;
+    #  фон: крафт-фоны (Crafted Gradient) только для крафт-модели, к обычной модели — только обычные фоны.
+    craft_model = "models" in (f.get("crafted") or [])
+    crafted_n = sum(1 for x in items if nft_is_craft(x)) if key == "models" or (key == "backdrops" and craft_model) else 0
+    if key == "backdrops" and not craft_model:
+        shown = [x for x in shown if not nft_is_craft(x[1])]
+    mode = f.get("craft") or "plain"        # plain | craft
+    if crafted_n and not flt:                # поиск по названию ищет сразу в обеих вкладках
+        shown = [x for x in shown if nft_is_craft(x[1]) == (mode == "craft")]
+    f["shown"] = [x[0] for x in shown]
+    extra = []
+    if crafted_n:
+        extra.append([btn(("• " if mode == "plain" else "") + "Обычные (%d)" % (len(items) - crafted_n), "nqc:plain", "nav.back"),
+                      btn(("• " if mode == "craft" else "") + "✦ Крафт (%d)" % crafted_n, "nqc:craft", "g.nft")])
+    rnd = "Случайная крафт" if mode == "craft" and crafted_n else "Случайно"
+    rows = pager(shown, page, lambda x: btn(nft_attr_label(x[1]), "np:%d" % x[0]), "nq",
+                 extra + ([[btn("Показать все", "nqa", "nav.back")]] if flt else []) + [[btn(rnd, "np:-1", "nav.random")], cancel_row()])
     PENDING[chat_id] = {"kind": "nft_filter"}
-    screen(chat_id, "%s<b>NFT: выбери %s</b> (%d из %d)\nНажми или <b>напиши название</b>, чтобы найти:"
-           % (em("msg.ask"), label, len(shown), len(items)), {"inline_keyboard": rows}, message_id)
+    hint = ""
+    if key == "models" and crafted_n:
+        hint = ("\n<b>Обычные</b> — как при улучшении, редкость в процентах.\n<b>✦ Крафт</b> — модели, которые получаются только крафтом "
+                "(Uncommon / Rare / Epic / Legendary). Такой NFT выдаётся помеченным «скрафченным».")
+    elif key == "backdrops" and crafted_n:
+        hint = "\nДля крафт-модели доступны и крафт-фоны (✦ Crafted Gradient)."
+    screen(chat_id, "%s<b>NFT: выбери %s</b> (%d из %d)\nНажми или <b>напиши название</b>, чтобы найти:%s"
+           % (em("msg.ask"), label, len(shown), len(items), hint), {"inline_keyboard": rows}, message_id)
+
+
+NFT_RARITY = {"uncommon": "Uncommon", "rare": "Rare", "epic": "Epic", "legendary": "Legendary"}
+
+
+def nft_is_craft(a):
+    return bool(a.get("crafted")) or str(a.get("name") or "").startswith("Crafted Gradient")
+
+
+def nft_attr_label(a):
+    """название атрибута с редкостью: «Name (1.2%)» или «✦ Name (Legendary)» для крафт-моделей"""
+    name = str(a.get("name") or "?")
+    kind = str(a.get("rarity_kind") or "permille")
+    if kind in NFT_RARITY:
+        r = NFT_RARITY[kind]
+    else:
+        pm = int(a.get("rarity_permille") or 0)
+        r = ("%.1f%%" % (pm / 10.0)).replace(".0%", "%") if pm else ""
+    return ("✦ " if nft_is_craft(a) else "") + name + (" (%s)" % r if r else "")
 
 
 # ---------------------------------- официальные (дроп) ----------------------------------
@@ -1806,6 +1851,58 @@ def official():
         _OFFICIAL["items"] = (res.get("gifts") or []) if st == 200 else []
         _OFFICIAL["t"] = time.time()
     return _OFFICIAL["items"]
+
+
+def auction_gifts():
+    """Аукционные подарки Telegram из скачанного каталога (как в Telegram: продаются только через аукцион)."""
+    return sorted([g for g in official() if g.get("auction")], key=lambda g: gift_name(g).lower())
+
+
+def auction_source_ids():
+    """Образцы для аукционов (импортированы выключенными с sort_order 1000) — в магазин не выкладываются."""
+    return {int(x) for x in sql("SELECT c.gift_id FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id "
+                                "WHERE r.official_gift_id IS NOT NULL AND NOT c.enabled AND c.sort_order=1000") if x.strip().isdigit()}
+
+
+def gift_name(g):
+    return (g.get("title") or "").strip() or "Подарок %s" % g.get("source_gift_id")
+
+
+def auction_source(off):
+    """Образец для аукциона: аукционный подарок Telegram, импортированный в каталог выключенным и не аукционным
+    (его самого купить или открыть по ссылке нельзя). Из него сервер создаёт аукцион с твоими параметрами.
+    Возвращает (подарок из catalog(), "") или (None, ошибка)."""
+    src = re.sub(r"\D", "", str(off.get("source_gift_id") or ""))
+    if not src:
+        return None, "нет id подарка"
+    q = ("SELECT c.gift_id FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id "
+         "WHERE r.official_gift_id=%s AND NOT r.auction AND NOT c.enabled ORDER BY c.gift_id DESC LIMIT 1" % src)
+    have = sql(q)
+    if not (have and have[0].strip().isdigit()):
+        body = {"source_gift_id": src, "title": gift_name(off), "stars": max(int(off.get("stars") or 0), 1),
+                "convert_stars": 0, "enabled": False, "sort_order": 1000, "availability_total": 1,
+                "include_collectible": bool(off.get("can_upgrade"))}
+        ok, err = act("/v1/official-gifts/import", body)
+        if not ok and body["include_collectible"] and "invalid collectible" in err:
+            body["include_collectible"] = False
+            ok, err = act("/v1/official-gifts/import", body)
+        if not ok:
+            return None, err
+        gid = (sql("SELECT c.gift_id FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id "
+                   "WHERE r.official_gift_id=%s AND NOT c.enabled ORDER BY c.gift_id DESC LIMIT 1" % src) or [""])[0].strip()
+        if not gid.isdigit():
+            return None, "подарок не импортировался"
+        # образец не должен сам стать аукционом Telegram с его датами: снимаем признак аукциона
+        sql("""BEGIN;
+UPDATE star_gift_catalog_revisions r SET auction=false, auction_slug='', gifts_per_round=0, auction_start_date=0,
+  auction_round_duration=0
+FROM star_gift_catalog c WHERE c.active_revision_id=r.id AND c.gift_id=%(g)s;
+UPDATE star_gift_catalog SET enabled=false, availability_remains=0, updated_at=now() WHERE gift_id=%(g)s;
+COMMIT;""" % {"g": gid})
+        have = [gid]
+    gid = int(have[0])
+    g = next(iter(catalog(gid=gid)), None)
+    return (g, "") if g else (None, "образец подарка не найден")
 
 
 # =====================================================================================
@@ -2142,13 +2239,15 @@ SELECT (SELECT count(*) FROM u)||'|'||(SELECT count(*) FROM unique_star_gifts x 
         return done(chat_id, "<b>Удалено из магазина: %d.</b> Оставлено плиткой маркета: %d. Перезапусти приложение."
                     % (len(drop_), len(keep)), kb([back("gl:0")]), mid)
     if a == "gcl":
-        hit = [g for g in catalog() if g["upgradable"] or g["auction"]]
+        ex = auction_source_ids()
+        hit = [g for g in catalog() if (g["upgradable"] or g["auction"]) and g["id"] not in ex]
         return confirm(chat_id, "<b>Сделать распроданными %d подарков?</b>\nВсе улучшаемые (с NFT-версией) и аукционные. Как в Telegram: "
                        "купить новый нельзя, а в магазине на месте подарка будет плитка «Перепродажа» с NFT, которые люди "
                        "выставили на продажу. Базовые (мишки, кольца и т.п.) не трогаются. Новый тираж — через «Дроп»." % len(hit),
                        "gcly", mid, "gl:0")
     if a == "gcly":
-        ids = ",".join(str(g["id"]) for g in catalog() if g["upgradable"] or g["auction"])
+        ex = auction_source_ids()
+        ids = ",".join(str(g["id"]) for g in catalog() if (g["upgradable"] or g["auction"]) and g["id"] not in ex)
         if ids:
             sql(SOLD_OUT_SQL % {"ids": ids})
         return done(chat_id, "<b>Готово: %d подарков распроданы.</b> Маркет перепродажи у них открыт. Перезапусти приложение, "
@@ -2301,6 +2400,12 @@ COMMIT;""" % {"g": n(0)})
         FLOW.setdefault(chat_id, {})["filter"] = ""
         FLOW[chat_id]["page"] = 0
         return nft_step(chat_id, mid)
+    if a == "nqc":
+        if chat_id not in FLOW:
+            return main_menu(chat_id, mid)
+        FLOW[chat_id]["craft"] = "craft" if args and args[0] == "craft" else "plain"
+        FLOW[chat_id]["page"] = 0
+        return nft_step(chat_id, mid)
     if a == "np":
         f = FLOW.get(chat_id)
         if not f:
@@ -2308,15 +2413,21 @@ COMMIT;""" % {"g": n(0)})
         kinds = ("models", "patterns", "backdrops")
         key = kinds[f["step"]]
         idx = n(0)
+        if idx < 0 and (f.get("craft") == "craft") and f.get("shown"):
+            idx = secrets.choice(f["shown"])
         if idx >= 0:
             item = f["col"][key][idx]
             f["ids"].append(int(item["id"]))
             f["names"][key] = item["name"]
         else:
             f["ids"].append(0)
+        if idx >= 0 and nft_is_craft(item):
+            f.setdefault("crafted", []).append(key)
         f["step"] += 1
         f["page"] = 0
         f["filter"] = ""
+        f["craft"] = "plain"
+        f.pop("shown", None)
         return nft_step(chat_id, mid)
     if a == "nx":
         f = FLOW.pop(chat_id, None)
@@ -2435,16 +2546,54 @@ COMMIT;""" % {"n": n_, "w": where})
         g = next((x for x in catalog() if x["id"] == n(0)), None)
         return wiz_start(chat_id, "auction", {"gid": n(0)}, g["title"] if g else str(n(0)), mid)
     if a == "al":
-        items = catalog()
-        rows = pager(items, n(0), lambda g: btn("%s — %d" % (g["title"], g["stars"]), "ga:%d" % g["id"]), "al", [[back()]])
-        return screen(chat_id, em("msg.ask") + "<b>Аукцион</b>\nИз какого подарка запустить?", {"inline_keyboard": rows}, mid)
+        all_ = official()
+        if not all_:
+            return done(chat_id, "Каталог официальных подарков пуст — сначала скачай его (пункт 5 в bat).", kb([back()]), mid, ok=False)
+        if "auction" not in all_[0]:
+            return done(chat_id, "<b>Сначала обнови сервер</b> (bat, пункт 1): нынешний не сообщает, какие подарки аукционные.",
+                        kb([back()]), mid, ok=False)
+        items = auction_gifts()
+        if not items:
+            return done(chat_id, "В скачанном каталоге Telegram нет аукционных подарков. Обнови каталог: bat, пункт 5.",
+                        kb([back()]), mid, ok=False)
+        rows = pager(items, n(0), lambda g: btn("%s — от %s" % (gift_name(g), g.get("stars") or "?"),
+                                                "ao:%s" % g["source_gift_id"]), "al",
+                     [[btn("Удалить NFT с банка по названию", "nfx", "main.auction", "danger")], [back()]])
+        return screen(chat_id, em("msg.ask") + "<b>Аукцион</b>\nАукционные подарки Telegram (%d). Выбери, какой разыграть:" % len(items),
+                      {"inline_keyboard": rows}, mid)
+    if a == "nfx":
+        return ask(chat_id, "nfx_name", "<b>Удалить NFT с банка MRKT</b>\nВведи название подарка (например <code>Khabib's Papakha</code> "
+                   "или просто <code>papakha</code>). NFT людей не трогаются.", mid)
+    if a == "nfxg":
+        return nfx_card(chat_id, args[0], mid)
+    if a == "nfxall":
+        st = nfx_stats(args[0])
+        return confirm(chat_id, "<b>Удалить у всех %d NFT «%s»?</b>\nИз них у людей: <b>%d</b>. NFT пропадут из профилей, "
+                       "с продажи (MRKT и Telegram) и из аренды. Отменить нельзя." % (st.get("everywhere", 0), esc(st.get("title") or ""),
+                                                                                    st.get("people", 0)),
+                       "nfxally:%s" % args[0], mid, "nfxg:%s" % args[0])
+    if a in ("nfxy", "nfxally"):
+        before, after = nfx_run(args[0], everyone=(a == "nfxally"))
+        removed = int(before.get("everywhere", 0)) - int(after.get("everywhere", 0))
+        fixed = int(before.get("taken", 0)) - int(after.get("taken", 0))
+        text = ("<b>%s</b>\nУдалено %s: <b>%d</b> NFT\nПобедителям аукциона выдано свободных номеров: <b>%d</b>%s\n"
+                "Люди могут улучшать свои подарки." % (esc(after.get("title") or before.get("title") or ""),
+                                                      "у всех" if a == "nfxally" else "с банка", removed, fixed,
+                                                      ("\nБез свободного номера осталось: <b>%d</b> (тираж закончился)" % after["taken"])
+                                                      if after.get("taken") else ""))
+        return done(chat_id, text, kb([btn("Удалить ещё", "nfx", "main.auction")], [back()]), mid)
+    if a == "ao":
+        g = next((x for x in auction_gifts() if str(x["source_gift_id"]) == args[0]), None)
+        if not g:
+            return done(chat_id, "Подарок не найден — открой список заново.", kb([back("al:0")]), mid, ok=False)
+        return wiz_start(chat_id, "auction", {"src": str(g["source_gift_id"])}, gift_name(g), mid)
 
     # --- дроп ---
     if a == "dl":
         items = official()
         if not items:
             return done(chat_id, "Каталог официальных подарков пуст — сначала скачай его (пункт 5 в bat).", message_id=mid, ok=False)
-        rows = pager(list(enumerate(items)), n(0), lambda x: btn("%s — %s" % (x[1].get("title") or x[1]["source_gift_id"], x[1].get("stars")),
+        rows = pager([x for x in enumerate(items) if not x[1].get("auction")], n(0), lambda x: btn("%s — %s" % (x[1].get("title") or x[1]["source_gift_id"], x[1].get("stars")),
                                                                  "dg:%d" % x[0]), "dl",
                      [[btn("Дроп всех сразу как в Telegram (без аукционных)", "dall:all", "main.drop", "success")],
                       [btn("Дроп всех с NFT сразу", "dall:nft", "main.drop")], [back()]])
@@ -2496,7 +2645,10 @@ COMMIT;""" % {"n": n_, "w": where})
         threading.Thread(target=run, daemon=True).start()
         return done(chat_id, "<b>Начал дроп %d подарков.</b> Напишу, когда закончу." % len(items), kb([back()]), mid)
     if a == "dg":
-        g = official()[n(0)]
+        offs = official()
+        if n(0) >= len(offs) or offs[n(0)].get("auction"):
+            return done(chat_id, "Подарок не найден — открой список заново.", kb([back("dl:0")]), mid, ok=False)
+        g = offs[n(0)]
         return wiz_start(chat_id, "drop", {"idx": n(0)}, g.get("title") or str(g["source_gift_id"]), mid)
     if a == "wz":      # кнопка с готовым значением
         return wiz_value(chat_id, args[0], mid)
@@ -2515,7 +2667,7 @@ COMMIT;""" % {"n": n_, "w": where})
             line = "%d %d %d" % (d["total"], d["price"], d["delay"])
             return on_input(chat_id, {"text": line}, {"kind": "drop", "idx": w["ctx"]["idx"]})
         line = "%d %d %d %d %d" % (d["total"], d["per"], d["mins"], d["start"], d["price"])
-        return on_input(chat_id, {"text": line}, {"kind": "auction", "gid": w["ctx"]["gid"]})
+        return on_input(chat_id, {"text": line}, dict(w["ctx"], kind="auction"))
 
     # --- WipoDrop ---
     if a == "dp":
@@ -2529,7 +2681,7 @@ COMMIT;""" % {"n": n_, "w": where})
     if a == "dpn":
         threading.Thread(target=drop_restock, kwargs={"limit": 40}, daemon=True).start()
         return drop_admin(chat_id, mid, "Пополнение запущено — нажми «Обновить» через минуту.")
-    if a in ("dpo", "dpr", "dpu", "dpa", "dps"):
+    if a in ("dpo", "dpr", "dpu", "dpa", "dps", "dpk", "dph"):
         c = drop_cfg()
         if a == "dpa":
             c["autostock"] = not c.get("autostock", True)
@@ -2539,11 +2691,19 @@ COMMIT;""" % {"n": n_, "w": where})
         if a == "dpo":
             c["on"] = not c["on"]
         elif a == "dpr":
-            seq = [8000, 8500, 8800, 9000, 9200, 9500]
-            c["rtp_bp"] = seq[(seq.index(int(c["rtp_bp"])) + 1) % len(seq)] if int(c["rtp_bp"]) in seq else 8800
+            seq = [6500, 7000, 7200, 7500, 7800, 8000, 8500, 9000]
+            c["rtp_bp"] = seq[(seq.index(int(c["rtp_bp"])) + 1) % len(seq)] if int(c["rtp_bp"]) in seq else 7200
         elif a == "dpu":
-            seq = [8500, 8800, 9000, 9200, 9500]
-            c["up_edge_bp"] = seq[(seq.index(int(c["up_edge_bp"])) + 1) % len(seq)] if int(c["up_edge_bp"]) in seq else 9200
+            seq = [6500, 7000, 7500, 8000, 8500, 9000]
+            c["up_edge_bp"] = seq[(seq.index(int(c["up_edge_bp"])) + 1) % len(seq)] if int(c["up_edge_bp"]) in seq else 7000
+        elif a == "dpk":
+            seq = [7000, 7500, 8000, 8500, 9000]
+            cur = int(c.get("crash_bp") or 8000)
+            c["crash_bp"] = seq[(seq.index(cur) + 1) % len(seq)] if cur in seq else 8000
+        elif a == "dph":
+            seq = [8800, 9000, 9200, 9400, 9600]
+            cur = int(c.get("hilo_bp") or 9200)
+            c["hilo_bp"] = seq[(seq.index(cur) + 1) % len(seq)] if cur in seq else 9200
         drop_save_cfg(c)
         mk_bump()
         return drop_admin(chat_id, mid, "Сохранено.")
@@ -3016,8 +3176,18 @@ DELETE FROM peer_star_gifts WHERE id IN (SELECT id FROM w_p);
 COMMIT;
 """
 
-def flush_user_cache():
-    """кэш профилей сервера в Redis (статус/NFT у имени) — сбрасываем, чтобы после обнуления сразу было видно"""
+def flush_user_cache(uids=None):
+    """кэш профилей сервера в Redis (статус/NFT у имени). С uids — сбрасываем только этих людей
+    (раньше каждый выигрыш/продажа сбрасывал кэш ВСЕХ — сервер заново грузил всех из базы, мессенджер лагал)."""
+    ids = sorted({int(u) for u in (uids or []) if str(u).lstrip("-").isdigit() and int(u) > 0})
+    if uids is not None:
+        if not ids:
+            return
+        subprocess.run(COMPOSE + ["exec", "-T", "redis", "sh", "-c",
+                                  "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" del %s >/dev/null"
+                                  % " ".join("user:base:%d" % u for u in ids[:500])],
+                       capture_output=True, text=True, timeout=60)
+        return
     subprocess.run(COMPOSE + ["exec", "-T", "redis", "sh", "-c",
                               "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" --scan --pattern 'user:base:*' | "
                               "xargs -r -n 500 redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" del >/dev/null"],
@@ -3060,6 +3230,108 @@ UPDATE peer_star_gifts p SET gift_id=b.to_gift, catalog_revision_id=b.to_rev
 UPDATE star_gift_catalog SET updated_at=now() WHERE gift_id=(SELECT min(gift_id) FROM star_gift_catalog);
 COMMIT;
 """
+
+
+
+
+# ---------------------------------- аукционные подарки не попадают на @mrkt_bank ----------------------------------
+# Кони, папахи, UFC Strike и другие аукционные подарки: их NFT не выпускаются в хранилище, не выдаются призами
+# WipoDrop и не принимаются ставкой в апгрейде (иначе они уходили бы на банк). Список названий: аукционные подарки
+# из каталога Telegram + все подарки, по которым на сервере когда-либо создавался аукцион.
+def auction_titles_sync():
+    try:
+        mq("CREATE TABLE IF NOT EXISTS wipo_auction_titles(t text PRIMARY KEY)")
+        names = {gift_name(g).strip().lower() for g in auction_gifts() if gift_name(g).strip()}
+        names = {n for n in names if not n.startswith("подарок ")}
+        if names:
+            mq("INSERT INTO wipo_auction_titles(t) SELECT unnest(ARRAY[%s]) ON CONFLICT DO NOTHING" % ",".join(lit(n) for n in sorted(names)))
+        mq("""INSERT INTO wipo_auction_titles(t) SELECT DISTINCT lower(btrim(title)) FROM star_gift_catalog_revisions
+ WHERE auction AND btrim(COALESCE(title,''))<>'' ON CONFLICT DO NOTHING""")
+        try:
+            mk_cache_clear = globals().get("mk_bump")
+            if mk_cache_clear:
+                mk_cache_clear()
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        log("auction titles:", repr(e)[:200])
+
+
+# ---------------------------------- одна плитка на подарок в магазине ----------------------------------
+# Каждый аукцион (и повторный дроп) создаёт в каталоге новый подарок с тем же названием — в магазине появлялись
+# одинаковые плитки «продан». Оставляем видимой одну плитку на название:
+#   1) если есть в продаже (идёт аукцион / остались экземпляры) — самую новую из таких;
+#   2) иначе — ту, где люди выставили больше всего на продажу (плитка «маркет»), при равенстве — самую новую.
+# Остальные убираются из витрины (set-enabled=false). Подарки у людей, улучшение, перепродажа и выплаты аукциона
+# от этого не зависят — сервер выдаёт выигрыши и показывает NFT и для скрытых подарков.
+DEDUP_LOCK = threading.Lock()
+
+
+def gift_dedup():
+    if not DEDUP_LOCK.acquire(blocking=False):
+        return []
+    try:
+        with LOCK:
+            mine = [int(x) for x in STATEDATA.get("dedup_hidden", []) if str(x).isdigit()]
+        rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (
+ SELECT c.gift_id::text AS id, lower(btrim(r.title)) AS t, r.title AS title, c.enabled AS en,
+        (NOT r.sold_out AND (NOT r.limited OR COALESCE(c.availability_remains,0)>0)) AS avail,
+        COALESCE(c.availability_resale,0) AS resale, extract(epoch from c.created_at)::bigint AS ts
+ FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+ WHERE (c.enabled OR c.gift_id = ANY(ARRAY[%s]::bigint[])) AND btrim(COALESCE(r.title,''))<>'') x""" % ",".join(map(str, mine)), []) or []
+        groups = {}
+        for g in rows:
+            groups.setdefault(g["t"], []).append(g)
+        hidden, shown, keep_hidden = [], [], set()
+        for t, gs in groups.items():
+            if len(gs) < 2:
+                for g in gs:                      # дубль ушёл — свою скрытую плитку возвращаем
+                    if not g["en"]:
+                        ok, _ = act("/v1/gifts/set-enabled", {"gift_id": int(g["id"]), "enabled": True})
+                        if not ok:
+                            keep_hidden.add(g["id"])
+                continue
+            av = [g for g in gs if g["avail"]]
+            if av:
+                keep = max(av, key=lambda g: (int(g["ts"]), int(g["id"])))
+            else:
+                keep = max(gs, key=lambda g: (int(g["resale"]), int(g["ts"]), int(g["id"])))
+            for g in gs:
+                if g["id"] == keep["id"]:
+                    if not g["en"]:
+                        ok, err = act("/v1/gifts/set-enabled", {"gift_id": int(g["id"]), "enabled": True})
+                        if ok:
+                            shown.append(g["title"])
+                        else:
+                            keep_hidden.add(g["id"])
+                    continue
+                keep_hidden.add(g["id"])
+                if g["en"]:
+                    ok, err = act("/v1/gifts/set-enabled", {"gift_id": int(g["id"]), "enabled": False})
+                    if ok:
+                        hidden.append(g["title"])
+                    else:
+                        keep_hidden.discard(g["id"])
+                        log("dedup: не скрыл", g["id"], err)
+        with LOCK:
+            STATEDATA["dedup_hidden"] = sorted(keep_hidden)
+            save_state(STATEDATA)
+        if hidden or shown:
+            log("магазин: одна плитка на подарок — скрыто: %s; показано: %s" % (", ".join(hidden) or "—", ", ".join(shown) or "—"))
+        return hidden
+    except Exception as e:  # noqa: BLE001
+        log("gift_dedup", repr(e))
+        return []
+    finally:
+        DEDUP_LOCK.release()
+
+
+def gift_dedup_keeper():
+    time.sleep(30)
+    while True:
+        auction_titles_sync()
+        gift_dedup()
+        time.sleep(60)
 
 
 def drop_one(g, total, price, delay=0, premium=None):
@@ -3433,6 +3705,130 @@ def bold_markup(text, entities):
     return "".join(out)
 
 
+
+# ---------------------------------- удаление NFT подарка с банка MRKT по названию ----------------------------------
+# Как разовый скрипт для коней: NFT этого подарка на @mrkt_bank сжигаются, номера освобождаются,
+# победителям аукциона с занятыми номерами даются свободные номера. NFT людей (в профиле, в аренде, выставленные на MRKT) не трогаются.
+NFX_REMOVABLE = """us.gift_id=%(g)d AND NOT us.burned AND us.owner_peer_type='user' AND us.owner_peer_id=%(bank)s
+ AND NOT EXISTS (SELECT 1 FROM wipo_rentals wr WHERE wr.kind='nft' AND wr.ref=us.id::text AND wr.status='rented')
+ AND NOT EXISTS (SELECT 1 FROM wipo_mrkt_listings ml WHERE ml.gift_id=us.id AND ml.seller_id<>%(bank)s)"""
+NFX_ALL = "us.gift_id=%(g)d AND NOT us.burned"
+NFX_TAKEN = """ps.gift_id=%(g)d AND ps.unique_gift_id IS NULL AND ps.gift_num>0 AND NOT ps.converted AND ps.lifecycle_status<>'burned'
+ AND EXISTS (SELECT 1 FROM unique_star_gifts us WHERE us.gift_id=ps.gift_id AND us.num=ps.gift_num)"""
+
+
+def nfx_find(name):
+    return mjson("""SELECT COALESCE(json_agg(x ORDER BY x.bank DESC, x.total DESC),'[]') FROM (
+ SELECT us.gift_id::text AS gid, max(us.title) AS title, count(*) AS total,
+        count(*) FILTER (WHERE us.owner_peer_type='user' AND us.owner_peer_id=%s) AS bank
+ FROM unique_star_gifts us WHERE NOT us.burned AND us.title ILIKE %s GROUP BY us.gift_id LIMIT 20) x"""
+                 % (MK_BANK, lit("%" + name.replace("%", "").replace("_", "\\_") + "%")), []) or []
+
+
+def nfx_stats(gid):
+    bank = MK_BANK
+    q = {"g": int(gid), "bank": bank}
+    return mjson("""SELECT row_to_json(x) FROM (SELECT
+ (SELECT max(title) FROM unique_star_gifts WHERE gift_id=%(g)d) AS title,
+ (SELECT count(*) FROM unique_star_gifts us WHERE %(rm)s) AS removable,
+ (SELECT count(*) FROM unique_star_gifts us WHERE us.gift_id=%(g)d AND NOT us.burned AND us.owner_peer_type='user' AND us.owner_peer_id=%(bank)s) AS on_bank,
+ (SELECT count(*) FROM unique_star_gifts us WHERE us.gift_id=%(g)d AND NOT us.burned AND NOT (us.owner_peer_type='user' AND us.owner_peer_id=%(bank)s)) AS people,
+ (SELECT count(*) FROM unique_star_gifts us WHERE %(al)s) AS everywhere,
+ (SELECT count(*) FROM peer_star_gifts ps WHERE %(tk)s) AS taken) x""" % dict(q, rm=NFX_REMOVABLE % q, tk=NFX_TAKEN % q, al=NFX_ALL % q)) or {}
+
+
+def nfx_run(gid, everyone=False):
+    q = {"g": int(gid), "bank": MK_BANK}
+    q["sel"] = (NFX_ALL % q) if everyone else (NFX_REMOVABLE % q)
+    body = """DO $wipo$
+DECLARE bank bigint; u record; p record; nn int; lim int;
+BEGIN
+  PERFORM set_config('wipo.rental_ok', '1', true);
+  bank := %(bank)s;
+  IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
+  FOR u IN SELECT us.id, us.gift_id FROM unique_star_gifts us WHERE %(sel)s ORDER BY us.id FOR UPDATE OF us LOOP
+    nn := GREATEST(900000000, (SELECT COALESCE(max(num),0) FROM unique_star_gifts WHERE gift_id=u.gift_id)) + 1;
+    DELETE FROM star_gift_listings WHERE unique_gift_id=u.id;
+    DELETE FROM wipo_mrkt_listings WHERE gift_id=u.id;
+    DELETE FROM wipo_rentals WHERE kind='nft' AND ref=u.id::text AND status='listed';
+    UPDATE wipo_rentals SET status='cancelled' WHERE kind='nft' AND ref=u.id::text AND status='rented';
+    UPDATE unique_star_gifts SET burned=true, craft_chance_permille=0, offer_min_stars=0, num=nn, slug='removed-' || u.id, updated_at=now()
+     WHERE id=u.id;
+    UPDATE peer_star_gifts SET lifecycle_status='burned', unsaved=true, pinned_order=0, transfer_stars=0,
+           can_export_at=0, can_transfer_at=0, can_resell_at=0, drop_original_details_stars=0, can_craft_at=0
+     WHERE unique_gift_id=u.id AND lifecycle_status<>'burned';
+  END LOOP;
+  FOR p IN SELECT ps.id, ps.gift_id, ps.gift_num FROM peer_star_gifts ps WHERE %(tk)s ORDER BY ps.id LOOP
+    PERFORM 1 FROM star_gift_catalog WHERE gift_id=p.gift_id FOR UPDATE;
+    lim := LEAST(
+      COALESCE((SELECT cr.supply_total FROM star_gift_catalog c JOIN star_gift_collectible_revisions cr ON cr.id=c.collectible_revision_id
+                WHERE c.gift_id=p.gift_id), 0),
+      COALESCE((SELECT a.last_gift_num FROM star_gift_auctions a WHERE a.gift_id=p.gift_id), 0));
+    nn := NULL;
+    SELECT n INTO nn FROM generate_series(1, GREATEST(lim, 0)) n
+     WHERE NOT EXISTS (SELECT 1 FROM unique_star_gifts us WHERE us.gift_id=p.gift_id AND us.num=n)
+       AND NOT EXISTS (SELECT 1 FROM peer_star_gifts x WHERE x.gift_id=p.gift_id AND x.gift_num=n AND x.lifecycle_status<>'burned')
+     ORDER BY n LIMIT 1;
+    IF nn IS NULL THEN CONTINUE; END IF;
+    UPDATE star_gift_auction_acquired SET gift_num=nn WHERE gift_id=p.gift_id AND gift_num=p.gift_num;
+    UPDATE peer_star_gifts SET gift_num=nn WHERE id=p.id;
+  END LOOP;
+  -- плитка «маркет» в магазине: пересчёт выставленных на продажу (как делает сервер)
+  UPDATE star_gift_catalog c SET
+   availability_resale=(SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts x ON x.id=l.unique_gift_id WHERE x.gift_id=c.gift_id AND NOT l.suspended),
+   resell_min_stars=COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts x ON x.id=l.unique_gift_id
+     WHERE x.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended
+       AND l.amount <= 10 * (SELECT r.stars FROM star_gift_catalog_revisions r WHERE r.id=c.active_revision_id)),0),
+   updated_at=now()
+  WHERE c.gift_id=%(g)d;
+END $wipo$;""" % dict(q, tk=NFX_TAKEN % q)
+    before = nfx_stats(gid)
+    sql(body)
+    after = nfx_stats(gid)
+    try:
+        mk_bump()
+    except Exception:  # noqa: BLE001
+        pass
+    threading.Thread(target=flush_user_cache, daemon=True).start()
+    return before, after
+
+
+def nfx_card(chat_id, gid, mid=None):
+    st = nfx_stats(gid)
+    if not st or not st.get("title"):
+        return done(chat_id, "Подарок не найден.", kb([back("nfx")]), mid, ok=False)
+    text = ("<b>%s</b>\n\n"
+            "На банке MRKT: <b>%d</b> NFT, из них удалить можно <b>%d</b>\n"
+            "(не трогаются: выставленные людьми на MRKT и сданные в аренду)\n"
+            "У людей: <b>%d</b> — удаляются только кнопкой «у всех»\n"
+            "Победители аукциона, чей номер занят: <b>%d</b> — получат свободный номер\n\n"
+            "Можно удалить только с банка или <b>у всех</b> — тогда NFT пропадут и у людей "
+            "(из профилей, с продажи и из аренды). Подарки, которые люди ещё не улучшили, останутся — их можно будет улучшить.\n"
+            "Удалённые NFT пропадут из мессенджера, MRKT и WipoDrop, их номера освободятся. Отменить нельзя."
+            % (esc(st["title"]), st["on_bank"], st["removable"], st["people"], st["taken"]))
+    rows = []
+    if st["removable"] or st["taken"]:
+        rows.append([btn("Удалить %d NFT с банка" % st["removable"], "nfxy:%s" % gid, "nav.yes", "danger")])
+    if st.get("everywhere"):
+        rows.append([btn("Удалить у всех: %d NFT" % st["everywhere"], "nfxall:%s" % gid, "nav.cancel", "danger")])
+    rows.append([back("nfx")])
+    return screen(chat_id, em("msg.ask") + text, {"inline_keyboard": rows}, mid)
+
+
+def nfx_input(chat_id, text):
+    name = (text or "").strip()
+    if len(name) < 3:
+        return ask(chat_id, "nfx_name", "Минимум 3 буквы. Введи название подарка (например <code>Khabib's Papakha</code> или просто <code>papakha</code>):")
+    items = nfx_find(name)
+    if not items:
+        return done(chat_id, "NFT с названием «%s» не нашёл." % esc(name), kb([btn("Искать ещё", "nfx", "main.auction")], [back()]), ok=False)
+    if len(items) == 1:
+        return nfx_card(chat_id, items[0]["gid"])
+    rows = [[btn("%s — на банке %d, всего %d" % (x["title"], x["bank"], x["total"]), "nfxg:%s" % x["gid"])] for x in items]
+    rows.append([back("nfx")])
+    return screen(chat_id, em("msg.ask") + "<b>Нашёл несколько подарков.</b> Выбери нужный:", {"inline_keyboard": rows})
+
+
 def on_input(chat_id, msg, p):
     text = (msg.get("text") or msg.get("caption") or "").strip()
     kind = p["kind"]
@@ -3442,6 +3838,8 @@ def on_input(chat_id, msg, p):
         return shop_input(chat_id, p, text)
     if kind == "drop_cap":
         return drop_set_cap(chat_id, text)
+    if kind == "nfx_name":
+        return nfx_input(chat_id, text)
     if kind == "drop_colprice":
         return drop_set_colprice(chat_id, text)
     if kind in ("ma_field", "ma_emoji"):
@@ -3991,12 +4389,21 @@ FROM channel_boost_slots WHERE user_id=777000""" % (p["cid"], int(text)))
             total, per, mins, start, price = [int(x) for x in text.split()[:5]]
         except ValueError:
             return done(chat_id, "Нужно пять целых чисел.", ok=False)
-        g = next((x for x in catalog() if x["id"] == p["gid"]), None)
-        if not g:
-            return done(chat_id, "Подарок не найден.", ok=False)
         if per > total or per <= 0 or total <= 0 or mins <= 0 or price <= 0 or start < 0:
             return done(chat_id, "Проверь числа: тираж ≥ за раунд > 0, минуты > 0, цена > 0.", ok=False)
-        slug = "auc-%d-%s" % (g["id"], format(int(time.time()), "x"))
+        if p.get("src"):
+            off = next((x for x in auction_gifts() if str(x["source_gift_id"]) == p["src"]), None)
+            if not off:
+                return done(chat_id, "Аукционный подарок не найден в каталоге Telegram.", ok=False)
+            g, err = auction_source(off)
+            if not g:
+                return done(chat_id, "<b>Ошибка:</b> " + esc(err), ok=False)
+            g["title"] = gift_name(off)
+        else:
+            g = next(iter(catalog(gid=int(p.get("gid") or 0))), None) if p.get("gid") else None
+        if not g:
+            return done(chat_id, "Подарок не найден.", ok=False)
+        slug = "%s-%s" % ((re.sub(r"[^a-z0-9]+", "", g["title"].lower())[:30] or "auc-%d" % g["id"]), format(int(time.time()), "x"))
         body = {"source_gift_id": g["id"], "source_revision_id": g["rev"], "title": g["title"], "stars": price,
                 "convert_stars": 0, "enabled": True, "support_only": False, "auction_slug": slug,
                 "availability_total": total, "gifts_per_round": per,
@@ -4008,6 +4415,8 @@ FROM channel_boost_slots WHERE user_id=777000""" % (p["cid"], int(text)))
             return done(chat_id, "<b>Ошибка:</b> " + esc(admin_err(st, res)), ok=False)
         body["source_sha256"] = (res.get("details") or {}).get("source_sha256", "")
         ok, err = act("/v1/gifts/create-auction", body)
+        if ok:
+            threading.Thread(target=lambda: (auction_titles_sync(), gift_dedup()), daemon=True).start()
         return done(chat_id, ("<b>Аукцион создан.</b>\nТираж <b>%d</b>, по <b>%d</b> за раунд, раунд <b>%d</b> мин, старт через <b>%d</b> мин."
                               % (total, per, mins, start)) if ok else "<b>Ошибка:</b> " + esc(err), ok=ok)
     if kind == "drop":
@@ -4475,14 +4884,16 @@ MA_ERRS = {"WIPO_NAME_TAKEN": "Это имя уже занято", "WIPO_GONE": 
            "WIPO_NOT_OWNER": "Это больше не твой актив", "WIPO_NOSTARS": "Недостаточно звёзд"}
 
 # ---------- обмен GRAM <-> звёзды ----------
-# 1 GRAM = 100 звёзд при покупке звёзд; 1 звезда = 0.009 GRAM при продаже звёзд.
-# Круг GRAM -> звёзды -> GRAM теряет 10%, поэтому бесконечного роста баланса нет.
+# Курс в обе стороны одинаковый: 1 GRAM = 100 звёзд, 1 звезда = 0.01 GRAM (как пополнение: 1 ★ Telegram = 1 GRAM = 100 ★).
+# Круг GRAM -> звёзды -> GRAM ничего не добавляет (звёзды целые, остаток GRAM не списывается), бесконечного роста нет.
 EX_STARS_PER_GRAM = 100
-EX_NANO_PER_STAR = 9000000
+EX_NANO_PER_STAR = 10000000
 
 
 def parse_gram_nano(raw):
-    s = str(raw or "").strip().replace(" ", "").replace(",", ".")
+    s = str(raw or "").strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    if s.startswith("."):
+        s = "0" + s
     whole, _, frac = s.partition(".")
     if not whole.isdigit() or (frac and not frac.isdigit()) or len(frac) > 9:
         raise MAErr("Укажи сумму числом, до 9 знаков после запятой")
@@ -4494,6 +4905,19 @@ def stars_of(uid):
 
 
 def exchange(uid, direction, raw):
+    try:
+        r = _exchange(uid, direction, raw)
+        log("обмен", uid, direction, raw, "ok", r.get("got_stars"), r.get("got_nano"))
+        return r
+    except MAErr as e:
+        log("обмен", uid, direction, raw, "отказ:", e)
+        raise
+    except Exception as e:  # noqa: BLE001
+        log("обмен", uid, direction, raw, "ОШИБКА:", repr(e))
+        raise MAErr("Обмен не прошёл: " + str(e).splitlines()[0][:120])
+
+
+def _exchange(uid, direction, raw):
     if direction == "buy":
         nano = parse_gram_nano(raw)
         if nano <= 0:
@@ -4501,6 +4925,9 @@ def exchange(uid, direction, raw):
         stars = nano * EX_STARS_PER_GRAM // 1000000000
         if stars <= 0:
             raise MAErr("Минимум 0.01 GRAM")
+        if stars > 10000000:
+            raise MAErr("За раз — не больше 10 000 000 звёзд")
+        nano = stars * 1000000000 // EX_STARS_PER_GRAM      # списываем ровно за целые звёзды, остаток не сгорает
         if nano > balance(uid):
             raise MAErr("Недостаточно GRAM на балансе")
         extra = ("INSERT INTO stars_balances(user_id,balance,granted,updated_at) VALUES (%d,0,false,now()) ON CONFLICT (user_id) DO NOTHING;\n"
@@ -4514,6 +4941,8 @@ def exchange(uid, direction, raw):
         if not s.isdigit() or int(s) <= 0:
             raise MAErr("Укажи целое число звёзд")
         stars = int(s)
+        if stars > 10000000:
+            raise MAErr("За раз — не больше 10 000 000 звёзд")
         nano = stars * EX_NANO_PER_STAR
         extra = ("UPDATE stars_balances SET balance=balance-%d,updated_at=now() WHERE user_id=%d AND balance>=%d;\n"
                  "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOSTARS'; END IF;\n"
@@ -4523,7 +4952,8 @@ def exchange(uid, direction, raw):
         gram_move(0, uid, nano, "Обмен звёзд на GRAM", "Обмен звёзд на GRAM", extra)
     else:
         raise MAErr("Неизвестный тип обмена")
-    return {"balance": str(balance(uid)), "stars": str(stars_of(uid))}
+    return {"balance": str(balance(uid)), "stars": str(stars_of(uid)), "got_stars": stars if direction == "buy" else 0,
+            "got_nano": str(nano) if direction == "sell" else "0", "spent_nano": str(nano) if direction == "buy" else "0"}
 
 
 def balance(uid):
@@ -5441,6 +5871,14 @@ def _crash_settle(uid, a, cashout_now):
     return {"status": "running", "elapsed": round(elapsed, 3), "mult": float(now_mult)}
 
 
+def safe_int(v, default=0):
+    """число из запроса мини-аппа: мусор -> понятная ошибка, а не «ошибка сервера»"""
+    try:
+        return int(str(v).strip()) if v is not None and str(v).strip() != "" else default
+    except (TypeError, ValueError):
+        raise MAErr("Неверное число")
+
+
 def games_api(uid, path, body):
     if path == "g_info":
         seed = _seed_row(uid)
@@ -5515,7 +5953,7 @@ def games_api(uid, path, body):
             return _instant(uid, "coin", cur, amount, calc)
         if path == "g_dice":
             mode = body.get("mode")
-            num = int(body.get("number") or 0)
+            num = safe_int(body.get("number") or 0)
             if mode not in ("exact", "even", "odd", "low", "high") or (mode == "exact" and not 1 <= num <= 6):
                 raise MAErr("Выбери ставку")
             mult = (GAME_EDGE * (6 if mode == "exact" else 2)).quantize(Decimal("0.01"))
@@ -5539,7 +5977,7 @@ def games_api(uid, path, body):
                 return (target if ok else Decimal(0)), {"target": str(target), "chance": float(chance * 100), "roll": f[0]}
             return _instant(uid, "upgrade", cur, amount, calc)
         if path == "g_mines_start":
-            mines = int(body.get("mines") or 0)
+            mines = safe_int(body.get("mines") or 0)
             if not 1 <= mines <= 24:
                 raise MAErr("Мин от 1 до 24")
             if _active(uid, "mines"):
@@ -5575,7 +6013,7 @@ def games_api(uid, path, body):
                 out = {"status": "won", "mult": float(m), "payout": str(pay), "mines": st["mines"], "picks": st["picks"]}
                 out.update(bal or _balances(uid))
                 return out
-            cell = int(body.get("cell", -1))
+            cell = safe_int(body.get("cell", -1))
             if not 0 <= cell <= 24 or cell in st["picks"]:
                 raise MAErr("Выбери другую клетку")
             if cell in st["mines"]:
@@ -5689,7 +6127,7 @@ def ma_api(uid, tgu, path, body):
         rent_create(uid, body.get("kind", ""), body.get("ref", ""), body.get("price", ""), body.get("days", 30))
         return {"ok": True}
     if path == "rent_cancel":
-        rent_cancel(uid, int(body.get("id") or 0))
+        rent_cancel(uid, safe_int(body.get("id") or 0))
         return {"ok": True}
     r_ = shop_api(uid, tgu, path, body)
     if r_ is not None:
@@ -5697,7 +6135,7 @@ def ma_api(uid, tgu, path, body):
     if path == "exchange":
         return exchange(uid, str(body.get("dir", "")), body.get("amount", ""))
     if path == "rent_take":
-        return {"until": rent_take(uid, int(body.get("id") or 0), body.get("days", 1)), "balance": str(balance(uid))}
+        return {"until": rent_take(uid, safe_int(body.get("id") or 0), body.get("days", 1)), "balance": str(balance(uid))}
     raise MAErr("Неизвестный запрос")
 
 
@@ -6035,11 +6473,13 @@ class PgPipe:
             if not self._alive():
                 self._start()
             marker = "__WIPO_%s__" % secrets.token_hex(8)
+            self.unsent = False
             try:
                 self.p.stdin.write(text.strip().rstrip(";") + ";\n\\echo " + marker + " :ERROR :LAST_ERROR_MESSAGE\n")
                 self.p.stdin.flush()
             except (BrokenPipeError, OSError, ValueError):
                 self._kill()
+                self.unsent = True              # запрос точно не ушёл в базу — его можно повторить
                 raise RuntimeError("database pipe closed")
             rows, end = [], time.time() + timeout
             while True:
@@ -6140,20 +6580,33 @@ def mk_cached(key, ttl, fn):
     return val
 
 
-def mk_flush_soon():
-    """кэш профилей сервера (статус-подарок у имени) — сбрасываем не чаще раза в 15 секунд"""
-    if _MK_FLUSH["pending"]:
-        return
-    _MK_FLUSH["pending"] = True
+def mk_flush_soon(*uids):
+    """кэш профилей сервера (статус-подарок у имени): сбрасываем только у участников сделки, пачкой раз в 3 секунды"""
+    with LOCK:
+        ids = _MK_FLUSH.setdefault("ids", set())
+        if uids:
+            ids.update(int(u) for u in uids if u)
+        else:
+            _MK_FLUSH["all"] = True
+        if _MK_FLUSH["pending"]:
+            return
+        _MK_FLUSH["pending"] = True
 
     def run():
         try:
-            time.sleep(max(0, 15 - (time.time() - _MK_FLUSH["at"])))
-            _MK_FLUSH["at"] = time.time()
-            flush_user_cache()
+            time.sleep(3)
+            with LOCK:
+                every, todo = _MK_FLUSH.pop("all", False), set(_MK_FLUSH.get("ids") or ())
+                _MK_FLUSH["ids"] = set()
+                _MK_FLUSH["pending"] = False
+            if every:
+                time.sleep(max(0, 15 - (time.time() - _MK_FLUSH["at"])))
+                _MK_FLUSH["at"] = time.time()
+                flush_user_cache()
+            elif todo:
+                flush_user_cache(todo)
         except Exception as e:  # noqa: BLE001
             log("mrkt flush", repr(e))
-        finally:
             _MK_FLUSH["pending"] = False
     threading.Thread(target=run, daemon=True).start()
 
@@ -6645,7 +7098,7 @@ DELETE FROM wipo_mrkt_listings WHERE gift_id=%(g)d;
 INSERT INTO wipo_mrkt_listings(gift_id,seller_id,price) VALUES (%(g)d,%(u)d,%(p)d);
 INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) SELECT 'list',%(g)d,gift_id,%(u)d,%(p)d FROM unique_star_gifts WHERE id=%(g)d;
 """ % {"g": gid, "u": uid, "p": price, "fz": MK_FROZEN % uid, "move": mk_move_sql(str(gid), str(uid), "bank")})
-    mk_flush_soon()
+    mk_flush_soon(uid)
     return {"ok": True, "price": str(price)}
 
 
@@ -6659,7 +7112,7 @@ IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_LISTED'; END IF;
 %(move)s
 INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) SELECT 'delist',%(g)d,gift_id,%(u)d,pr FROM unique_star_gifts WHERE id=%(g)d;
 """ % {"g": gid, "u": uid, "move": mk_move_sql(str(gid), "bank", str(uid))})
-    mk_flush_soon()
+    mk_flush_soon(uid)
     mk_sweep()
     return {"ok": True}
 
@@ -6696,7 +7149,7 @@ INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price)
         "n1": mk_notify("s", "'<b>Подарок продан!</b>\n'||wipo_mk_name(%d)||' купили за <b>'||wipo_mk_g(pr)||' GRAM</b>.\n"
                              "Тебе зачислено <b>'||wipo_mk_g(pr-fee)||' GRAM</b>'||CASE WHEN fee>0 THEN ' (комиссия '||wipo_mk_g(fee)||')' ELSE '' END||'.'" % gid),
         "n2": mk_notify(str(uid), "'<b>Покупка прошла!</b>\n'||wipo_mk_name(%d)||' уже в твоём профиле. Списано <b>'||wipo_mk_g(pr)||' GRAM</b>.'" % gid)})
-    mk_flush_soon()
+    mk_flush_soon(uid)
     mk_sweep()
     return {"ok": True}
 
@@ -6773,7 +7226,7 @@ INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price)
             "cs": mk_credit("s", "a-fee", "'MRKT: продажа '||wipo_mk_name(g)", "bu"),
             "cf": mk_credit(str(int(c["fee_to"])), "fee", "'MRKT: комиссия с '||wipo_mk_name(g)", "s") if int(c["fee_to"]) else "",
             "n": mk_notify("bu", "'<b>Твоё предложение приняли!</b>\n'||wipo_mk_name(g)||' уже в твоём профиле за <b>'||wipo_mk_g(a)||' GRAM</b>.'")})
-    mk_flush_soon()
+    mk_flush_soon(uid, int(mone("SELECT buyer_id FROM wipo_mrkt_offers WHERE id=%d" % oid) or 0))
     mk_sweep()
     return {"ok": True}
 
@@ -6962,8 +7415,8 @@ def mk_notifier():
 DROP_DIR = "/root/wipo-drop"
 DROP_LISTEN = ("127.0.0.1", 2640)
 DROP_TOKEN_FILE = "/opt/wipobot/drop_token"
-DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "odds_v4": False, "odds_v5": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
-                "sell_bp": 9000, "cap": 40000}
+DROP_DEFAULT = {"on": True, "odds_v2": False, "odds_v3": False, "odds_v4": False, "odds_v5": False, "odds_v6": False, "odds_v7": False, "odds_v8": False, "rtp_bp": 8800, "up_edge_bp": 9200, "rate": 100, "url": "", "autostock": True,
+                "sell_bp": 9000, "cap": 40000, "crash_bp": 8000, "hilo_bp": 9200}
 DROP_VALUE_CAP = 40000
 # кейсы: ключ, название, цена в звёздах, цвет
 DROP_CASES = [
@@ -6996,6 +7449,7 @@ ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 
 ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS tries int NOT NULL DEFAULT 0;
 ALTER TABLE wipo_drop_log ADD COLUMN IF NOT EXISTS err text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS wipo_drop_log_mint ON wipo_drop_log(id) WHERE status='mint';
+CREATE INDEX IF NOT EXISTS wipo_usg_model ON unique_star_gifts(model_attribute_id) WHERE NOT burned;
 """
 
 # подарок лежит в хранилище, свободен (не выставлен на MRKT/в Telegram, не в аренде) и его можно передать
@@ -7004,7 +7458,8 @@ DROP_POOL_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_pee
  AND NOT EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id={u}.id)
  AND NOT EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref={u}.id::text AND r.status IN ('listed','rented'))
  AND EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id={u}.id AND ps.owner_peer_type='user' AND ps.owner_peer_id={bank}
-   AND ps.lifecycle_status='active')"""
+   AND ps.lifecycle_status='active')
+ AND NOT EXISTS(SELECT 1 FROM wipo_auction_titles wat WHERE wat.t=lower(btrim({u}.title)))"""
 
 # цена модели в звёздах («флор»): ручная → мин. цена на MRKT → средняя из последних продаж → флор коллекции → цена подарка × редкость
 # защита от накрутки: лот считается, только если висит больше 6 часов; продажи — только между разными людьми;
@@ -7020,10 +7475,11 @@ SELECT m.id AS mid,
      JOIN star_gift_catalog c ON c.gift_id=cr.gift_id JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
      WHERE cp.title=lower(trim(r.title))) AS colmin,
   (SELECT stars FROM wipo_drop_prices dp WHERE dp.model_id=m.id) AS manual,
-  (SELECT min(l.price)/10000000 FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id
-     WHERE u.model_attribute_id=m.id AND l.created_at < now()-interval '6 hours' AND %(valid)s) AS floor,
-  (SELECT avg(z.price)::bigint/10000000 FROM (SELECT s.price FROM wipo_mrkt_sales s JOIN unique_star_gifts u ON u.id=s.gift_id
-     WHERE s.gift_id>0 AND s.buyer_id<>s.seller_id AND u.model_attribute_id=m.id ORDER BY s.id DESC LIMIT 5) z) AS sales,
+  (SELECT min(l.price)/10000000 FROM unique_star_gifts u JOIN wipo_mrkt_listings l ON l.gift_id=u.id
+     WHERE u.model_attribute_id=m.id AND NOT u.burned AND l.created_at < now()-interval '6 hours' AND %(valid)s) AS floor,
+  (SELECT avg(z.price)::bigint/10000000 FROM (SELECT s.price FROM unique_star_gifts u
+     JOIN LATERAL (SELECT s.id, s.price FROM wipo_mrkt_sales s WHERE s.gift_id=u.id AND s.buyer_id<>s.seller_id ORDER BY s.id DESC LIMIT 5) s ON true
+     WHERE u.model_attribute_id=m.id AND NOT u.burned ORDER BY s.id DESC LIMIT 5) z) AS sales,
   ((SELECT (r.stars + cr.upgrade_stars) FROM star_gift_collectible_revisions cr JOIN star_gift_catalog c ON c.gift_id=cr.gift_id
      JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id WHERE cr.id=m.collectible_revision_id)
      * (SELECT LEAST(8, GREATEST(1, 1 + ln(GREATEST(r.stars,1)/25.0)/ln(2))) FROM star_gift_collectible_revisions cr
@@ -7038,7 +7494,8 @@ FROM star_gift_catalog c
 JOIN star_gift_collectible_revisions cr ON cr.id=c.collectible_revision_id AND cr.status='published' AND cr.issued < cr.supply_total - 5
 JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
 JOIN star_gift_collectible_models m ON m.collectible_revision_id=cr.id
-WHERE NOT m.crafted LIMIT 6000) x"""
+WHERE NOT m.crafted AND NOT r.auction AND NOT (NOT c.enabled AND c.sort_order=1000)
+  AND NOT EXISTS(SELECT 1 FROM wipo_auction_titles wat WHERE wat.t=lower(btrim(r.title))) LIMIT 6000) x"""
 
 
 def drop_cfg():
@@ -7067,6 +7524,23 @@ def drop_cfg():
         c["rtp_bp"] = min(int(c["rtp_bp"]), 7800)
         c["up_edge_bp"] = min(int(c["up_edge_bp"]), 7500)
         c["odds_v5"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v6"):
+        # строже (один раз): кейсы и батлы в среднем возвращают 72%, апгрейд — 70% (шанс не выше ~46%), краш — 80%
+        c["rtp_bp"] = min(int(c["rtp_bp"]), 7200)
+        c["up_edge_bp"] = min(int(c["up_edge_bp"]), 7000)
+        c["crash_bp"] = min(int(c.get("crash_bp") or 8000), 8000)
+        c["odds_v6"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v7"):
+        # хай-лоу строже (один раз): каждый угаданный шаг в среднем возвращает 90% (2 карты — 81%, 3 карты — 73%)
+        c["hilo_bp"] = min(int(c.get("hilo_bp") or 9000), 9000)
+        c["odds_v7"] = True
+        drop_save_cfg(c)
+    if not c.get("odds_v8"):
+        # хай-лоу: забрать можно только от ×2, шаг 92% — выигрывает примерно каждая третья игра (≈31%), в среднем возврат ≈73%
+        c["hilo_bp"] = 9200
+        c["odds_v8"] = True
         drop_save_cfg(c)
     return c
 
@@ -7151,7 +7625,9 @@ def drop_bank():
 def drop_values(model_ids):
     """цены моделей в звёздах (кэш 2 мин); потолок — DROP_VALUE_CAP"""
     now = time.time()
-    if now - _DROP_VAL["t"] > 120 or _DROP_VAL["ver"] != _MK["ver"]:
+    # цены меняются медленно: пересчёт раз в 10 минут, после сделок на MRKT — не чаще раза в 2 минуты
+    # (раньше пересчёт шёл после каждой сделки — тяжёлый запрос грузил базу, и мессенджер лагал)
+    if now - _DROP_VAL["t"] > 600 or (_DROP_VAL["ver"] != _MK["ver"] and now - _DROP_VAL["t"] > 120):
         _DROP_VAL.update(t=now, ver=_MK["ver"], v={}, b={})
     need = sorted({int(x) for x in model_ids if x} - set(_DROP_VAL["v"]))
     cap = int(drop_cfg().get("cap") or DROP_VALUE_CAP)
@@ -7470,8 +7946,14 @@ def _drop_restock(limit):
 
 
 def drop_balances(uid):
-    r = _balances(uid)
-    return {"stars": r["stars"], "gram": r["balance"]}
+    """баланс через постоянное соединение с базой (без запуска docker на каждый запрос)"""
+    try:
+        r = (mone("SELECT COALESCE((SELECT balance FROM stars_balances WHERE user_id=%d),0)||'|'||"
+                  "COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=%d),0)" % (uid, uid)) or "0|0").split("|")
+        return {"stars": str(r[0] or 0), "gram": str(r[1] if len(r) > 1 else 0)}
+    except Exception:  # noqa: BLE001
+        r = _balances(uid)
+        return {"stars": r["stars"], "gram": r["balance"]}
 
 
 def _drop_cost(price, cur):
@@ -7579,7 +8061,18 @@ def drop_open(uid, key, cur, sig=""):
 
 def _drop_tx(body, uid):
     try:
-        out = sql("DO $wipo$ %s\nEND $wipo$;\n%s" % (body, BAL_SQL % (uid, uid)))
+        try:
+            MK_PG.query("DO $wipo$ %s\nEND $wipo$" % body, timeout=30)
+            out = None
+        except RuntimeError as e:
+            if str(e) == "database pipe closed" and getattr(MK_PG, "unsent", False):
+                # соединение упало ещё до запроса — один раз делаем по-старому
+                out = sql("DO $wipo$ %s\nEND $wipo$;\n%s" % (body, BAL_SQL % (uid, uid)))
+            elif str(e) in ("database pipe closed", "database timeout"):
+                log("drop tx: база не ответила", e)
+                raise MAErr("Сервер был занят — проверь баланс и историю, затем попробуй ещё раз")
+            else:
+                raise
     except RuntimeError as e:
         m = str(e)
         if "WIPO_BANKLOW" in m:
@@ -7596,6 +8089,8 @@ def _drop_tx(body, uid):
             raise MAErr("Этот подарок уже продан")
         log("drop sql:", m[:300])
         raise MAErr("Не получилось, попробуй ещё раз")
+    if out is None:
+        return drop_balances(uid)
     for line in reversed(out):
         if "|" in line:
             a, b = line.split("|", 1)
@@ -7624,7 +8119,7 @@ def drop_mint(log_id):
             _give_hidden_restore(body)
     if ok:
         mq("UPDATE wipo_drop_log SET status='done' WHERE id=%d AND status='mint'" % int(log_id))
-        flush_user_cache()
+        flush_user_cache([r["user_id"]])
         return True
     log("drop mint %s:" % log_id, admin_err(st, res)[:200])
     mq("UPDATE wipo_drop_log SET tries=tries+1, err=%s WHERE id=%d" % (lit(admin_err(st, res)[:300]), int(log_id)))
@@ -7699,7 +8194,7 @@ def drop_sell(uid, b):
         body += "UPDATE wipo_drop_log SET info=info||jsonb_build_object('sold',%d) WHERE id=%d;\n" % (price, lid)
         bal = _drop_tx(body, uid)
     mk_bump()
-    flush_user_cache()
+    flush_user_cache([uid])
     return dict(bal, sold=price)
 
 
@@ -7709,7 +8204,8 @@ DROP_STAKE_OK_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner
  AND NOT EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id={u}.id)
  AND NOT EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref={u}.id::text AND r.status IN ('listed','rented'))
  AND EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id={u}.id AND ps.owner_peer_type='user' AND ps.owner_peer_id={uid}
-   AND ps.lifecycle_status='active' AND GREATEST(ps.can_transfer_at, 0) <= extract(epoch from now()))"""
+   AND ps.lifecycle_status='active' AND GREATEST(ps.can_transfer_at, 0) <= extract(epoch from now()))
+ AND NOT EXISTS(SELECT 1 FROM wipo_auction_titles wat WHERE wat.t=lower(btrim({u}.title)))"""
 
 
 def drop_inventory(uid):
@@ -7880,7 +8376,7 @@ def drop_live():
 
 def drop_history(uid):
     rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT d.id::text AS id, d.kind, d.case_key, d.currency, d.cost::text AS cost,
- d.prize_stars, d.value, d.stake_value, d.win, d.chance, d.status, d.info, extract(epoch from d.created_at)::bigint AS t,
+ d.prize_stars, d.value, d.stake_value, d.win, d.chance, d.status, (d.info - '_k') AS info, extract(epoch from d.created_at)::bigint AS t,
  d.prize_gift::text AS gift, (d.created_at > now()-interval '7 days') AS fresh,
  CASE WHEN d.win OR d.kind='case' THEN d.info->>'title' ELSE d.info->'stake'->>'title' END AS title,
  CASE WHEN d.win OR d.kind='case' THEN d.info->>'num' ELSE d.info->'stake'->>'num' END AS num,
@@ -7896,12 +8392,841 @@ def drop_history(uid):
     return {"items": rows}
 
 
+
+# =====================================================================================
+#                 WipoDrop: КРАШ НА ПОДАРКАХ и БАТЛЫ КЕЙСОВ
+# =====================================================================================
+# Краш: ставка звёздами, множитель растёт e^(k·t); успел забрать — выигрыш ставка×множитель:
+#   NFT из хранилища @mrkt_bank на эту сумму (самый дорогой, что влезает) + остаток звёздами.
+# Батлы: 2–4 игрока открывают одни и те же кейсы; у кого сумма призов больше — забирает ВСЁ.
+#   Свободные места можно занять ботами (бот играет деньгами хранилища; если бот выиграл — призы остаются в хранилище).
+# Все расчёты на сервере, каждая игра — одна транзакция в базе; результат честный (seed + номер игры).
+
+DROP_CRASH_K = 0.12            # рост множителя: ×2 за ~5.8 с, ×5 за ~13 с, ×10 за ~19 с
+DROP_CRASH_MAX = Decimal("25") # выше ×25 не растёт
+DROP_CRASH_MIN_BET = 10
+DROP_BATTLE_TTL = 900          # открытый батл без соперников закрывается через 15 минут (деньги возвращаются)
+DROP_BATTLE_MAX_CASES = 5
+
+DROP_GAMES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS wipo_drop_battles(id bigserial PRIMARY KEY, creator bigint NOT NULL, size int NOT NULL CHECK (size BETWEEN 2 AND 4),
+  cases jsonb NOT NULL, cost bigint NOT NULL CHECK (cost > 0), status text NOT NULL DEFAULT 'open', players jsonb NOT NULL DEFAULT '[]',
+  seed text NOT NULL, result jsonb, created_at timestamptz NOT NULL DEFAULT now(), finished_at timestamptz);
+CREATE INDEX IF NOT EXISTS wipo_drop_battles_open ON wipo_drop_battles(id DESC) WHERE status='open';
+CREATE INDEX IF NOT EXISTS wipo_drop_log_crash ON wipo_drop_log(user_id) WHERE kind='crash' AND status='live';
+"""
+
+
+def _dcrash_bp():
+    return max(5000, min(9700, int(drop_cfg().get("crash_bp") or 8500)))
+
+
+def _dcrash_point(r):
+    """точка краша: средний возврат = crash_bp (по умолчанию 85%); часть игр падает сразу на ×1.00"""
+    edge = Decimal(_dcrash_bp()) / Decimal(10000)
+    if r >= 0.999999:
+        return DROP_CRASH_MAX
+    cp = (edge / Decimal(1 - r)).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return max(Decimal("1.00"), min(cp, DROP_CRASH_MAX))
+
+
+def _dcrash_maxwin():
+    """максимальный выигрыш за раунд (звёзды) — вдвое больше самого дорогого приза кейсов"""
+    return int(drop_cfg().get("cap") or DROP_VALUE_CAP) * 2
+
+
+def _dcrash_mult(elapsed):
+    if elapsed <= 0:
+        return Decimal("1.00")
+    return min(DROP_CRASH_MAX, Decimal(str(math.exp(DROP_CRASH_K * elapsed))).quantize(Decimal("0.01"), rounding="ROUND_DOWN"))
+
+
+def _dcrash_time(mult):
+    """через сколько секунд множитель дойдёт до mult"""
+    return math.log(max(1.0, float(mult))) / DROP_CRASH_K
+
+
+_CRASH_MEM = {}          # uid -> живой раунд краша в памяти: опрос «как дела» не трогает базу
+
+
+def _dcrash_live(uid):
+    return mjson("""SELECT row_to_json(x) FROM (SELECT id, cost, nonce, info FROM wipo_drop_log
+ WHERE user_id=%d AND kind='crash' AND status='live' ORDER BY id DESC LIMIT 1) x""" % uid)
+
+
+def _dcrash_payout_gift(value, used=()):
+    """самый дорогой подарок хранилища, который влезает в сумму выигрыша (не дешевле 30% суммы — иначе выгоднее звёздами)"""
+    best = None
+    for g in drop_pool():
+        v = int(g["value"])
+        if v <= value and v >= value * 0.3 and str(g["id"]) not in used and (best is None or v > int(best["value"])):
+            best = g
+    return best
+
+
+def drop_crash_start(uid, b):
+    bank = _drop_check(uid)
+    amount = mk_int(b.get("amount"), "размер ставки")
+    hi = _stake_max()
+    if not DROP_CRASH_MIN_BET <= amount <= hi:
+        raise MAErr("Ставка от %d до %s звёзд" % (DROP_CRASH_MIN_BET, nf_ru(hi)))
+    auto = None
+    if str(b.get("auto") or "").strip():
+        try:
+            auto = Decimal(str(b.get("auto")).replace(",", ".")).quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            raise MAErr("Автовывод — число, например 2")
+        if not Decimal("1.10") <= auto <= DROP_CRASH_MAX:
+            raise MAErr("Автовывод от ×1.10 до ×%s" % DROP_CRASH_MAX)
+    with DROP_LOCK, _game_lock(uid):
+        live = _dcrash_live(uid)
+        if live and _dcrash_settle(uid, live, False)["status"] == "running":   # прошлый раунд закончился — досчитаем
+            raise MAErr("Раунд уже идёт")
+        seed = _seed_row(uid)
+        nonce = int(seed["nonce"])
+        roll = _floats(seed, nonce, 1)[0]
+        cp = _dcrash_point(roll)
+        maxwin = _dcrash_maxwin()
+        cap_mult = max(Decimal("1.10"), (Decimal(maxwin) / Decimal(amount)).quantize(Decimal("0.01"), rounding="ROUND_DOWN"))
+        if cp > cap_mult:                     # дальше максимального выигрыша не растёт — раунд заканчивается на нём
+            cp = cap_mult
+        started = time.time() + 1.2           # отсчёт перед стартом
+        info = {"cp": str(cp), "auto": str(auto) if auto else "", "started": started}
+        title = "WipoDrop: краш, ставка"
+        body = ("DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, "stars", -amount, title) + _bank_sql(bank, "stars", amount, title) +
+                "INSERT INTO wipo_drop_log(user_id,kind,currency,cost,stake_value,roll,nonce,info,status) VALUES "
+                "(%d,'crash','stars',%d,%d,%.8f,%d,%s,'live');\n" % (uid, amount, amount, roll, nonce, lit(json.dumps(info))) +
+                "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid)
+        bal = _drop_tx(body, uid)
+        _seed_used(uid)
+        _CRASH_MEM[uid] = {"info": info, "cost": amount}
+    out = {"status": "running", "elapsed": -1.2, "nonce": nonce, "k": DROP_CRASH_K, "auto": float(auto) if auto else 0,
+           "max_mult": float(cap_mult)}
+    out.update(bal)
+    return out
+
+
+def _dcrash_settle(uid, r, cashout_now, want=None):
+    """r — живая запись краша; возвращает состояние, при окончании — рассчитывает (идемпотентно: статус live -> done)"""
+    info = r["info"] or {}
+    cp = Decimal(info["cp"])
+    amount = int(r["cost"])
+    elapsed = time.time() - float(info["started"])
+    now = _dcrash_mult(elapsed)
+    auto = Decimal(info["auto"]) if info.get("auto") else None
+    if auto and auto <= cp and (now >= auto or now >= cp):
+        return _dcrash_finish(uid, r, auto, cp, True)
+    if now >= cp:
+        return _dcrash_finish(uid, r, None, cp, False)
+    if cashout_now:
+        m = now
+        if want is not None and Decimal("1.01") <= want < now:   # платим ровно тот ×, что был на кнопке (сеть могла задержать запрос)
+            m = want
+        return _dcrash_finish(uid, r, m, cp, False)
+    return {"status": "running", "elapsed": round(elapsed, 3), "mult": float(now), "amount": amount, "k": DROP_CRASH_K,
+            "auto": float(auto) if auto else 0}
+
+
+def _dcrash_finish(uid, r, mult, cp, auto, title="WipoDrop: краш"):
+    bank = drop_bank()
+    lid = int(r["id"])
+    amount = int(r["cost"])
+    info = dict(r["info"] or {})
+    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='done' WHERE id=%d AND status='live';\n"
+            "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % lid)
+    out = {"status": "lost", "cp": float(cp)}
+    gift = None
+    if mult is not None and mult > 1:
+        value = int(Decimal(amount) * mult)
+        gift = _dcrash_payout_gift(value)
+        rest = value - (int(gift["value"]) if gift else 0)
+        info.update({"cashout": str(mult), "x": float(mult), "auto": bool(auto)})
+        if gift:
+            body += _take_sql(int(gift["id"]), uid, bank)
+            info.update(_prize_info(gift, {"num": gift.get("num")}))
+        if rest > 0:
+            body += _bank_sql(bank, "stars", -rest, title + ", выигрыш") + _bal_sql(uid, "stars", rest, title + ", выигрыш")
+        body += ("UPDATE wipo_drop_log SET win=true, prize_gift=%s, prize_stars=%d, value=%d, info=%s WHERE id=%d;\n"
+                 % (int(gift["id"]) if gift else "NULL", rest, int(gift["value"]) if gift else 0, lit(json.dumps(info, ensure_ascii=False)), lid))
+        out = {"status": "won", "mult": float(mult), "cp": float(cp), "payout": value, "win_stars": rest,
+               "gift": dict(_prize_info(gift, {"num": gift.get("num"), "id": str(gift["id"]), "value": int(gift["value"])})) if gift else None,
+               "log_id": str(lid), "sell": _sell_price(int(gift["value"])) if gift else 0}
+    else:
+        info["lost"] = True
+        body += "UPDATE wipo_drop_log SET info=%s WHERE id=%d;\n" % (lit(json.dumps(info)), lid)
+    try:
+        bal = _drop_tx(body, uid)
+    except MAErr as e:
+        if "продан" in str(e):                     # уже рассчитан другим запросом
+            raise MAErr("Раунд уже завершён")
+        if gift and "занят" in str(e):            # подарок увели в последний момент — платим звёздами
+            return _dcrash_finish_stars(uid, r, mult, cp, auto, title)
+        if mult is not None and "пополняется" in str(e):
+            return _dcrash_owe(uid, r, mult, cp, auto)
+        raise
+    if gift:
+        mk_bump()
+        drop_restock_soon()
+    out.update(bal)
+    return out
+
+
+def _dcrash_owe(uid, r, mult, cp, auto):
+    """выигрыш зафиксирован, но звёзд в хранилище сейчас мало: запишем долг, выплатим при пополнении (drop_crash_sweep)"""
+    value = int(Decimal(int(r["cost"])) * mult)
+    info = dict(r["info"] or {}, cashout=str(mult), x=float(mult), auto=bool(auto), owed=True)
+    mq("UPDATE wipo_drop_log SET status='owed', win=true, prize_stars=%d, info=%s WHERE id=%d AND status='live'"
+       % (value, lit(json.dumps(info)), int(r["id"])))
+    out = {"status": "won", "mult": float(mult), "cp": float(cp), "payout": value, "win_stars": value, "gift": None,
+           "owed": True, "log_id": str(r["id"]), "sell": 0}
+    out.update(drop_balances(uid))
+    return out
+
+
+def _dcrash_finish_stars(uid, r, mult, cp, auto, title="WipoDrop: краш"):
+    bank, lid, amount = drop_bank(), int(r["id"]), int(r["cost"])
+    value = int(Decimal(amount) * mult)
+    info = dict(r["info"] or {}, cashout=str(mult), x=float(mult), auto=bool(auto))
+    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='done', win=true, prize_stars=%d, info=%s "
+            "WHERE id=%d AND status='live';\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % (value, lit(json.dumps(info)), lid) +
+            _bank_sql(bank, "stars", -value, title + ", выигрыш") + _bal_sql(uid, "stars", value, title + ", выигрыш"))
+    bal = _drop_tx(body, uid)
+    out = {"status": "won", "mult": float(mult), "cp": float(cp), "payout": value, "win_stars": value, "gift": None, "log_id": str(lid), "sell": 0}
+    out.update(bal)
+    return out
+
+
+def drop_crash_state(uid, cashout, want=None):
+    c = _CRASH_MEM.get(uid) if not cashout else None
+    if c:                                            # раунд ещё точно идёт — отвечаем из памяти, без базы и без общей блокировки
+        info = c["info"]
+        elapsed = time.time() - float(info["started"])
+        now, cp = _dcrash_mult(elapsed), Decimal(info["cp"])
+        auto = Decimal(info["auto"]) if info.get("auto") else None
+        if now < cp and not (auto and now >= auto):
+            return {"status": "running", "elapsed": round(elapsed, 3), "mult": float(now), "amount": int(c["cost"]), "k": DROP_CRASH_K,
+                    "auto": float(auto) if auto else 0}
+    out = _drop_crash_state(uid, cashout, want)
+    if out.get("status") != "running":
+        _CRASH_MEM.pop(uid, None)
+    return out
+
+
+def drop_crash_wait(uid):
+    """ждёт до 8 секунд и отвечает сразу, как только раунд упал или сработал автовывод — краш виден мгновенно"""
+    c = _CRASH_MEM.get(uid)
+    if c:
+        info = c["info"]
+        t0 = float(info["started"])
+        ends = [t0 + _dcrash_time(Decimal(info["cp"]))]
+        if info.get("auto") and Decimal(info["auto"]) <= Decimal(info["cp"]):
+            ends.append(t0 + _dcrash_time(Decimal(info["auto"])))
+        wake = min(min(ends) + 0.03, time.time() + 8)
+        while time.time() < wake and _CRASH_MEM.get(uid) is c:
+            time.sleep(min(0.1, max(0.0, wake - time.time())))
+    return drop_crash_state(uid, False)
+
+
+def _drop_crash_state(uid, cashout, want=None):
+    with DROP_LOCK, _game_lock(uid):
+        r = _dcrash_live(uid)
+        if not r:
+            last = mjson("""SELECT row_to_json(x) FROM (SELECT id, win, value, prize_stars, info FROM wipo_drop_log
+ WHERE user_id=%d AND kind='crash' ORDER BY id DESC LIMIT 1) x""" % uid)
+            out = {"status": "none"}
+            if last:
+                i = last["info"] or {}
+                out = {"status": "won" if last["win"] else "lost", "cp": float(i.get("cp") or 0), "mult": float(i.get("x") or 0),
+                       "payout": int(last["value"] or 0) + int(last["prize_stars"] or 0), "win_stars": int(last["prize_stars"] or 0),
+                       "gift": {k: i.get(k) for k in PRIZE_KEYS + ("num",)} if i.get("model_id") else None, "final": True}
+            out.update(drop_balances(uid))
+            return out
+        if cashout and time.time() < float((r["info"] or {}).get("started") or 0):
+            raise MAErr("Раунд ещё не начался")
+        try:
+            w = Decimal(str(want)).quantize(Decimal("0.01"), rounding="ROUND_DOWN") if want not in (None, "") else None
+        except (InvalidOperation, ValueError):
+            w = None
+        out = _dcrash_settle(uid, r, cashout, w)
+        if out["status"] == "running":
+            if uid not in _CRASH_MEM:                # после перезапуска бота: раунд снова в памяти, опрос не грузит базу
+                _CRASH_MEM[uid] = {"info": r["info"] or {}, "cost": int(r["cost"])}
+            out.update(drop_balances(uid))
+        return out
+
+
+def drop_crash_sweep():
+    """брошенные раунды: рассчитать (автовывод или проигрыш), чтобы ставка не «висела»; выплатить долги"""
+    bank = drop_bank()
+    for r in mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, user_id, prize_stars FROM wipo_drop_log
+ WHERE kind IN ('crash','hilo') AND status='owed' ORDER BY id LIMIT 20) x""", []) or []:
+        try:
+            body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='done' WHERE id=%d AND status='owed';\n"
+                    "IF NOT FOUND THEN RETURN; END IF;\n" % int(r["id"]) +
+                    _bank_sql(bank, "stars", -int(r["prize_stars"]), "WipoDrop: выигрыш") +
+                    _bal_sql(int(r["user_id"]), "stars", int(r["prize_stars"]), "WipoDrop: выигрыш"))
+            _drop_tx(body, int(r["user_id"]))
+        except MAErr:
+            break                                   # хранилище ещё не пополнилось
+        except Exception as e:  # noqa: BLE001
+            log("drop crash owed", r["id"], repr(e))
+    for r in mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, user_id, cost, nonce, info FROM wipo_drop_log
+ WHERE kind='crash' AND status='live' AND created_at < now()-interval '40 seconds' ORDER BY id LIMIT 30) x""", []) or []:
+        info = r["info"] or {}
+        if time.time() - float(info.get("started") or 0) < _dcrash_time(info.get("cp") or 1) + 3:
+            continue
+        try:
+            with DROP_LOCK, _game_lock(int(r["user_id"])):
+                _dcrash_settle(int(r["user_id"]), r, False)
+        except Exception as e:  # noqa: BLE001
+            log("drop crash sweep", r["id"], repr(e))
+
+
+# ---------------------------------- батлы кейсов ----------------------------------
+# ---------------------------------------------------------------- WipoDrop: Хай-Лоу
+# Колода из 13 рангов (1 — самый дешёвый NFT колоды, 13 — самый дорогой). Каждая карта — независимая, ранги равновероятны.
+# Игрок угадывает: следующая карта «выше или равна» / «ниже или равна» (на краях — «выше» / «равно» / «ниже»).
+# Множитель шага = hilo_bp / вероятность. Забрать можно после первого верного ответа: NFT на сумму + остаток звёздами.
+DROP_HILO_MAX = Decimal("1000")
+DROP_HILO_MIN_CASH = Decimal("2")            # забрать можно от ×2
+DROP_HILO_IDLE = 1800                       # 30 минут без действий — игра закрывается сама (выигрыш выплачивается)
+_HILO_DECK = {"t": 0, "deck": []}
+
+
+def _dhilo_bp():
+    return max(8000, min(9900, int(drop_cfg().get("hilo_bp") or 9200)))
+
+
+def drop_models_list():
+    """все модели призов (для предзагрузки картинок): сначала дорогие — они на виду"""
+    seen, out = set(), []
+    for g in sorted(drop_pool(), key=lambda x: -int(x["value"])):
+        m = g.get("model_id")
+        if m and m not in seen:
+            seen.add(m)
+            out.append(str(m))
+    return out[:300]
+
+
+def drop_hilo_deck():
+    """13 карт для картинок: разные модели хранилища от дешёвой к дорогой"""
+    if time.time() - _HILO_DECK["t"] < 120 and _HILO_DECK["deck"]:
+        return _HILO_DECK["deck"]
+    seen, uniq = set(), []
+    for g in sorted(drop_pool(), key=lambda x: int(x["value"])):
+        if g.get("model_id") and g["model_id"] not in seen:
+            seen.add(g["model_id"])
+            uniq.append(g)
+    deck = []
+    if uniq:
+        n = len(uniq)
+        deck = [_prize_info(uniq[min(n - 1, int(i * n / 13))]) for i in range(13)] if n >= 13 else \
+            [_prize_info(uniq[int(i * n / 13)]) for i in range(13)]
+    _HILO_DECK.update(t=time.time(), deck=deck)
+    return deck
+
+
+def _dhilo_card(key, i):
+    h = hmac.new(key.encode(), ("c:%d" % i).encode(), hashlib.sha256).digest()
+    return int(int.from_bytes(h[:4], "big") / 4294967296.0 * 13) + 1
+
+
+def _dhilo_opts(rank):
+    """варианты для текущей карты: (вероятность, подпись, проверка)"""
+    if rank == 1:
+        return {"hi": (Decimal(12) / 13, "Выше", lambda n: n > 1), "lo": (Decimal(1) / 13, "Равно", lambda n: n == 1)}
+    if rank == 13:
+        return {"hi": (Decimal(1) / 13, "Равно", lambda n: n == 13), "lo": (Decimal(12) / 13, "Ниже", lambda n: n < 13)}
+    return {"hi": (Decimal(14 - rank) / 13, "Выше или равно", lambda n: n >= rank),
+            "lo": (Decimal(rank) / 13, "Ниже или равно", lambda n: n <= rank)}
+
+
+def _dhilo_step(rank, side):
+    p = _dhilo_opts(rank)[side][0]
+    # угаданная карта всегда поднимает множитель хоть немного (на почти верных ходах — ×1.01)
+    return max(Decimal("1.01"), (Decimal(_dhilo_bp()) / Decimal(10000) / p).quantize(Decimal("0.0001"), rounding="ROUND_DOWN"))
+
+
+def _dhilo_live(uid):
+    return mjson("""SELECT row_to_json(x) FROM (SELECT id, cost, nonce, info, extract(epoch from created_at)::float AS t0 FROM wipo_drop_log
+ WHERE user_id=%d AND kind='hilo' AND status='live' ORDER BY id DESC LIMIT 1) x""" % uid)
+
+
+def _dhilo_cap(amount):
+    cap = (Decimal(_dcrash_maxwin()) / Decimal(amount)).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return max(Decimal("1.01"), min(DROP_HILO_MAX, cap))
+
+
+def _dhilo_view(r, extra=None):
+    """состояние для страницы (без ключа колоды)"""
+    i = r["info"] or {}
+    rank, mult, amount = int(i["cur"]), Decimal(i["mult"]), int(r["cost"])
+    opts = {}
+    for side, (p, label, _) in _dhilo_opts(rank).items():
+        st = _dhilo_step(rank, side)
+        opts[side] = {"label": label, "chance": float(p), "step": float(st), "next": float((mult * st).quantize(Decimal("0.01"), rounding="ROUND_DOWN"))}
+    m2 = mult.quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    out = {"status": "running", "id": str(r["id"]), "amount": amount, "cur": rank, "mult": float(m2),
+           "win": int(Decimal(amount) * m2) if m2 > 1 else 0, "hist": i.get("hist") or [], "opts": opts,
+           "cap": float(_dhilo_cap(amount)), "hash": i.get("hash") or "", "skips": int(i.get("skips") or 0),
+           "min_cash": float(DROP_HILO_MIN_CASH), "can_cash": m2 >= DROP_HILO_MIN_CASH}
+    out.update(extra or {})
+    return out
+
+
+def drop_hilo_start(uid, b):
+    bank = _drop_check(uid)
+    amount = mk_int(b.get("amount"), "размер ставки")
+    hi = _stake_max()
+    if not DROP_CRASH_MIN_BET <= amount <= hi:
+        raise MAErr("Ставка от %d до %s звёзд" % (DROP_CRASH_MIN_BET, nf_ru(hi)))
+    with DROP_LOCK, _game_lock(uid):
+        if _dhilo_live(uid):
+            raise MAErr("Игра уже идёт — доиграй или забери выигрыш")
+        seed = _seed_row(uid)
+        nonce = int(seed["nonce"])
+        key = hmac.new(seed["server_seed"].encode(), ("%s:%d:hilo" % (seed["client_seed"], nonce)).encode(), hashlib.sha256).hexdigest()
+        first = _dhilo_card(key, 0)
+        info = {"_k": key, "hash": hashlib.sha256(key.encode()).hexdigest(), "i": 0, "cur": first, "mult": "1",
+                "hist": [{"c": first}], "skips": 0, "ts": time.time()}
+        title = "WipoDrop: хай-лоу, ставка"
+        body = ("DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, "stars", -amount, title) + _bank_sql(bank, "stars", amount, title) +
+                "INSERT INTO wipo_drop_log(user_id,kind,currency,cost,stake_value,roll,nonce,info,status) VALUES "
+                "(%d,'hilo','stars',%d,%d,0,%d,%s,'live');\n" % (uid, amount, amount, nonce, lit(json.dumps(info))) +
+                "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid)
+        bal = _drop_tx(body, uid)
+        _seed_used(uid)
+        r = _dhilo_live(uid)
+    out = _dhilo_view(r, {"nonce": nonce})
+    out.update(bal)
+    return out
+
+
+def _dhilo_save(r, info):
+    n = mq("UPDATE wipo_drop_log SET info=%s WHERE id=%d AND status='live' RETURNING id" % (lit(json.dumps(info)), int(r["id"])))
+    if not any(str(x).strip() for x in (n or [])):
+        raise MAErr("Игра уже завершена")
+    r["info"] = info
+    return r
+
+
+def _dhilo_finish(uid, r, force=False):
+    """забрать: выигрыш = ставка × множитель (NFT на сумму + остаток звёздами)"""
+    info = r["info"] or {}
+    mult = Decimal(info["mult"]).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    if mult <= 1 or (mult < DROP_HILO_MIN_CASH and not force):
+        raise MAErr("Забрать можно от ×%s — угадай ещё" % DROP_HILO_MIN_CASH.normalize())
+    out = _dcrash_finish(uid, r, mult, mult, False, "WipoDrop: хай-лоу")
+    out.update({"key": info.get("_k"), "hist": info.get("hist") or [], "cur": int(info["cur"])})
+    out.pop("cp", None)
+    return out
+
+
+def drop_hilo_act(uid, b, action):
+    with DROP_LOCK, _game_lock(uid):
+        r = _dhilo_live(uid)
+        if not r:
+            raise MAErr("Игра не начата")
+        info = dict(r["info"] or {})
+        if action == "cashout":
+            return _dhilo_finish(uid, r)
+        side = str(b.get("g") or "")
+        i = int(info["i"]) + 1
+        nxt = _dhilo_card(info["_k"], i)
+        hist = list(info.get("hist") or [])
+        if side == "skip":
+            if int(info.get("skips") or 0) >= 20:
+                raise MAErr("Пропустить можно не больше 20 карт за игру")
+            hist.append({"c": nxt, "g": "skip"})
+            info.update(i=i, cur=nxt, hist=hist[-40:], skips=int(info.get("skips") or 0) + 1, ts=time.time())
+            out = _dhilo_view(_dhilo_save(r, info))
+            out.update(drop_balances(uid))
+            return out
+        if side not in ("hi", "lo"):
+            raise MAErr("Выбери: выше или ниже")
+        rank = int(info["cur"])
+        p, label, ok = _dhilo_opts(rank)[side]
+        win = ok(nxt)
+        hist.append({"c": nxt, "g": side, "ok": win})
+        info.update(i=i, cur=nxt, hist=hist[-40:], ts=time.time())
+        if not win:
+            info["lost"] = True
+            body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='done', info=%s WHERE id=%d AND status='live';\n"
+                    "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % (lit(json.dumps(info)), int(r["id"])))
+            try:
+                bal = _drop_tx(body, uid)
+            except MAErr:
+                raise MAErr("Игра уже завершена")
+            out = {"status": "lost", "cur": nxt, "prev": rank, "hist": info["hist"], "key": info["_k"], "amount": int(r["cost"])}
+            out.update(bal)
+            return out
+        mult = (Decimal(info["mult"]) * _dhilo_step(rank, side)).quantize(Decimal("0.0001"), rounding="ROUND_DOWN")
+        cap = _dhilo_cap(int(r["cost"]))
+        info["mult"] = str(min(mult, cap))
+        r = _dhilo_save(r, info)
+        if mult >= cap:                              # дошёл до максимума — забираем автоматически
+            out = _dhilo_finish(uid, r, force=True)
+            out["capped"] = True
+            return out
+        out = _dhilo_view(r, {"prev": rank, "ok": True})
+        out.update(drop_balances(uid))
+        return out
+
+
+def drop_hilo_state(uid):
+    with DROP_LOCK, _game_lock(uid):
+        r = _dhilo_live(uid)
+        out = _dhilo_view(r) if r else {"status": "none"}
+    out.update(drop_balances(uid))
+    return out
+
+
+def drop_hilo_sweep():
+    """брошенные игры (30 минут без действий): от ×2 — выплатить; ни одной угаданной карты — вернуть ставку; иначе — ставка сгорает"""
+    rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, user_id, cost, nonce, info FROM wipo_drop_log
+ WHERE kind='hilo' AND status='live' AND COALESCE((info->>'ts')::float, 0) < %f ORDER BY id LIMIT 20) x""" % (time.time() - DROP_HILO_IDLE), []) or []
+    for r in rows:
+        uid = int(r["user_id"])
+        try:
+            with DROP_LOCK, _game_lock(uid):
+                m = Decimal((r["info"] or {}).get("mult") or "1")
+                if m >= DROP_HILO_MIN_CASH:
+                    _dhilo_finish(uid, r)
+                elif m > 1:
+                    info = dict(r["info"] or {}, lost=True, abandoned=True)
+                    mq("UPDATE wipo_drop_log SET status='done', info=%s WHERE id=%d AND status='live'" % (lit(json.dumps(info)), int(r["id"])))
+                else:
+                    bank, amount = drop_bank(), int(r["cost"])
+                    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='cancelled' WHERE id=%d AND status='live';\n"
+                            "IF NOT FOUND THEN RETURN; END IF;\n" % int(r["id"]) +
+                            _bank_sql(bank, "stars", -amount, "WipoDrop: хай-лоу, возврат") + _bal_sql(uid, "stars", amount, "WipoDrop: хай-лоу, возврат"))
+                    _drop_tx(body, uid)
+        except Exception as e:  # noqa: BLE001
+            log("drop hilo sweep", r["id"], repr(e))
+
+
+def _battle_get(bid):
+    return mjson("""SELECT row_to_json(x) FROM (SELECT id, creator, size, cases, cost, status, players, seed, result,
+ extract(epoch from created_at)::bigint AS t, extract(epoch from finished_at)::bigint AS ft FROM wipo_drop_battles WHERE id=%d) x""" % int(bid))
+
+
+def _battle_public(b, uid=0):
+    """что видит игрок: seed раскрывается только после окончания (до этого — его хеш)"""
+    if not b:
+        return None
+    d = {k: b[k] for k in ("id", "creator", "size", "cases", "cost", "status", "players", "result", "t", "ft")}
+    d["id"] = str(d["id"])
+    d["creator"] = str(d["creator"])
+    d["hash"] = hashlib.sha256(b["seed"].encode()).hexdigest()
+    if b["status"] == "done":
+        d["seed"] = b["seed"]
+    d["mine"] = any(str(p.get("uid")) == str(uid) for p in (b.get("players") or []))
+    names = {}
+    for c in b["cases"]:
+        try:
+            cb = drop_case_build(c)
+            names[c] = {"name": cb["name"], "color": cb["color"], "price": cb["price"]}
+        except MAErr:
+            names[c] = {"name": c, "color": "#888", "price": 0}
+    d["case_info"] = names
+    return d
+
+
+def _battle_player(uid):
+    r = mjson("SELECT row_to_json(x) FROM (SELECT first_name, last_name FROM users WHERE id=%d) x" % uid) or {}
+    name = ((r.get("first_name") or "") + (" " + r["last_name"] if r.get("last_name") else "")).strip() or "Игрок"
+    return {"uid": str(uid), "name": name[:32], "bot": False}
+
+
+BOT_NAMES = ["Бот Гриша", "Бот Саня", "Бот Марго", "Бот Лёха", "Бот Ника", "Бот Тимур"]
+
+
+def drop_battle_create(uid, b):
+    bank = _drop_check(uid)
+    keys = b.get("cases") or []
+    if not isinstance(keys, list) or not 1 <= len(keys) <= DROP_BATTLE_MAX_CASES:
+        raise MAErr("Выбери от 1 до %d кейсов" % DROP_BATTLE_MAX_CASES)
+    size = mk_int(b.get("size"), "игроков")
+    if size not in (2, 3, 4):
+        raise MAErr("Игроков: 2, 3 или 4")
+    cost = 0
+    for k in keys:
+        c = drop_case_build(str(k))
+        if not c["ok"]:
+            raise MAErr("Кейс «%s» пополняется — выбери другой" % c["name"])
+        cost += int(c["price"])
+    if cost > 100000:
+        raise MAErr("Слишком дорогой батл — убери пару кейсов")
+    with DROP_LOCK, _game_lock(uid):
+        n_open = int(mone("SELECT count(*) FROM wipo_drop_battles WHERE creator=%d AND status='open'" % uid) or 0)
+        if n_open >= 3:
+            raise MAErr("У тебя уже 3 открытых батла — дождись соперников или отмени")
+        players = [_battle_player(uid)]
+        seed = secrets.token_hex(32)
+        title = "WipoDrop: батл кейсов, вход"
+        body = ("DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, "stars", -cost, title) + _bank_sql(bank, "stars", cost, title) +
+                "INSERT INTO wipo_drop_battles(creator,size,cases,cost,players,seed) VALUES (%d,%d,%s,%d,%s,%s);\n"
+                % (uid, size, lit(json.dumps([str(k) for k in keys])), cost, lit(json.dumps(players, ensure_ascii=False)), lit(seed)))
+        bal = _drop_tx(body, uid)
+        bid = int(mone("SELECT max(id) FROM wipo_drop_battles WHERE creator=%d" % uid))
+    out = {"battle": _battle_public(_battle_get(bid), uid)}
+    if b.get("bots"):
+        return drop_battle_bots(uid, {"id": bid})
+    out.update(bal)
+    return out
+
+
+def drop_battle_join(uid, b):
+    bank = _drop_check(uid)
+    bid = mk_int(b.get("id"), "id")
+    with DROP_LOCK, _game_lock(uid):
+        bt = _battle_get(bid)
+        if not bt or bt["status"] != "open":
+            raise MAErr("Батл уже начался или закрыт")
+        players = bt["players"] or []
+        if any(str(p["uid"]) == str(uid) for p in players):
+            raise MAErr("Ты уже в этом батле")
+        if len(players) >= int(bt["size"]):
+            raise MAErr("Мест нет")
+        players = players + [_battle_player(uid)]
+        title = "WipoDrop: батл кейсов, вход"
+        body = ("DECLARE psid bigint; nmsg int; BEGIN\n"
+                "UPDATE wipo_drop_battles SET players=%s WHERE id=%d AND status='open' AND jsonb_array_length(players)=%d;\n"
+                "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_GONE'; END IF;\n" % (lit(json.dumps(players, ensure_ascii=False)), bid, len(players) - 1) +
+                _bal_sql(uid, "stars", -int(bt["cost"]), title) + _bank_sql(bank, "stars", int(bt["cost"]), title))
+        bal = _drop_tx(body, uid)
+        if len(players) >= int(bt["size"]):
+            res = _battle_run_safe(bid)
+            res.update(drop_balances(uid))
+            return res
+    out = {"battle": _battle_public(_battle_get(bid), uid)}
+    out.update(bal)
+    return out
+
+
+def drop_battle_bots(uid, b):
+    """создатель заполняет свободные места ботами — батл начинается сразу"""
+    _drop_check(uid)
+    bid = mk_int(b.get("id"), "id")
+    with DROP_LOCK, _game_lock(uid):
+        bt = _battle_get(bid)
+        if not bt or bt["status"] != "open":
+            raise MAErr("Батл уже начался или закрыт")
+        if int(bt["creator"]) != uid:
+            raise MAErr("Ботов может позвать только создатель батла")
+        players = list(bt["players"] or [])
+        used = {p["name"] for p in players}
+        names = [n for n in BOT_NAMES if n not in used]
+        while len(players) < int(bt["size"]):
+            players.append({"uid": "bot%d" % len(players), "name": names.pop(0) if names else "Бот", "bot": True})
+        mq("UPDATE wipo_drop_battles SET players=%s WHERE id=%d AND status='open'" % (lit(json.dumps(players, ensure_ascii=False)), bid))
+        res = _battle_run_safe(bid)
+    res.update(drop_balances(uid))
+    return res
+
+
+def drop_battle_cancel(uid, b):
+    bid = mk_int(b.get("id"), "id")
+    with DROP_LOCK, _game_lock(uid):
+        bt = _battle_get(bid)
+        if not bt or bt["status"] != "open":
+            raise MAErr("Батл уже начался или закрыт")
+        if int(bt["creator"]) != uid:
+            raise MAErr("Отменить может только создатель")
+        _battle_refund(bt)
+    out = {"ok": True}
+    out.update(drop_balances(uid))
+    return out
+
+
+def _battle_refund(bt):
+    bank = drop_bank()
+    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_battles SET status='cancelled', finished_at=now() WHERE id=%d AND status='open';\n"
+            "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % int(bt["id"]))
+    for p in bt["players"] or []:
+        if not p.get("bot") and str(p["uid"]).isdigit():
+            body += _bank_sql(bank, "stars", -int(bt["cost"]), "WipoDrop: батл отменён, возврат") + \
+                    _bal_sql(int(p["uid"]), "stars", int(bt["cost"]), "WipoDrop: батл отменён, возврат")
+    _drop_tx(body, int(bt["creator"]))
+
+
+def _battle_roll(seed, rnd, idx):
+    h = hmac.new(seed.encode(), ("battle:%d:%d" % (rnd, idx)).encode(), hashlib.sha256).digest()
+    return int.from_bytes(h[:8], "big") / 18446744073709551616.0
+
+
+def _battle_run_safe(bid):
+    try:
+        return _battle_run(bid)
+    except MAErr as e:
+        bt = _battle_get(bid)
+        if bt and bt["status"] == "open":
+            try:
+                _battle_refund(bt)
+            except MAErr:
+                pass
+            raise MAErr("Батл не запустился (%s) — всем вернули звёзды" % e)
+        raise
+
+
+def _battle_run(bid, attempt=0):
+    """все раунды: каждый игрок открывает каждый кейс; победитель (больше сумма) забирает все призы"""
+    bt = _battle_get(bid)
+    if not bt or bt["status"] != "open":
+        raise MAErr("Батл уже начался или закрыт")
+    bank = drop_bank()
+    players = bt["players"]
+    seed = bt["seed"]
+    used = set()
+    rounds, totals = [], [0] * len(players)
+    take = []                                     # подарки, которые уходят победителю
+    stars_total = 0
+    for ri, key in enumerate(bt["cases"]):
+        case = drop_case_build(key)
+        row = []
+        for pi, _p in enumerate(players):
+            roll = _battle_roll(seed, ri, pi)
+            acc, pick = 0.0, case["items"][-1]
+            for e in case["items"]:
+                acc += e["p"]
+                if roll < acc:
+                    pick = e
+                    break
+            v = int(pick["stars"])
+            item = {"type": pick["type"], "stars": v, "roll": round(roll, 8)}
+            if pick["type"] == "nft":
+                g = next((x for x in drop_pool(fresh=not used) if str(x["model_id"]) == str(pick["model_id"])
+                          and int(x["value"]) == v and str(x["id"]) not in used), None)
+                if g:
+                    used.add(str(g["id"]))
+                    take.append(g)
+                    item["gift"] = dict(_prize_info(g, {"num": g.get("num"), "id": str(g["id"])}))
+                else:                                 # такого подарка уже нет в хранилище — его цена звёздами
+                    item = {"type": "stars", "stars": v, "roll": round(roll, 8), "was_nft": True}
+                    stars_total += v
+            else:
+                stars_total += v
+            totals[pi] += v
+            row.append(item)
+        rounds.append(row)
+    best = max(totals)
+    leaders = [i for i, t in enumerate(totals) if t == best]
+    win_i = leaders[int(_battle_roll(seed, 999, 0) * len(leaders))] if len(leaders) > 1 else leaders[0]
+    winner = players[win_i]
+    result = {"rounds": rounds, "totals": totals, "winner": win_i, "pot": sum(totals)}
+    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_battles SET status='done', finished_at=now(), result=%s "
+            "WHERE id=%d AND status='open';\nIF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n"
+            % (lit(json.dumps(result, ensure_ascii=False)), bid))
+    title = "WipoDrop: батл кейсов, выигрыш"
+    wuid = int(winner["uid"]) if not winner.get("bot") and str(winner["uid"]).isdigit() else 0
+    for p in players:
+        if p.get("bot") or not str(p["uid"]).isdigit():
+            continue
+        u = int(p["uid"])
+        info = {"battle": str(bid), "place": 1 if u == wuid else 2, "pot": sum(totals)}
+        body += ("INSERT INTO wipo_drop_log(user_id,kind,currency,cost,value,win,info,status) VALUES (%d,'battle','stars',%d,0,%s,%s,'done');\n"
+                 % (u, int(bt["cost"]), "false", lit(json.dumps(info, ensure_ascii=False))))
+    if wuid:
+        for g in take:
+            body += _take_sql(int(g["id"]), wuid, bank)
+            gi = dict(_prize_info(g, {"num": g.get("num")}), battle=str(bid))
+            body += ("INSERT INTO wipo_drop_log(user_id,kind,currency,prize_gift,value,win,info,status) VALUES (%d,'battle','stars',%d,%d,true,%s,'done');\n"
+                     % (wuid, int(g["id"]), int(g["value"]), lit(json.dumps(gi, ensure_ascii=False))))
+        if stars_total:
+            body += _bank_sql(bank, "stars", -stars_total, title) + _bal_sql(wuid, "stars", stars_total, title)
+            body += ("INSERT INTO wipo_drop_log(user_id,kind,currency,prize_stars,value,win,info,status) VALUES (%d,'battle','stars',%d,%d,true,%s,'done');\n"
+                     % (wuid, stars_total, stars_total, lit(json.dumps({"battle": str(bid)}))))
+    try:
+        _drop_tx(body, int(bt["creator"]))
+    except MAErr as e:
+        if "занят" in str(e) and attempt < 2:        # подарок увели между выбором и записью — пересчитаем на свежем хранилище
+            mk_bump()
+            return _battle_run(bid, attempt + 1)
+        raise
+    if take and wuid:
+        mk_bump()
+        drop_restock_soon()
+    return {"battle": _battle_public(_battle_get(bid), wuid)}
+
+
+def drop_battles(uid):
+    rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, creator, size, cases, cost, status, players, seed, result,
+ extract(epoch from created_at)::bigint AS t, extract(epoch from finished_at)::bigint AS ft FROM wipo_drop_battles
+ WHERE status='open' OR (status='done' AND finished_at > now()-interval '30 minutes')
+   OR (players @> %s::jsonb AND created_at > now()-interval '1 day')
+ ORDER BY (status='open') DESC, id DESC LIMIT 40) x""" % lit(json.dumps([{"uid": str(uid)}])), []) or []
+    return {"items": [_battle_public(r, uid) for r in rows], "max_cases": DROP_BATTLE_MAX_CASES}
+
+
+def drop_battle_sweep():
+    for r in mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id FROM wipo_drop_battles WHERE status='open'
+ AND created_at < now()-interval '%d seconds' ORDER BY id LIMIT 20) x""" % DROP_BATTLE_TTL, []) or []:
+        try:
+            with DROP_LOCK:
+                bt = _battle_get(int(r["id"]))
+                if bt and bt["status"] == "open":
+                    _battle_refund(bt)
+                    log("drop: батл %s закрыт без соперников, деньги возвращены" % r["id"])
+        except Exception as e:  # noqa: BLE001
+            log("drop battle sweep", r["id"], repr(e))
+
+
+def nf_ru(n):
+    return "{:,}".format(int(n)).replace(",", " ")
+
+
 _DROP_AVA = {}
 
 
+_DROP_RID = {}
+_DROP_RID_LOCK = threading.Lock()
+
+
 def drop_dispatch(uid, path, b):
-    if path in ("open", "upgrade", "sell"):
-        mk_check_rate(uid, "dw", 2)
+    """повтор запроса с тем же rid (плохая сеть: ответ потерялся) не выполняет действие второй раз — отдаёт тот же ответ"""
+    rid = str((b or {}).get("rid") or "")[:48]
+    if not rid:
+        return _drop_dispatch(uid, path, b)
+    k = (uid, path, rid)
+    with _DROP_RID_LOCK:
+        hit = _DROP_RID.get(k)
+        if not hit:
+            if len(_DROP_RID) > 5000:
+                old = time.time() - 300
+                for kk in [kk for kk, v in _DROP_RID.items() if v["t"] < old]:
+                    _DROP_RID.pop(kk, None)
+            hit = _DROP_RID[k] = {"t": time.time(), "ev": threading.Event(), "res": None, "err": None}
+            mine = True
+        else:
+            mine = False
+    if not mine:
+        hit["ev"].wait(40)
+        if hit["err"] is not None:
+            raise hit["err"]
+        if hit["res"] is None:
+            raise MAErr("Запрос ещё выполняется — подожди пару секунд")
+        return hit["res"]
+    try:
+        hit["res"] = _drop_dispatch(uid, path, b)
+        return hit["res"]
+    except MAErr as e:
+        hit["err"] = e
+        raise
+    except Exception as e:  # noqa: BLE001
+        with _DROP_RID_LOCK:
+            _DROP_RID.pop(k, None)           # непредвиденная ошибка — можно повторить по-настоящему
+        raise
+    finally:
+        hit["ev"].set()
+
+
+def _drop_dispatch(uid, path, b):
+    if path in ("open", "upgrade", "sell", "crash_start", "crash_cashout", "hilo_start", "battle_create", "battle_join", "battle_bots", "battle_cancel"):
+        mk_check_rate(uid, "dw", 4)
+    elif path in ("hilo_guess", "hilo_cashout"):
+        mk_check_rate(uid, "dh", 6)
+    elif path in ("crash_state", "hilo_state", "crash_wait"):
+        mk_check_rate(uid, "dc", 8)
     else:
         mk_check_rate(uid, "dr", 20)
     if path == "me":
@@ -7910,6 +9235,10 @@ def drop_dispatch(uid, path, b):
         return {"id": str(uid), "name": (r.get("first_name") or "") + (" " + r["last_name"] if r.get("last_name") else ""),
                 "username": r.get("username") or "", "on": c["on"], "rate": int(c["rate"]), "mults": list(UP_MULTS),
                 "stake_max": _stake_max(), "sell_bp": int(c.get("sell_bp") or 9000),
+                "up_max": int(min(UP_CHANCE_MAX, int(c["up_edge_bp"]) / 10000 / min(UP_MULTS)) * 100),
+                "crash": {"k": DROP_CRASH_K, "min": DROP_CRASH_MIN_BET, "max_mult": float(DROP_CRASH_MAX), "maxwin": _dcrash_maxwin(), "bp": _dcrash_bp()},
+                "battle_max": DROP_BATTLE_MAX_CASES, "models": drop_models_list(),
+                "hilo": {"bp": _dhilo_bp(), "max": float(DROP_HILO_MAX), "deck": drop_hilo_deck()},
                 "bal": drop_balances(uid), "live": drop_live(), "cases": drop_cases_list()}
     if path == "avatar":
         hit = _DROP_AVA.get(uid)
@@ -7947,6 +9276,32 @@ def drop_dispatch(uid, path, b):
         return drop_upgrade(uid, b)
     if path == "sell":
         return drop_sell(uid, b)
+    if path == "crash_start":
+        return drop_crash_start(uid, b)
+    if path in ("crash_state", "crash_cashout"):
+        return drop_crash_state(uid, path == "crash_cashout", b.get("m") if path == "crash_cashout" else None)
+    if path == "crash_wait":
+        return drop_crash_wait(uid)
+    if path == "hilo_start":
+        return drop_hilo_start(uid, b)
+    if path == "hilo_guess":
+        return drop_hilo_act(uid, b, "guess")
+    if path == "hilo_cashout":
+        return drop_hilo_act(uid, b, "cashout")
+    if path == "hilo_state":
+        return drop_hilo_state(uid)
+    if path == "battles":
+        return drop_battles(uid)
+    if path == "battle":
+        return {"battle": _battle_public(_battle_get(mk_int(b.get("id"), "id")), uid)}
+    if path == "battle_create":
+        return drop_battle_create(uid, b)
+    if path == "battle_join":
+        return drop_battle_join(uid, b)
+    if path == "battle_bots":
+        return drop_battle_bots(uid, b)
+    if path == "battle_cancel":
+        return drop_battle_cancel(uid, b)
     raise MAErr("Неизвестный запрос")
 
 
@@ -7992,11 +9347,7 @@ class DropHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p in ("/", "/index.html"):
-            try:
-                with open(os.path.join(DROP_DIR, "index.html"), "rb") as f:
-                    return self._send(200, f.read(), "text/html; charset=utf-8", "no-cache")
-            except OSError:
-                return self._send(200, DROP_FALLBACK, "text/html; charset=utf-8")
+            return _send_drop_page(self)
         if p == "/lottie.js":
             return _send_lottie(self)
         if p == "/ping":
@@ -8570,6 +9921,46 @@ def _send_lottie(h):
     return h._send(200, _LOTTIE["data"], "application/javascript; charset=utf-8", "public, max-age=604800")
 
 
+_DROP_PAGE = {"key": None}
+
+
+def _send_drop_page(h):
+    """страница WipoDrop: сжата один раз, с ETag — повторное открытие не качает её заново (важно при плохом интернете)"""
+    fn = os.path.join(DROP_DIR, "index.html")
+    try:
+        st = os.stat(fn)
+    except OSError:
+        return h._send(200, DROP_FALLBACK, "text/html; charset=utf-8")
+    key = (st.st_mtime_ns, st.st_size)
+    if _DROP_PAGE["key"] != key:
+        import gzip
+        with open(fn, "rb") as f:
+            raw = f.read()
+        _DROP_PAGE.update(key=key, raw=raw, gz=gzip.compress(raw, 9), etag='"%x-%x"' % key)
+    if h.headers.get("If-None-Match") == _DROP_PAGE["etag"]:
+        h.send_response(304)
+        h.send_header("ETag", _DROP_PAGE["etag"])
+        h.send_header("Cache-Control", "no-cache")
+        h.end_headers()
+        return
+    gz = "gzip" in (h.headers.get("Accept-Encoding") or "")
+    body = _DROP_PAGE["gz"] if gz else _DROP_PAGE["raw"]
+    h.send_response(200)
+    h.send_header("Content-Type", "text/html; charset=utf-8")
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("ETag", _DROP_PAGE["etag"])
+    h.send_header("X-Content-Type-Options", "nosniff")
+    if gz:
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Vary", "Accept-Encoding")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
+_ANIM_GZ = {}
+
+
 def _send_anim(h, kind, id_):
     key = (kind, id_)
     raw = _ANIM_CACHE.get(key)
@@ -8584,7 +9975,25 @@ def _send_anim(h, kind, id_):
         _ANIM_CACHE[key] = raw
     if not raw:
         return h._send(404, {"error": "no animation"})
-    return h._send(200, raw, cache="public, max-age=86400")
+    if "gzip" in (h.headers.get("Accept-Encoding") or ""):
+        body = _ANIM_GZ.get(key)
+        if body is None:
+            import gzip
+            body = gzip.compress(raw.encode(), 6)
+            if len(_ANIM_GZ) > 400:
+                _ANIM_GZ.clear()
+            _ANIM_GZ[key] = body
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json; charset=utf-8")
+        h.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Vary", "Accept-Encoding")
+        h.send_header("Access-Control-Allow-Origin", "*")
+        h.send_header("Content-Length", str(len(body)))
+        h.end_headers()
+        h.wfile.write(body)
+        return
+    return h._send(200, raw, cache="public, max-age=31536000, immutable")
 
 
 DROP_WELCOME = ("<b>WipoDrop</b> — кейсы и апгрейд NFT-подарков WipoGram\n\n"
@@ -8655,6 +10064,9 @@ def drop_keeper():
                                     timeout=20).stdout.strip() == "active"
             _DROP["url"] = (drop_tunnel_url() or _DROP["url"]) if active else ""
             drop_settle_all()
+            drop_crash_sweep()
+            drop_hilo_sweep()
+            drop_battle_sweep()
             if time.time() - _DROP.get("stock_t", 0) > 55:
                 _DROP["stock_t"] = time.time()
                 drop_restock(40)
@@ -8667,6 +10079,7 @@ def start_drop():
     try:
         sql(GAMES_SCHEMA)
         sql(DROP_SCHEMA)
+        sql(DROP_GAMES_SCHEMA)
     except Exception as e:  # noqa: BLE001
         log("drop schema", repr(e))
     try:
@@ -8806,6 +10219,8 @@ def drop_admin(chat_id, message_id=None, note=""):
          btn("Апгрейд %g%%" % (int(c["up_edge_bp"]) / 100), "dpu", "main.drop")],
         [btn("Выкуп %g%%" % (int(c.get("sell_bp") or 9000) / 100), "dps", "main.drop"),
          btn("Потолок %s ⭐" % "{:,}".format(int(c.get("cap") or DROP_VALUE_CAP)).replace(",", " "), "dpc", "main.drop")],
+        [btn("Краш %g%%" % (int(c.get("crash_bp") or 8000) / 100), "dpk", "main.drop"),
+         btn("Хай-Лоу %g%% за шаг" % (int(c.get("hilo_bp") or 9200) / 100), "dph", "main.drop")],
         [btn("Пополнить сейчас", "dpn", "main.drop"), btn("Цены коллекций", "dpp", "main.drop")],
         [btn("Обновить", "dp", "u.refresh"), back()]), message_id)
 
@@ -10254,7 +11669,7 @@ def shop_api(uid, tgu, path, body):
     if path == "shop_buy":
         return shop_buy(uid, int(tgu.get("id") or 0), body)
     if path == "shop_order":
-        r = qjson("SELECT id,status,result,title,stars FROM wipo_shop_orders WHERE id=%d AND user_id=%d" % (int(body.get("id") or 0), uid))
+        r = qjson("SELECT id,status,result,title,stars FROM wipo_shop_orders WHERE id=%d AND user_id=%d" % (safe_int(body.get("id") or 0), uid))
         if not r:
             raise MAErr("Заказ не найден")
         return dict(r[0], status_text=SHOP_STATUS.get(r[0]["status"], r[0]["status"]))
@@ -10561,6 +11976,7 @@ def service_avatar_keeper():
 
 
 def main():
+    auction_titles_sync()          # до запуска магазина и WipoDrop: таблица аукционных названий нужна их запросам
     threading.Thread(target=service_avatar_keeper, daemon=True).start()
     me = tg("getMe")
     if not me.get("ok"):
@@ -10576,6 +11992,7 @@ def main():
     start_mrkt()
     start_drop()
     threading.Thread(target=routes_keeper, daemon=True).start()
+    threading.Thread(target=gift_dedup_keeper, daemon=True).start()
     tg("setMyCommands", commands=[{"command": "start", "description": "Получить номер для входа"},
                                   {"command": "number", "description": "Мой номер в WipoGram"}])
     for owner in STATEDATA.get("owners", []):

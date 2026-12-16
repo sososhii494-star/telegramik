@@ -3,6 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<script>/* WipoGram: весь интерфейс чуть меньше (86%) */
+(function(){var S=.86;try{var m=document.querySelector('meta[name=viewport]');
+var mob=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+if(mob&&m&&screen.width){m.setAttribute('content','width='+Math.round(Math.min(screen.width,screen.height>screen.width?screen.width:screen.height)/S)+',viewport-fit=cover,user-scalable=no');}
+else{document.documentElement.style.zoom=S;}}catch(e){}})();</script>
 <meta name="color-scheme" content="dark">
 <title>WipoGram Shard</title>
 <script>
@@ -1016,7 +1021,8 @@ body:after{opacity:.06}
 /* апгрейдер */
 .upst{display:flex;flex-direction:column;align-items:center}
 .uring{position:relative;width:min(240px,70vw);aspect-ratio:1}.uring svg#g-ring{width:100%;height:100%;transform:rotate(-90deg)}
-.ur-bg{fill:none;stroke:rgba(255,255,255,.07);stroke-width:14}.ur-arc{fill:none;stroke:url(#ugr);stroke:#8b6dff;stroke-width:14;stroke-linecap:round;transition:stroke-dasharray .35s;filter:drop-shadow(0 0 8px rgba(139,109,255,.8))}
+.ur-bg{fill:none;stroke:rgba(255,255,255,.07);stroke-width:14}.ur-arc{fill:none;stroke:url(#ugr);stroke:#8b6dff;stroke-width:14;stroke-linecap:butt;transition:stroke-dasharray .35s;filter:drop-shadow(0 0 5px rgba(139,109,255,.7))}
+.ur-edge{stroke:#fff;stroke-width:2.2;stroke-linecap:butt}
 .ur-tick{stroke:rgba(255,255,255,.18);stroke-width:2}
 .ur-ptr{position:absolute;inset:0;transition:transform 2.5s cubic-bezier(.12,.75,.15,1)}.ur-ptr svg{position:absolute;left:50%;top:-4px;width:22px;height:22px;transform:translateX(-50%);filter:drop-shadow(0 2px 6px rgba(0,0,0,.6))}
 .ur-c{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}.ur-c small{font-size:11px;color:var(--tx3);font-weight:800;text-transform:uppercase}
@@ -1040,6 +1046,38 @@ body:after{opacity:.06}
 .kvr{padding:10px 12px;border-bottom:1px solid rgba(255,255,255,.06)}.kvr:last-child{border:0}.kvr span{display:block;font-size:11.5px;color:var(--tx3);font-weight:700;margin-bottom:4px}
 .mono.sm{font-size:11.5px;word-break:break-all;display:block}
 @media (max-width:370px){.gmodes b{font-size:11px}.gc-m{font-size:28px}.cm{font-size:36px}.gtile{min-height:138px}.gt-ic{width:52px;height:52px}}
+
+/* ===== уведомление как на iPhone: выезжает сверху, через 3 с уезжает (свайп вверх — сразу) ===== */
+.ntf{position:fixed;left:0;right:0;top:calc(8px + var(--st));z-index:9999;margin:0 auto;width:min(460px,calc(100% - 20px));display:flex;align-items:center;gap:12px;
+  padding:11px 14px 11px 11px;border-radius:24px;color:#fff;background:rgba(30,30,36,.72);
+  -webkit-backdrop-filter:blur(24px) saturate(190%);backdrop-filter:blur(24px) saturate(190%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),inset 0 1px 0 rgba(255,255,255,.18),0 18px 44px rgba(0,0,0,.5);
+  transform:translateY(calc(-100% - 30px)) scale(.96);opacity:0;pointer-events:none;
+  transition:transform .55s cubic-bezier(.2,1.3,.35,1),opacity .25s;touch-action:none}
+.ntf.on{transform:none;opacity:1;pointer-events:auto}
+.ntf.out{transition:transform .35s cubic-bezier(.4,0,.8,.4),opacity .3s .05s}
+.ntf .ni{width:40px;height:40px;border-radius:12px;flex:none;display:grid;place-items:center;
+  background:linear-gradient(180deg,#3df08f,#13a85a);box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+.ntf .ni svg{width:23px;height:23px;color:#fff;fill:currentColor}
+.ntf.ex .ni{background:linear-gradient(135deg,#4f8cff 0%,#7a5cff 50%,#ffc83d 100%)}
+.ntf.bad .ni{background:linear-gradient(180deg,#ff6a84,#c8213f)}
+.ntf .nt{min-width:0;flex:1}
+.ntf .nt b{display:block;font-size:15px;font-weight:800;letter-spacing:-.01em;line-height:1.25}
+.ntf .nt span{display:block;font-size:13.5px;font-weight:600;color:rgba(255,255,255,.72);line-height:1.3;margin-top:1px}
+.ntf .nt span:empty{display:none}
+.ntf .nw{align-self:flex-start;font-size:12px;font-weight:600;color:rgba(255,255,255,.45);margin-top:2px}
+.ntf .nbar{position:absolute;left:50%;bottom:5px;width:34px;height:4px;margin-left:-17px;border-radius:2px;background:rgba(255,255,255,.22)}
+/* ===== подтверждение внутри приложения (системные окна Telegram у части клиентов не отвечают) ===== */
+.askm{position:fixed;inset:0;z-index:9000;display:grid;place-items:center;padding:24px;background:rgba(3,5,10,.55);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);opacity:0;transition:opacity .2s}
+.askm.on{opacity:1}
+.askm .ac{width:min(340px,100%);border-radius:24px;padding:20px 18px 16px;text-align:center;background:rgba(24,26,34,.96);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 24px 60px rgba(0,0,0,.6);transform:scale(.92);transition:transform .25s cubic-bezier(.2,1.3,.35,1)}
+.askm.on .ac{transform:none}
+.askm .ac p{margin:0 0 16px;font-size:16px;font-weight:700;line-height:1.35}
+.askm .ab{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.askm .ab button{height:46px;border:0;border-radius:14px;font:inherit;font-size:15px;font-weight:800;color:#fff;background:rgba(255,255,255,.1)}
+.askm .ab .y{background:linear-gradient(180deg,#5b8cff,#3a63e0)}
 
 /* скрытое уведомление не выглядывает сверху */
 .toast{opacity:0;visibility:hidden;transition:transform .3s,opacity .2s,visibility 0s .3s}.toast.on{opacity:1;visibility:visible;transition:transform .3s,opacity .2s,visibility 0s}
@@ -1159,6 +1197,26 @@ body:after{opacity:.06}
 @keyframes wcf{0%{opacity:1;transform:translate(0,0) rotate(0)}100%{opacity:0;transform:translate(var(--x),calc(var(--y) + 260px)) rotate(var(--r))}}
 @media (prefers-reduced-motion:reduce){.tp-coin .coin3d,.cube.spin,.wb,.wptr2.tick{animation:none!important}}
 .ggrid .gt-dice{grid-column:1/-1}
+
+/* WipoGram: выравнивание (v2) */
+.wtiles{align-items:stretch}
+.wt{min-height:176px;justify-content:flex-end;padding:18px 10px 14px}
+.wt-ring,.wt-duo{top:22px}
+.wt-ring{width:60px;height:60px}
+.wt-duo{width:76px;height:60px}
+.wt b{margin-top:auto;line-height:1.15}
+.wt small{min-height:2.5em;display:flex;align-items:flex-start;justify-content:center;line-height:1.25;max-width:100%;text-wrap:balance}
+.wp-stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:14px}
+.wp-stats>button{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:2px;
+  padding:9px 4px;border-radius:14px;background:rgba(255,255,255,.045);box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
+.wp-stats b{max-width:100%;font-size:16px}
+.wp-stats span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-size:11.5px}
+.wp-top{align-items:center}
+.row,.li{align-items:center}
+.chip{white-space:nowrap}
+.fnav{justify-content:space-between}
+.fpill{justify-content:space-between}
+.fit{min-width:0}
 </style>
 </head>
 <body>
@@ -1167,6 +1225,7 @@ body:after{opacity:.06}
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet"></div>
 <div class="toast" id="toast"></div>
+<div class="ntf" id="ntf"><div class="ni" id="ntf-i"></div><div class="nt"><b id="ntf-t"></b><span id="ntf-s"></span></div><div class="nw">сейчас</div><div class="nbar"></div></div>
 
 <script>
 "use strict";
@@ -1225,9 +1284,35 @@ const fmtTime = t => new Date(t*1000).toLocaleTimeString("ru-RU",{hour:"2-digit"
 const left = t => { const s=t-Date.now()/1000; if(s<=0)return "заканчивается"; const d=Math.floor(s/86400),h=Math.floor(s%86400/3600); return d? d+" д "+h+" ч" : h+" ч "+Math.floor(s%3600/60)+" мин"; };
 const plural = (n,a,b,c) => { n=Math.abs(n)%100; const m=n%10; return n>10&&n<20?c:m>1&&m<5?b:m==1?a:c; };
 function haptic(t="light"){ try{ t==="ok"||t==="err" ? tg.HapticFeedback.notificationOccurred(t==="ok"?"success":"error") : tg.HapticFeedback.impactOccurred(t) }catch(e){} }
-let tt; function toast(msg, bad){ const el=$("#toast"); el.textContent=msg; el.className="toast on"+(bad?" bad":""); clearTimeout(tt); tt=setTimeout(()=>el.className="toast"+(bad?" bad":""),2600); haptic(bad?"err":"ok"); }
+const NI={ok:'<svg viewBox="0 0 24 24"><path d="M9.5 16.2 5.3 12l-1.4 1.4 5.6 5.6L20.1 8.4 18.7 7z"/></svg>',
+  bad:'<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2zm0-4h-2V7h2z"/></svg>',
+  ex:'<svg viewBox="0 0 24 24"><path d="M7 7h11l-3-3 1.4-1.4L22.8 9l-6.4 6.4L15 14l3-3H7zm10 10H6l3 3-1.4 1.4L1.2 15l6.4-6.4L9 10l-3 3h11z"/></svg>'};
+let tt, ntfY=0;
+/* уведомление сверху: заголовок, строка под ним, вид ok | bad | ex; само уезжает через 3 секунды */
+function notify(title, sub="", kind="ok"){
+  const el=$("#ntf"); if(!el) return;
+  $("#ntf-t").textContent=title; $("#ntf-s").textContent=sub||""; $("#ntf-i").innerHTML=NI[kind]||NI.ok;
+  el.style.transform=""; el.className="ntf "+kind; void el.offsetWidth; el.className="ntf on "+kind;
+  clearTimeout(tt); tt=setTimeout(hideNtf,3000); haptic(kind==="bad"?"err":"ok");
+}
+function hideNtf(){ const el=$("#ntf"); if(!el||!el.classList.contains("on")) return; el.style.transform=""; el.classList.add("out"); el.classList.remove("on"); }
+(function(){ const el=document.getElementById("ntf"); if(!el) return; let y0=null;
+  el.addEventListener("touchstart",e=>{ y0=e.touches[0].clientY; clearTimeout(tt); el.style.transition="none"; },{passive:true});
+  el.addEventListener("touchmove",e=>{ if(y0===null) return; const dy=Math.min(0,e.touches[0].clientY-y0); el.style.transform="translateY("+dy+"px)"; },{passive:true});
+  el.addEventListener("touchend",e=>{ el.style.transition=""; const dy=(e.changedTouches[0].clientY-(y0||0)); y0=null;
+    if(dy<-25) hideNtf(); else { el.style.transform=""; tt=setTimeout(hideNtf,1800); } });
+  el.addEventListener("click",hideNtf); })();
+function toast(msg, bad){ notify(String(msg||""), "", bad?"bad":"ok"); }
 function copy(t){ (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>toast("Скопировано"),()=>{const i=document.createElement("textarea");i.value=t;document.body.appendChild(i);i.select();document.execCommand("copy");i.remove();toast("Скопировано")}); }
-function ask(text){ return new Promise(r => { if(tg && tg.showConfirm && tg.platform!=="unknown"){ try{ return tg.showConfirm(text, r) }catch(e){} } r(confirm(text)); }); }
+/* подтверждение — своё окно внутри приложения: работает в любом клиенте (системный попап у части клиентов молча не открывается) */
+function ask(text, yes="Да", no="Отмена"){ return new Promise(res=>{
+  const m=document.createElement("div"); m.className="askm";
+  m.innerHTML=`<div class="ac"><p></p><div class="ab"><button class="n"></button><button class="y"></button></div></div>`;
+  m.querySelector("p").textContent=text; m.querySelector(".n").textContent=no; m.querySelector(".y").textContent=yes;
+  let done=false; const fin=v=>{ if(done) return; done=true; m.classList.remove("on"); setTimeout(()=>m.remove(),220); res(v); };
+  m.querySelector(".n").onclick=()=>fin(false); m.querySelector(".y").onclick=()=>{ haptic("medium"); fin(true); };
+  m.onclick=e=>{ if(e.target===m) fin(false); };
+  document.body.appendChild(m); requestAnimationFrame(()=>m.classList.add("on")); haptic("light"); }); }
 
 let TOKEN = ""; try{ TOKEN = localStorage.getItem("wf_token") || "" }catch(e){}
 function setToken(t){ TOKEN=t||""; try{ t ? localStorage.setItem("wf_token",t) : localStorage.removeItem("wf_token") }catch(e){} }
@@ -1948,7 +2033,7 @@ function gDice(){
 /* ---- Апгрейдер ---- */
 function gUpgrade(){
   G.umult=G.umult||2;
-  gShell("upgrade", `<div class="gstage upst"><div class="uring"><svg viewBox="0 0 200 200" id="g-ring"><defs><linearGradient id="urG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d4c6ff"/><stop offset=".5" stop-color="#8b6dff"/><stop offset="1" stop-color="#5a3cf0"/></linearGradient></defs><circle cx="100" cy="100" r="84" class="ur-bg"/><circle cx="100" cy="100" r="84" class="ur-arc" id="g-arc"/>
+  gShell("upgrade", `<div class="gstage upst"><div class="uring"><svg viewBox="0 0 200 200" id="g-ring"><defs><linearGradient id="urG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d4c6ff"/><stop offset=".5" stop-color="#8b6dff"/><stop offset="1" stop-color="#5a3cf0"/></linearGradient></defs><circle cx="100" cy="100" r="84" class="ur-bg"/><circle cx="100" cy="100" r="84" class="ur-arc" id="g-arc"/><line x1="176" y1="100" x2="192" y2="100" class="ur-edge"/><line x1="176" y1="100" x2="192" y2="100" class="ur-edge" id="g-e1"/>
       ${Array.from({length:40},(_,i)=>`<line x1="100" y1="8" x2="100" y2="${i%5?13:17}" transform="rotate(${i*9} 100 100)" class="ur-tick"/>`).join("")}</svg>
       <div class="ur-ptr" id="g-ptr"><svg viewBox="0 0 20 20"><path d="M10 18 3 4h14z" fill="#fff"/></svg></div>
       <div class="ur-c"><small>шанс</small><b id="g-ch">0%</b><em id="g-um">x2.00</em></div></div><div class="gres" id="g-res">Выбери множитель</div></div>
@@ -1960,7 +2045,7 @@ function gUpgrade(){
   bindCur(gUpgrade);
   const toR=m=>Math.round(Math.log(m/1.1)/Math.log(100/1.1)*1000), fromR=r=>Math.round(1.1*Math.pow(100/1.1,r/1000)*100)/100;
   const upd=()=>{ const m=G.umult, ch=97/m, c=2*Math.PI*84;
-    $("#g-arc").style.strokeDasharray=`${c*ch/100} ${c}`; $("#g-ch").textContent=ch.toFixed(2)+"%"; $("#g-ch2").textContent=ch.toFixed(2)+"%";
+    $("#g-arc").style.strokeDasharray=`${c*ch/100} ${c}`; $("#g-e1").setAttribute("transform",`rotate(${(ch*3.6).toFixed(3)} 100 100)`); $("#g-ch").textContent=ch.toFixed(2)+"%"; $("#g-ch2").textContent=ch.toFixed(2)+"%";
     $("#g-um").textContent="x"+m.toFixed(2); $("#g-umv").textContent="x"+m.toFixed(2);
     const v=gParse($("#g-amt").value); $("#g-win").innerHTML= v? gWinHtml((v*BigInt(Math.round(m*100)))/100n) : "0";
     GV().querySelectorAll("[data-u]").forEach(b=>b.classList.toggle("on", +b.dataset.u===m)); };
@@ -1973,7 +2058,7 @@ function gUpgrade(){
     if(G.busy) return; const amount=readBet(); if(!amount) return; G.busy=true; const btn=$("#g-go"); btn.disabled=true; const res=$("#g-res"); res.className="gres"; res.textContent="Крутим...";
     const p=$("#g-ptr"), t0=performance.now(); const pre=rot+1080+Math.random()*360; p.style.transition="transform 2.8s cubic-bezier(.12,.75,.15,1)"; p.style.transform=`rotate(${pre}deg)`;
     try{ const r=await api("g_upgrade",{currency:G.cur, amount, mult:G.umult.toFixed(2)});
-      const target=r.roll*360; rot = pre - (pre%360) + 720 + target; const left=Math.max(1.2,2.8-(performance.now()-t0)/1000+.4);
+      const zone=(97/G.umult)*3.6, pad=Math.min(1.2, zone/4); let target=r.roll*360; target = r.win ? Math.min(Math.max(target,pad),zone-pad) : Math.min(Math.max(target,zone+1.2),358.8); rot = pre - (pre%360) + 720 + target; const left=Math.max(1.2,2.8-(performance.now()-t0)/1000+.4);
       p.style.transition=`transform ${left}s cubic-bezier(.2,.8,.2,1)`; p.style.transform=`rotate(${rot}deg)`;
       await new Promise(x=>setTimeout(x,left*1000+80)); gBal(r);
       gResult(res, r.win, r.win?`Апгрейд удался! Выигрыш ${gWinHtml(r.payout)}`:"Не повезло. Попробуй другой множитель");
@@ -2171,9 +2256,10 @@ function sendSheet(prefill){
   });
 }
 /* обмен GRAM <-> звёзды: 1 GRAM = 100 звёзд, 1 звезда = 0.009 GRAM (круг теряет 10%) */
-const EX_STARS_PER_GRAM = 100n, EX_NANO_PER_STAR = 9000000n;
+const EX_STARS_PER_GRAM = 100n, EX_NANO_PER_STAR = 10000000n;
 function parseGramNano(raw){
-  const s=String(raw||"").trim().replace(/\s/g,"").replace(",",".");
+  let s=String(raw||"").trim().replace(/\s/g,"").replace(",",".");
+  if(s.startsWith(".")) s="0"+s;
   if(!/^\d+(\.\d{0,9})?$/.test(s)) return null;
   const [i,f=""]=s.split(".");
   return BigInt(i)*NANO + BigInt((f+"000000000").slice(0,9));
@@ -2186,7 +2272,8 @@ function exchangeSheet(dir="buy"){
     <label class="field"><span id="x-lbl"></span><div class="inp"><input id="x-am" inputmode="decimal" placeholder="0" autocomplete="off"><em id="x-unit"></em></div></label>
     <div class="note" id="x-av"></div>
     <div class="total"><span>Получишь</span><span id="x-pv">0</span></div>
-    <div class="note">Курс: 1 GRAM = 100 звёзд · 1 звезда = 0.009 GRAM</div>
+    <div class="note">Курс: 1 GRAM = 100 звёзд · 100 звёзд = 1 GRAM</div>
+    <div class="note" id="x-err" style="color:#ff6b6b;font-weight:700" hidden></div>
     <button class="btn pri" id="x-go">Обменять</button>`);
   let d=dir;
   const paint=()=>{
@@ -2195,27 +2282,40 @@ function exchangeSheet(dir="buy"){
     $("#x-lbl",sh).textContent = buy ? "Отдаёшь" : "Отдаёшь";
     $("#x-unit",sh).textContent = buy ? "GRAM" : "звёзд";
     $("#x-av",sh).textContent = buy ? "Доступно: "+gram(S.me.balance,9)+" GRAM" : "Доступно: "+stars(S.me.stars)+" звёзд";
-    $("#x-am",sh).value=""; calc();
+    $("#x-am",sh).value=""; $("#x-am",sh).setAttribute("inputmode", buy?"decimal":"numeric"); calc();
   };
   const calc=()=>{
     const raw=$("#x-am",sh).value; let out="—";
-    if(d==="buy"){ const n=parseGramNano(raw); if(n!==null && n>0n) out=stars((n*EX_STARS_PER_GRAM)/NANO)+" звёзд"; }
-    else if(/^\d+$/.test(raw.trim()) && +raw>0) out=gram(BigInt(raw.trim())*EX_NANO_PER_STAR,9)+" GRAM";
+    let warn="";
+    if(d==="buy"){ const n=parseGramNano(raw);
+      if(n!==null && n>0n){ const st=(n*EX_STARS_PER_GRAM)/NANO;
+        if(st<=0n) warn="Минимум 0,01 GRAM";
+        else { out=stars(st)+" звёзд"; const pay=st*NANO/EX_STARS_PER_GRAM;
+          if(pay!==n) warn="Спишется "+gram(pay,9)+" GRAM (ровно за целые звёзды)";
+          if(pay>BigInt(S.me.balance||0)) warn="Недостаточно GRAM"; } } }
+    else if(/^\d+$/.test(raw.trim()) && +raw>0){ out=gram(BigInt(raw.trim())*EX_NANO_PER_STAR,9)+" GRAM";
+      if(BigInt(raw.trim())>BigInt(S.me.stars||0)) warn="Недостаточно звёзд"; }
     $("#x-pv",sh).textContent=out;
+    $("#x-av",sh).textContent = (d==="buy" ? "Доступно: "+gram(S.me.balance,9)+" GRAM" : "Доступно: "+stars(S.me.stars)+" звёзд") + (warn?" · "+warn:"");
   };
   $("#x-am",sh).oninput=calc;
   sh.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>{ d=b.dataset.d; paint(); });
   $("#x-go",sh).onclick=e=>busy(e.currentTarget, async()=>{
+    const er=$("#x-err",sh); er.hidden=true;
+    try{ await doEx(); }catch(x){ if(!x.sub){ er.textContent=x.message||"Ошибка"; er.hidden=false; } throw x; }
+  });
+  const doEx=async()=>{
     const raw=$("#x-am",sh).value.trim();
     if(!raw) throw new Error("Укажи сумму");
     if(d==="buy" && parseGramNano(raw)===null) throw new Error("Укажи сумму числом, до 9 знаков");
     if(d==="sell" && !/^\d+$/.test(raw)) throw new Error("Звёзды — целое число");
-    if(!await ask(d==="buy" ? `Обменять ${raw} GRAM на звёзды?` : `Обменять ${raw} звёзд на GRAM?`)) return;
+    if(!await ask(d==="buy" ? `Обменять ${raw} GRAM на ${$("#x-pv",sh).textContent}?` : `Обменять ${stars(raw)} звёзд на ${$("#x-pv",sh).textContent}?`, "Обменять")) return;
     const r=await api("exchange",{dir:d,amount:raw});
     setBal(r.balance); S.me.stars=r.stars; closeSheet();
-    toast(d==="buy" ? "Получено звёзд: "+stars(BigInt(r.stars)) : "Получено GRAM ✓");
+    notify("Обмен выполнен", d==="buy" ? "+"+stars(r.got_stars||0)+" ★  ·  −"+gram(r.spent_nano||0,9)+" GRAM"
+                                         : "+"+gram(r.got_nano||0,9)+" GRAM  ·  −"+stars(raw)+" ★", "ex");
     S.history=null; shell();
-  });
+  };
   paint();
 }
 function recvSheet(){

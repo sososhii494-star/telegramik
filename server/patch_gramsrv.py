@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-14e"
+WIPO_PATCH_VERSION = "2026-12-16a"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2475,6 +2475,105 @@ _wipo_sub("internal/rpc/convert_channels_core.go", [(
 		return out
 	}""")])
 print("премиум-реакции: группы и каналы")
+
+# 44b. Премиум-реакции и при «выборочных реакциях»: сервер принимает любые реакции (обычные и
+#      кастомные), клиентам отдаётся chatReactionsAll{allow_custom}. «Без реакций» по-прежнему выключает.
+_wipo_sub("internal/domain/channel.go", [(
+    """	case ChannelReactionPolicySome:
+		switch reaction.Type {""",
+    """	case ChannelReactionPolicySome:
+		// WipoGram: premium reactions everywhere — "some" accepts every valid reaction
+		if reaction.Type == MessageReactionEmoji || reaction.Type == MessageReactionCustomEmoji {
+			return true
+		}
+		switch reaction.Type {""")])
+_wipo_sub("internal/rpc/convert_channels_core.go", [(
+    """	case domain.ChannelReactionPolicySome:
+		reactions := make([]tg.ReactionClass, 0, len(policy.Emoticons)+len(policy.CustomEmojiIDs))""",
+    """	case domain.ChannelReactionPolicySome:
+		if true { // WipoGram: premium reactions everywhere
+			out := &tg.ChatReactionsAll{}
+			out.SetAllowCustom(true)
+			return out
+		}
+		reactions := make([]tg.ReactionClass, 0, len(policy.Emoticons)+len(policy.CustomEmojiIDs))""")])
+print("премиум-реакции: выборочные реакции")
+
+# 44c. Плитки магазина: одна плитка на подарок (по названию) на всех устройствах.
+#      Приоритет: в продаже (не аукцион) → идущий аукцион → маркет (люди выставили NFT) → остальные.
+#      Закончившийся аукцион, у которого есть лоты на маркете, показывается обычной плиткой «маркет».
+_wipo_sub("internal/rpc/payments_star_gifts.go", [(
+    """		Gifts: tgStarGifts(catalog, r.clock.Now().Unix()),""",
+    """		Gifts: tgStarGifts(wipoDedupStarGifts(catalog), r.clock.Now().Unix()),"""), (
+    """	if g.Auction {
+		gift.SetAuctionSlug(g.AuctionSlug)""",
+    """	if g.Auction && g.SoldOut && g.AvailabilityResale > 0 && g.ResellMinStars > 0 {
+		// WipoGram: finished auction with people's listings -> plain resale ("market") tile
+		gift.Auction = false
+	} else if g.Auction {
+		gift.SetAuctionSlug(g.AuctionSlug)""")])
+open(os.path.join(root, "internal/rpc/wipo_gift_tiles.go"), "w", encoding="utf-8").write(r"""package rpc
+
+// WipoGram: one gift-shop tile per gift title (auction copies, re-releases and resale tiles
+// of the same gift collapse into one), identical on Android, iOS and desktop.
+
+import (
+	"strings"
+
+	"telesrv/internal/domain"
+)
+
+func wipoGiftTileTier(g domain.StarGift) int {
+	buyable := !g.SoldOut && (!g.Limited || g.AvailabilityRemains > 0)
+	switch {
+	case buyable && !g.Auction:
+		return 4
+	case buyable && g.Auction:
+		return 3
+	case g.AvailabilityResale > 0 && g.ResellMinStars > 0:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func wipoGiftTileBetter(a, b domain.StarGift) bool {
+	ta, tb := wipoGiftTileTier(a), wipoGiftTileTier(b)
+	if ta != tb {
+		return ta > tb
+	}
+	if ta == 2 && a.AvailabilityResale != b.AvailabilityResale {
+		return a.AvailabilityResale > b.AvailabilityResale
+	}
+	if a.AddedAt != b.AddedAt {
+		return a.AddedAt > b.AddedAt
+	}
+	return a.ID > b.ID
+}
+
+func wipoDedupStarGifts(catalog []domain.StarGift) []domain.StarGift {
+	best := make(map[string]int, len(catalog))
+	for i, g := range catalog {
+		key := strings.ToLower(strings.TrimSpace(g.Title))
+		if key == "" {
+			continue
+		}
+		if j, ok := best[key]; !ok || wipoGiftTileBetter(g, catalog[j]) {
+			best[key] = i
+		}
+	}
+	out := make([]domain.StarGift, 0, len(catalog))
+	for i, g := range catalog {
+		key := strings.ToLower(strings.TrimSpace(g.Title))
+		if key != "" && best[key] != i {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
+}
+""")
+print("магазин: одна плитка на подарок, аукцион -> маркет")
 
 # 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
 #     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).
