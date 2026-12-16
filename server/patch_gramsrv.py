@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16g"
+WIPO_PATCH_VERSION = "2026-12-16i"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2783,6 +2783,131 @@ func wipoTransferShape(data []byte) string {
 }
 """)
 print("кошелёк: причина отказа перевода в логе")
+
+# 44h. Кошелёк на iPhone: перед переводом приложение спрашивает у «toncenter» баланс, seqno и комиссию.
+#      Внешнего TON-провайдера у нас нет, сервер отвечал WALLET_PROVIDER_UNAVAILABLE, и перевод падал с
+#      «Transfer Failed». Теперь эти запросы отвечаются из нашего баланса GRAM (тот же, что в профиле и
+#      мини-аппе), комиссия — 0. Неизвестные запросы пишутся в лог «wipo toncenter».
+_wipo_sub("internal/app/wallet/service.go", [(
+    """func (s *Service) Perform(ctx context.Context, endpoint string, query, payload *string) (string, error) {
+	if s == nil || s.provider == nil {
+		return "", ErrProviderUnavailable
+	}""",
+    """func (s *Service) Perform(ctx context.Context, endpoint string, query, payload *string) (string, error) {
+	if s != nil && s.provider == nil && s.balances != nil { // WipoGram: ответы из баланса GRAM
+		return wipoLedgerPerform(ctx, s, endpoint, query, payload)
+	}
+	if s == nil || s.provider == nil {
+		return "", ErrProviderUnavailable
+	}""")])
+open(os.path.join(root, "internal/app/wallet/wipo_ledger_provider.go"), "w", encoding="utf-8").write(r"""package wallet
+
+// WipoGram: toncenter для кошелька без внешнего TON-провайдера. Баланс и состояние кошелька берутся из
+// внутреннего баланса GRAM (ton_balances), seqno — 1, комиссия — 0. Сами переводы идут через
+// wallet.sendTransfer по внутреннему балансу.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"strings"
+
+	"github.com/xssnick/tonutils-go/tlb"
+
+	"telesrv/internal/ton"
+)
+
+type wipoLedgerChain struct{ s *Service }
+
+func (c wipoLedgerChain) Network() ton.Network { return ton.NetworkMainnet }
+
+func (c wipoLedgerChain) Account(ctx context.Context, address string) (ton.Account, error) {
+	uid, ok, err := c.s.UserByAddress(ctx, address)
+	if err != nil {
+		return ton.Account{}, err
+	}
+	if !ok || uid <= 0 {
+		return ton.Account{}, nil
+	}
+	balance, err := c.s.balances.AccountBalance(ctx, uid)
+	if err != nil {
+		return ton.Account{}, err
+	}
+	return ton.Account{Active: true, BalanceNanoton: balance}, nil
+}
+
+func (c wipoLedgerChain) Seqno(context.Context, string) (uint32, error) { return 1, nil }
+
+func (c wipoLedgerChain) SendExternal(context.Context, *tlb.ExternalMessage) error {
+	return ErrProviderUnavailable
+}
+
+func wipoZeroFees() map[string]any {
+	return map[string]any{
+		"@type":            "query.fees",
+		"source_fees":      map[string]any{"@type": "fees", "in_fwd_fee": 0, "storage_fee": 0, "gas_fee": 0, "fwd_fee": 0},
+		"destination_fees": []any{},
+		"@extra":           "",
+	}
+}
+
+func wipoLedgerPerform(ctx context.Context, s *Service, endpoint string, query, payload *string) (string, error) {
+	ep := strings.TrimSpace(endpoint)
+	if strings.HasSuffix(ep, "/estimateFee") {
+		return marshalJSON(okResult(wipoZeroFees()))
+	}
+	if strings.HasSuffix(ep, "/jsonRPC") && payload != nil {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal([]byte(*payload), &req) == nil && req.Method == "estimateFee" {
+			id := req.ID
+			if len(id) == 0 {
+				id = json.RawMessage("null")
+			}
+			return marshalJSON(rpcResult(id, wipoZeroFees()))
+		}
+		if json.Unmarshal([]byte(*payload), &req) == nil {
+			log.Printf("wipo toncenter jsonRPC method=%q", req.Method)
+		}
+	}
+	out, err := NewChainProvider(wipoLedgerChain{s: s}, nil).Perform(ctx, ep, query, payload)
+	if err != nil && errors.Is(err, ErrProviderUnavailable) {
+		q := ""
+		if query != nil {
+			q = *query
+			if i := strings.Index(q, "address="); i >= 0 {
+				q = q[:i] + "address=…"
+			}
+		}
+		log.Printf("wipo toncenter unhandled endpoint=%q query=%q", ep, q)
+	}
+	return out, err
+}
+""")
+print("кошелёк: toncenter из баланса GRAM (iPhone)")
+
+# 44i. Перевод GRAM без облачного пароля: приложение не спрашивает пароль, сервер проводит перевод по
+#      самой сессии (она уже проверена). Если пароль всё же прислан — он проверяется как раньше.
+_wipo_sub("internal/app/help/service.go", [(
+    """			values["wallet_transfer_requires_password"] = json.RawMessage("true")""",
+    """			values["wallet_transfer_requires_password"] = json.RawMessage("false") // WipoGram: без облачного пароля""")])
+_wipo_sub("internal/app/wallet/transfer.go", [(
+    """	secret, err := base64.StdEncoding.Strict().DecodeString(wire.TmpPassword)
+	if err != nil || len(secret) != 32 {""",
+    """	var secret []byte
+	var err error
+	if wire.TmpPassword != "" { // WipoGram: без облачного пароля поле пустое
+		secret, err = base64.StdEncoding.Strict().DecodeString(wire.TmpPassword)
+	}
+	if err != nil || (len(secret) != 0 && len(secret) != 32) {""")])
+_wipo_sub("internal/store/postgres/wallet_gram_transfer.go", [(
+    """		if err := consumeWalletTransferGrant(ctx, tx, req); err != nil {""",
+    """		if req.AuthorizationHash == sha256.Sum256(nil) { // WipoGram: перевод без облачного пароля
+		} else if err := consumeWalletTransferGrant(ctx, tx, req); err != nil {""")])
+print("кошелёк: перевод без облачного пароля")
 
 # 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
 #     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).
