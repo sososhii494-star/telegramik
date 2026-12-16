@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16a"
+WIPO_PATCH_VERSION = "2026-12-16c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2574,6 +2574,121 @@ func wipoDedupStarGifts(catalog []domain.StarGift) []domain.StarGift {
 }
 """)
 print("магазин: одна плитка на подарок, аукцион -> маркет")
+
+# 44d. Ценность NFT в рублях, как в Telegram: строка «Ценность ~X RUB» в карточке NFT и экран «подробнее»
+#      (первая продажа, начальная, минимальная и средняя цена, сколько в продаже). Курс звезды —
+#      TELESRV_WIPO_STAR_RUB_KOPECKS (по умолчанию 132 коп.). Ценность всех NFT пересчитывается раз в 5 минут.
+_wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [('func (s *StarGiftLifecycleStore) UniqueStarGiftValueInfo(ctx context.Context, uniqueGiftID int64) (domain.StarGiftValueInfo, error) {\n\tvar out domain.StarGiftValueInfo\n\tvar configuredCurrency string\n\tvar configuredValue int64\n\terr := s.db.QueryRow(ctx, `\nSELECT sg.gift_date, cr.stars, u.value_currency, u.value_amount, u.last_sale_date,\n       COALESCE(CASE WHEN u.last_sale_currency=\'XTR\' THEN u.last_sale_amount END,0),\n       COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id WHERE lu.gift_id=u.gift_id AND l.currency=\'XTR\' AND NOT l.suspended\n          AND l.amount <= $2 * (SELECT r.stars FROM star_gift_catalog_revisions r JOIN star_gift_catalog gc ON gc.active_revision_id=r.id WHERE gc.gift_id=lu.gift_id)),0),\n       COALESCE((SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id WHERE su.gift_id=u.gift_id AND sa.currency=\'XTR\'),0),\n       (SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id WHERE lu.gift_id=u.gift_id AND NOT l.suspended)\nFROM unique_star_gifts u\nJOIN peer_star_gifts sg ON sg.id=u.source_saved_gift_id\nJOIN star_gift_catalog_revisions cr ON cr.id=sg.catalog_revision_id\nWHERE u.id=$1`, uniqueGiftID, domain.StarGiftResaleFloorMultiple).Scan(&out.InitialSaleDate, &out.InitialSaleStars, &configuredCurrency,\n\t\t&configuredValue, &out.LastSaleDate, &out.LastSalePrice, &out.FloorPrice, &out.AveragePrice, &out.ListedCount)\n\tif errors.Is(err, pgx.ErrNoRows) {\n\t\treturn domain.StarGiftValueInfo{}, domain.ErrStarGiftNotFound\n\t}\n\tif err != nil {\n\t\treturn domain.StarGiftValueInfo{}, fmt.Errorf("star gift value info: %w", err)\n\t}\n\t// The self-hosted ledger has no FX oracle. One Star-cent is the explicit local\n\t// valuation unit unless an operator/provider has stored a real fiat estimate.\n\tout.Currency = "USD"\n\tout.InitialSalePrice = out.InitialSaleStars\n\tif configuredCurrency != "" && configuredValue > 0 {\n\t\tout.Currency, out.Value = configuredCurrency, configuredValue\n\t} else if out.LastSalePrice > 0 {\n\t\tout.Value = out.LastSalePrice\n\t} else if out.FloorPrice > 0 {\n\t\tout.Value = out.FloorPrice\n\t} else {\n\t\tout.Value = out.InitialSalePrice\n\t}\n\tout.ValueIsAverage = out.AveragePrice > 0 && out.LastSalePrice == 0\n\treturn out, nil\n}', 'func (s *StarGiftLifecycleStore) UniqueStarGiftValueInfo(ctx context.Context, uniqueGiftID int64) (domain.StarGiftValueInfo, error) {\n\t// WipoGram: ценность NFT в рублях, как в Telegram. Цены в звёздах переводятся по курсу\n\t// TELESRV_WIPO_STAR_RUB_KOPECKS (копеек за звезду, по умолчанию 132). Средняя цена — за последний\n\t// месяц (если продаж не было — за всё время). NFT без исходного подарка тоже открываются.\n\tvar out domain.StarGiftValueInfo\n\tvar configuredCurrency string\n\tvar configuredValue int64\n\terr := s.db.QueryRow(ctx, `\nSELECT COALESCE(sg.gift_date, EXTRACT(EPOCH FROM u.created_at)::int),\n       COALESCE(cr.stars, (SELECT r.stars FROM star_gift_catalog_revisions r JOIN star_gift_catalog gc ON gc.active_revision_id=r.id WHERE gc.gift_id=u.gift_id), 0),\n       u.value_currency, u.value_amount, u.last_sale_date,\n       COALESCE(CASE WHEN u.last_sale_currency=\'XTR\' THEN u.last_sale_amount END,0),\n       COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id WHERE lu.gift_id=u.gift_id AND l.currency=\'XTR\' AND NOT l.suspended\n          AND l.amount <= $2 * (SELECT r.stars FROM star_gift_catalog_revisions r JOIN star_gift_catalog gc ON gc.active_revision_id=r.id WHERE gc.gift_id=lu.gift_id)),0),\n       COALESCE((SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id\n                  WHERE su.gift_id=u.gift_id AND sa.currency=\'XTR\' AND sa.sold_at > EXTRACT(EPOCH FROM now())::int - 2592000),\n                (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id\n                  WHERE su.gift_id=u.gift_id AND sa.currency=\'XTR\'),0),\n       (SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id WHERE lu.gift_id=u.gift_id AND NOT l.suspended)\nFROM unique_star_gifts u\nLEFT JOIN peer_star_gifts sg ON sg.id=u.source_saved_gift_id\nLEFT JOIN star_gift_catalog_revisions cr ON cr.id=sg.catalog_revision_id\nWHERE u.id=$1`, uniqueGiftID, domain.StarGiftResaleFloorMultiple).Scan(&out.InitialSaleDate, &out.InitialSaleStars, &configuredCurrency,\n\t\t&configuredValue, &out.LastSaleDate, &out.LastSalePrice, &out.FloorPrice, &out.AveragePrice, &out.ListedCount)\n\tif errors.Is(err, pgx.ErrNoRows) {\n\t\treturn domain.StarGiftValueInfo{}, domain.ErrStarGiftNotFound\n\t}\n\tif err != nil {\n\t\treturn domain.StarGiftValueInfo{}, fmt.Errorf("star gift value info: %w", err)\n\t}\n\t_, _ = configuredCurrency, configuredValue\n\trate := WipoStarRubKopecks()\n\tout.Currency = "RUB"\n\tout.InitialSalePrice = out.InitialSaleStars * rate\n\tout.LastSalePrice *= rate\n\tout.FloorPrice *= rate\n\tout.AveragePrice *= rate\n\tswitch {\n\tcase out.LastSalePrice > 0:\n\t\tout.Value = out.LastSalePrice\n\tcase out.AveragePrice > 0:\n\t\tout.Value = out.AveragePrice\n\tcase out.FloorPrice > 0:\n\t\tout.Value = out.FloorPrice\n\tdefault:\n\t\tout.Value = out.InitialSalePrice\n\t}\n\tout.ValueIsAverage = out.LastSalePrice == 0 && out.AveragePrice > 0\n\treturn out, nil\n}\n\n// WipoStarRubKopecks — курс звезды в копейках (TELESRV_WIPO_STAR_RUB_KOPECKS, по умолчанию 132 = 1,32 ₽).\nfunc WipoStarRubKopecks() int64 {\n\tif v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("TELESRV_WIPO_STAR_RUB_KOPECKS")), 10, 64); err == nil && v > 0 && v < 100000 {\n\t\treturn v\n\t}\n\treturn 132\n}'), (
+    """	"errors"
+	"fmt"
+	"sort\"""", """	"errors"
+	"fmt"
+	"os" // WipoGram
+	"sort\"""")])
+open(os.path.join(root, "internal/rpc/wipo_gift_value.go"), "w", encoding="utf-8").write(r"""package rpc
+
+// WipoGram: ценность каждого NFT (unique_star_gifts.value_*) в рублях для строки «Ценность» в карточке.
+// Своя последняя продажа NFT, иначе средняя цена подарка за месяц (за всё время), иначе минимальная
+// цена на маркете, иначе цена подарка. Обновляются только изменившиеся строки.
+
+import (
+	"context"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func wipoStarRubKopecks() int64 {
+	if v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("TELESRV_WIPO_STAR_RUB_KOPECKS")), 10, 64); err == nil && v > 0 && v < 100000 {
+		return v
+	}
+	return 132
+}
+
+func init() {
+	go func() {
+		time.Sleep(45 * time.Second)
+		for {
+			wipoGiftValues()
+			time.Sleep(5 * time.Minute)
+		}
+	}()
+}
+
+func wipoGiftValues() {
+	db := wipoCardDB()
+	if db == nil {
+		return
+	}
+	rate := wipoStarRubKopecks()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_star_gift_sales_unique_idx ON star_gift_sales (unique_gift_id)`)
+	_, _ = db.Exec(ctx, `WITH g AS (
+  SELECT x.gift_id, COALESCE(
+    (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
+      WHERE su.gift_id=x.gift_id AND sa.currency='XTR' AND sa.sold_at > EXTRACT(EPOCH FROM now())::int - 2592000),
+    (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
+      WHERE su.gift_id=x.gift_id AND sa.currency='XTR'),
+    (SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts lu ON lu.id=l.unique_gift_id
+      WHERE lu.gift_id=x.gift_id AND l.currency='XTR' AND NOT l.suspended),
+    (SELECT r.stars FROM star_gift_catalog gc JOIN star_gift_catalog_revisions r ON r.id=gc.active_revision_id WHERE gc.gift_id=x.gift_id),
+    0) AS base
+  FROM (SELECT DISTINCT gift_id FROM unique_star_gifts WHERE NOT burned) x),
+v AS (
+  SELECT u.id, CASE WHEN u.last_sale_currency='XTR' AND u.last_sale_amount>0 THEN u.last_sale_amount ELSE g.base END AS stars
+  FROM unique_star_gifts u JOIN g ON g.gift_id=u.gift_id WHERE NOT u.burned)
+UPDATE unique_star_gifts u SET value_currency='RUB', value_amount=v.stars*$1::bigint, value_usd_amount=v.stars*13/10
+FROM v WHERE v.id=u.id AND v.stars>0 AND (u.value_currency<>'RUB' OR u.value_amount<>v.stars*$1::bigint OR u.value_usd_amount<>v.stars*13/10)`, rate)
+}
+""")
+print("NFT: ценность в рублях и экран «подробнее»")
+
+# 44e. Все копии подарка с одним названием (аукционная, обычная, повторный выпуск) — один маркет:
+#      в «Перепродаже» видны NFT всех копий, а плитка магазина считает лоты и минимальную цену по всем копиям.
+_wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [(
+    """		conditions = append(conditions, "u.gift_id=ANY("+nextArg(giftIDs)+"::bigint[])")""",
+    """		ga := nextArg(giftIDs) // WipoGram: все копии подарка с тем же названием
+		conditions = append(conditions, "u.gift_id IN (SELECT unnest("+ga+"::bigint[]) UNION SELECT c2.gift_id FROM star_gift_catalog c2 "+
+			"JOIN star_gift_catalog_revisions r2 ON r2.id=c2.active_revision_id WHERE btrim(r2.title)<>'' AND lower(btrim(r2.title)) IN "+
+			"(SELECT lower(btrim(r1.title)) FROM star_gift_catalog c1 JOIN star_gift_catalog_revisions r1 ON r1.id=c1.active_revision_id "+
+			"WHERE c1.gift_id=ANY("+ga+"::bigint[])))")""")])
+_wipo_sub("internal/rpc/wipo_gift_tiles.go", [(
+    """	out := make([]domain.StarGift, 0, len(catalog))
+	for i, g := range catalog {
+		key := strings.ToLower(strings.TrimSpace(g.Title))
+		if key != "" && best[key] != i {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out""",
+    """	resale := make(map[string]int64, len(best))
+	minStars := make(map[string]int64, len(best))
+	for _, g := range catalog {
+		key := strings.ToLower(strings.TrimSpace(g.Title))
+		if key == "" || g.AvailabilityResale <= 0 || g.ResellMinStars <= 0 {
+			continue
+		}
+		resale[key] += g.AvailabilityResale
+		if m := minStars[key]; m == 0 || g.ResellMinStars < m {
+			minStars[key] = g.ResellMinStars
+		}
+	}
+	out := make([]domain.StarGift, 0, len(catalog))
+	for i, g := range catalog {
+		key := strings.ToLower(strings.TrimSpace(g.Title))
+		if key != "" && best[key] != i {
+			continue
+		}
+		if key != "" && resale[key] > 0 { // лоты всех копий — в одной плитке
+			g.AvailabilityResale, g.ResellMinStars = resale[key], minStars[key]
+		}
+		out = append(out, g)
+	}
+	return out""")])
+print("маркет: все копии подарка в одной перепродаже")
 
 # 45. Накрутка числа подписчиков канала из админ-бота: к настоящему числу прибавляется
 #     wipo_channel_boost.extra — его видят все (шапка канала, профиль, превью по ссылке).

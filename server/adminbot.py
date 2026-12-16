@@ -12,6 +12,7 @@
 (127.0.0.1:2403, подпись HMAC), бот пересылает его в Telegram тому, за кем закреплён номер.
 Админ-команды слушаются ТОЛЬКО владельца (тот, кто прислал одноразовый код /claim при установке).
 """
+import gzip
 import json
 import math
 import os
@@ -1614,6 +1615,31 @@ def catalog(only_enabled=False, q="", gid=0):
     return out
 
 
+def gift_key(title):
+    return re.sub(r"\s+", " ", (title or "").strip().lower())
+
+
+def gift_main_score(g, nft=False):
+    """какая копия подарка главная: в продаже, не аукционная, с NFT, новее"""
+    live = g["enabled"] and not g["sold_out"] and (not g["limited"] or g["remains"] > 0)
+    return ((g["upgradable"] if nft else 0), live, not g["auction"], g["upgradable"], g["enabled"], g["id"])
+
+
+def uniq_gifts(items, nft=False):
+    """одна строка на подарок с одним названием (копии остаются на сервере — NFT у людей не трогаются)"""
+    best, order = {}, []
+    for g in items:
+        k = gift_key(g["title"])
+        if k not in best:
+            order.append(k)
+            best[k] = g
+        elif gift_main_score(g, nft) > gift_main_score(best[k], nft):
+            best[k] = g
+    for g in best.values():
+        g["copies"] = sum(1 for x in items if gift_key(x["title"]) == gift_key(g["title"]))
+    return [best[k] for k in order]
+
+
 def pager(items, page, make, prefix, extra_rows=()):
     page = max(0, page)
     chunk = items[page * PAGE:(page + 1) * PAGE]
@@ -1630,11 +1656,12 @@ def pager(items, page, make, prefix, extra_rows=()):
 
 
 def gift_list(chat_id, page, message_id=None):
-    items = catalog()
+    items = uniq_gifts(catalog())
     on = sum(1 for g in items if g["enabled"])
     rows = pager(items, page, lambda g: btn("%s%s — %d" % ("" if g["enabled"] else "[выкл] ", g["title"], g["stars"]),
                                              "g:%d" % g["id"]), "gl",
-                 [[btn("Починить улучшение подарков", "gfu", "g.cleanup", "success"), btn("Диагностика", "gdu", "g.cleanup")],
+                 [[btn("Создать свой подарок", "cgnew", "main.gifts", "success")],
+                  [btn("Починить улучшение подарков", "gfu", "g.cleanup", "success"), btn("Диагностика", "gdu", "g.cleanup")],
                   [btn("Ошибки подарков (лог сервера)", "sgx", "g.cleanup")],
                   [btn("Какие подарки крафтятся", "gcr", "g.cleanup")],
                   [btn("Выровнять маркет подарков", "gal", "g.cleanup", "primary")],
@@ -1675,6 +1702,10 @@ def gift_card(chat_id, gid, message_id=None):
         ("скрыт" if not g["enabled"] else "распродан" if g["sold_out"] else "в продаже") + (", только Premium" if g["premium"] else ""),
         ("%d из %d" % (g["remains"], g["total"])) if g["limited"] else "без лимита",
         ("есть (выпущено %s из %s)" % (col.get("issued"), col.get("supply_total"))) if col else "нет")
+    copies = [x for x in catalog() if gift_key(x["title"]) == gift_key(g["title"]) and x["id"] != gid]
+    if copies:
+        text += ("\n\nКопии с тем же названием: <b>%d</b> (в списках и магазине показывается одна, NFT у людей на месте)"
+                 % len(copies))
     if col:
         text += "\nКрафт: <b>%s</b>" % (("есть (%d крафт-моделей)" % craft_n) if craft_n else "нет — крафт-модели не загрузились, перезапусти импорт гифтов")
     screen(chat_id, text, kb(
@@ -1685,9 +1716,458 @@ def gift_card(chat_id, gid, message_id=None):
         [btn("Цена", "gpr:%d" % gid, "g.supply"),
          btn("Premium: %s" % ("да" if g["premium"] else "нет"), "gpm:%d" % gid, "g.supply")],
         [btn("Включить крафт у выданных NFT", "gcf:%d" % gid, "g.nft", "success") if craft_n else None],
+        [btn("Модели и улучшение (загрузить свои)", "cgg:%d" % gid, "g.nft", "primary")],
         [btn("Аукцион из него", "ga:%d" % gid, "g.auction"), btn("Наверх списка", "gtop:%d" % gid, "g.top")],
+        *[[btn("Копия %d%s%s" % (x["id"], " · аукцион" if x["auction"] else "", " · NFT" if x["upgradable"] else ""), "g:%d" % x["id"])]
+          for x in copies[:6]],
         [back("gl:0")],
     ), message_id)
+
+
+# ---------------------------------- конструктор своего подарка ----------------------------------
+# Свой подарок: анимация подарка (.tgs) -> модели для улучшения (.tgs) -> фоны и узоры галочками из уже
+# существующих -> цена, количество, Premium, улучшение (цена, тираж) -> «Создать».
+# Тот же мастер открывается из карточки подарка («Модели и улучшение») — тогда создаётся только пул улучшения.
+CG = {}          # chat_id -> черновик
+CG_PAGE = 8
+
+
+def cg_new(gid=0):
+    return {"gid": gid, "title": "", "stars": 100, "total": 0, "premium": False, "base": None,
+            "models": [], "bd": {}, "pt": {}, "up": True, "up_stars": 50, "supply": 10000, "q": ""}
+
+
+def cg_get(chat_id):
+    return CG.setdefault(chat_id, cg_new())
+
+
+def cg_rebalance(d):
+    """модели без заданного шанса делят остаток до 100%% поровну"""
+    free = [m for m in d["models"] if not m.get("set")]
+    if not free:
+        return
+    left = max(len(free), 1000 - sum(m["r"] for m in d["models"] if m.get("set")))
+    for i, m in enumerate(free):
+        m["r"] = max(1, left // len(free) + (1 if i < left % len(free) else 0))
+
+
+def cg_pct(p):
+    return ("%.1f" % (p / 10)).rstrip("0").rstrip(".") + "%"
+
+
+def cg_backdrops(q=""):
+    w = "WHERE lower(b.name) LIKE %s" % lit("%" + q.lower().replace("%", "") + "%") if q else ""
+    return qjson("""SELECT DISTINCT ON (b.backdrop_id) b.id::text AS id, b.name, b.backdrop_id, b.center_color, b.edge_color,
+  b.pattern_color, b.text_color, b.rarity_permille AS r FROM star_gift_collectible_backdrops b
+  %s
+  ORDER BY b.backdrop_id, b.id DESC""" % w)
+
+
+def cg_patterns(q=""):
+    w = "AND lower(p.name) LIKE %s" % lit("%" + q.lower().replace("%", "") + "%") if q else ""
+    return qjson("""SELECT * FROM (SELECT DISTINCT ON (lower(p.name)) p.id::text AS id, p.name, p.rarity_permille AS r,
+  COALESCE(r.title,'') AS src FROM star_gift_collectible_patterns p
+  LEFT JOIN star_gift_collectible_revisions cr ON cr.id=p.collectible_revision_id
+  LEFT JOIN star_gift_catalog c ON c.gift_id=cr.gift_id LEFT JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+  WHERE true %s ORDER BY lower(p.name), p.id DESC) x ORDER BY lower(name)""" % w)
+
+
+def cg_screen(chat_id, mid=None, note=""):
+    PENDING.pop(chat_id, None)
+    d = cg_get(chat_id)
+    up = d["up"] or d["gid"]
+    if d["gid"]:
+        head = "<b>Модели и улучшение</b> — подарок <code>%d</code>" % d["gid"]
+    else:
+        head = "<b>Свой подарок</b>"
+    lines = [em("msg.gift") + head, ""]
+    if not d["gid"]:
+        lines += ["Название: <b>%s</b>" % (esc(d["title"]) or "—"),
+                  "Анимация подарка: <b>%s</b>" % ("загружена ✅" if d["base"] else "нет"),
+                  "Цена: <b>%d</b> ★ · Количество: <b>%s</b> · Premium: <b>%s</b>" % (
+                      d["stars"], d["total"] or "без лимита", "да" if d["premium"] else "нет"),
+                  "Улучшение: <b>%s</b>" % ("включено" if d["up"] else "выключено")]
+    if up:
+        tot = sum(m["r"] for m in d["models"])
+        lines += ["Модели: <b>%d</b>%s" % (len(d["models"]), (" (сумма шансов %s)" % cg_pct(tot)) if d["models"] else ""),
+                  "Фоны: <b>%d</b> · Узоры: <b>%d</b>" % (len(d["bd"]), len(d["pt"])),
+                  "Цена улучшения: <b>%d</b> ★ · Тираж NFT: <b>%d</b>" % (d["up_stars"], d["supply"])]
+    if note:
+        lines += ["", note]
+    rows = []
+    if not d["gid"]:
+        rows += [[btn("Название", "cgt", "g.supply"), btn("Анимация подарка (.tgs)", "cgb", "g.give", "primary")],
+                 [btn("Цена", "cgp", "g.supply"), btn("Количество", "cgq", "g.supply"),
+                  btn("Premium: %s" % ("да" if d["premium"] else "нет"), "cgm", "g.supply")],
+                 [btn("Улучшение: %s" % ("вкл" if d["up"] else "выкл"), "cgu0", "g.nft", "success" if d["up"] else None)]]
+    if up:
+        rows += [[btn("Модели (%d)" % len(d["models"]), "cgml", "g.nft", "primary")],
+                 [btn("Фоны (%d)" % len(d["bd"]), "cgbd:0", "g.nft"), btn("Узоры (%d)" % len(d["pt"]), "cgpt:0", "g.nft")],
+                 [btn("Цена улучшения", "cgus", "g.supply"), btn("Тираж NFT", "cgsu", "g.supply")]]
+    rows += [[btn("Создать" if not d["gid"] else "Опубликовать улучшение", "cgok", "nav.yes", "success")],
+             [btn("Сбросить", "cgx", "nav.cancel", "danger"), back("gl:0")]]
+    screen(chat_id, "\n".join(lines), {"inline_keyboard": rows}, mid)
+
+
+def cg_models(chat_id, mid=None, note=""):
+    PENDING.pop(chat_id, None)
+    d = cg_get(chat_id)
+    text = em("msg.gift") + "<b>Модели для улучшения</b>\n"
+    if d["models"]:
+        text += "\n".join("%d. %s — <b>%s</b>" % (i + 1, esc(m["name"]), cg_pct(m["r"])) for i, m in enumerate(d["models"]))
+        text += "\n\nСумма шансов: <b>%s</b> (лучше ровно 100%%)" % cg_pct(sum(m["r"] for m in d["models"]))
+    else:
+        text += "\nПока нет моделей."
+    if note:
+        text += "\n\n" + note
+    rows = [[btn("%s · %s" % (m["name"][:24], cg_pct(m["r"])), "cgmr:%d" % i), btn("✖", "cgmd:%d" % i, None, "danger")]
+            for i, m in enumerate(d["models"])]
+    rows += [[btn("Загрузить модели (.tgs)", "cgma", "g.give", "primary")],
+             [btn("Шансы поровну", "cgme", "g.supply") if d["models"] else None],
+             [back("cg")]]
+    screen(chat_id, text, {"inline_keyboard": rows}, mid)
+
+
+def cg_pick(chat_id, kind, page, mid=None):
+    d = cg_get(chat_id)
+    sel = d["bd"] if kind == "bd" else d["pt"]
+    items = cg_backdrops(d["q"]) if kind == "bd" else cg_patterns(d["q"])
+    page = max(0, min(page, max(0, (len(items) - 1) // CG_PAGE)))
+    chunk = items[page * CG_PAGE:(page + 1) * CG_PAGE]
+    name = "Фоны" if kind == "bd" else "Узоры"
+    text = ("%s<b>%s</b> — выбрано <b>%d</b> из %d%s\nОтмечай галочками. Чтобы найти, <b>напиши часть названия</b>."
+            % (em("msg.gift"), name, len(sel), len(items), (" · поиск: «%s»" % esc(d["q"])) if d["q"] else ""))
+    if kind == "bd":
+        text += "\nНужно минимум 2 фона."
+    rows = []
+    for it in chunk:
+        on = it["id"] in sel
+        label = "%s %s" % ("✅" if on else "▫️", it["name"])
+        if kind == "pt" and it.get("src"):
+            label += " · " + it["src"]
+        rows.append([btn(label[:60], "cg%sx:%s:%d" % (kind, it["id"], page))])
+    nav = []
+    if page > 0:
+        nav.append(btn("Раньше", "cg%s:%d" % (kind, page - 1), "nav.prev"))
+    if (page + 1) * CG_PAGE < len(items):
+        nav.append(btn("Дальше", "cg%s:%d" % (kind, page + 1), "nav.next"))
+    if nav:
+        rows.append(nav)
+    rows.append([btn("Выбрать все на странице", "cg%sa:%d" % (kind, page), "g.supply"),
+                 btn("Снять все", "cg%sn:%d" % (kind, page), None, "danger")])
+    if d["q"]:
+        rows.append([btn("Сбросить поиск", "cg%sq:0" % kind, "nav.back")])
+    rows.append([back("cg")])
+    PENDING[chat_id] = {"kind": "cg_search", "what": kind}
+    screen(chat_id, text, {"inline_keyboard": rows}, mid)
+
+
+def cg_msg_tgs(msg):
+    """(имя, байты) из присланного .tgs: документом или анимированным стикером"""
+    doc, name = msg.get("document"), ""
+    if doc:
+        name = doc.get("file_name") or "model.tgs"
+        if not name.lower().endswith((".tgs", ".json")):
+            return None, "Нужен файл .tgs (или .json Lottie)."
+        fid = doc["file_id"]
+    elif msg.get("sticker") and msg["sticker"].get("is_animated"):
+        fid, name = msg["sticker"]["file_id"], "sticker.tgs"
+    else:
+        return None, "Пришли файл .tgs документом."
+    try:
+        data = tg_file(fid)
+    except Exception as e:  # noqa: BLE001
+        return None, "Не скачал файл: %s" % esc(e)
+    if not data:
+        return None, "Не скачал файл."
+    if len(data) > 4 << 20:
+        return None, "Файл больше 4 МБ."
+    try:
+        raw = gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+        j = json.loads(raw)
+        if int(j.get("w", 0)) != 512 or int(j.get("h", 0)) != 512:
+            return None, "Размер анимации должен быть 512×512."
+    except Exception:  # noqa: BLE001
+        return None, "Файл не похож на .tgs."
+    base = re.sub(r"\.(tgs|json)$", "", name, flags=re.I).strip() or "Model"
+    return (base[:40], data), ""
+
+
+def cg_input(chat_id, msg, p, text):
+    d = cg_get(chat_id)
+    k = p["kind"]
+    if k == "cg_search":
+        d["q"] = text[:40]
+        return cg_pick(chat_id, p["what"], 0)
+    if k == "cg_title":
+        if not 1 <= len(text) <= 32:
+            return ask(chat_id, "cg_title", "Название от 1 до 32 символов. Ещё раз:")
+        d["title"] = text
+        return cg_screen(chat_id)
+    if k in ("cg_stars", "cg_total", "cg_upstars", "cg_supply"):
+        v = re.sub(r"[\s_]", "", text)
+        lim = {"cg_stars": (1, 1000000), "cg_total": (0, 100000000), "cg_upstars": (0, 1000000), "cg_supply": (1, 10000000)}[k]
+        if not v.isdigit() or not lim[0] <= int(v) <= lim[1]:
+            return ask(chat_id, k, "Нужно число от %d до %d. Ещё раз:" % lim)
+        d[{"cg_stars": "stars", "cg_total": "total", "cg_upstars": "up_stars", "cg_supply": "supply"}[k]] = int(v)
+        return cg_screen(chat_id)
+    if k == "cg_base":
+        got, err = cg_msg_tgs(msg)
+        if not got:
+            return ask(chat_id, "cg_base", em("msg.err") + err + "\nПришли анимацию подарка (.tgs, 512×512):")
+        d["base"] = got
+        if not d["title"]:
+            d["title"] = got[0][:32]
+        return cg_screen(chat_id, note=em("msg.ok") + "Анимация подарка загружена.")
+    if k == "cg_model":
+        if text.lower() in ("готово", "/done", "done", "все", "всё"):
+            return cg_models(chat_id)
+        got, err = cg_msg_tgs(msg)
+        if not got:
+            PENDING[chat_id] = {"kind": "cg_model"}
+            return reply(chat_id, em("msg.err") + err + " Присылай ещё или напиши <b>готово</b>.")
+        name = got[0]
+        names = {m["name"].lower() for m in d["models"]}
+        base, i = name, 2
+        while name.lower() in names:
+            name = "%s %d" % (base, i); i += 1
+        if len(d["models"]) >= 100:
+            return cg_models(chat_id, note=em("msg.err") + "Максимум 100 моделей.")
+        d["models"].append({"name": name, "data": got[1], "r": 0})
+        n = len(d["models"])
+        cg_rebalance(d)
+        PENDING[chat_id] = {"kind": "cg_model"}
+        return reply(chat_id, em("msg.ok") + "Модель <b>%s</b> добавлена (всего %d). Присылай ещё или напиши <b>готово</b>." % (esc(name), n))
+    if k == "cg_mrar":
+        i = p["i"]
+        v = text.replace(",", ".").replace("%", "").strip()
+        try:
+            pm = round(float(v) * 10)
+        except ValueError:
+            pm = -1
+        if not 1 <= pm <= 1000 or i >= len(d["models"]):
+            return ask(chat_id, "cg_mrar", "Шанс в процентах от 0.1 до 100 (например <code>25</code> или <code>2.5</code>):", i=i)
+        d["models"][i]["r"] = pm
+        d["models"][i]["set"] = True
+        cg_rebalance(d)
+        return cg_models(chat_id)
+    if k == "cg_mname":
+        i = p["i"]
+        if not 1 <= len(text) <= 40 or i >= len(d["models"]):
+            return ask(chat_id, "cg_mname", "Название модели от 1 до 40 символов:", i=i)
+        if any(m["name"].lower() == text.lower() for j, m in enumerate(d["models"]) if j != i):
+            return ask(chat_id, "cg_mname", "Такое название уже есть. Другое:", i=i)
+        d["models"][i]["name"] = text
+        return cg_models(chat_id)
+
+
+def admin_upload_files(path, meta, files):
+    """multipart: metadata + несколько файлов [(поле, имя, байты)]"""
+    boundary = "wipo" + secrets.token_hex(12)
+    parts = [("--%s\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n" % boundary).encode(), json.dumps(meta).encode(), b"\r\n"]
+    for key, fname, data in files:
+        parts += [("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                   % (boundary, key, re.sub(r'["\r\n]', "", fname))).encode(), data, b"\r\n"]
+    parts.append(("--%s--\r\n" % boundary).encode())
+    req = urllib.request.Request(ADMIN + path, data=b"".join(parts), method="POST", headers={
+        "Authorization": "Bearer " + ADMIN_TOKEN, "Content-Type": "multipart/form-data; boundary=" + boundary})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {"error": raw.decode(errors="replace")[:300]}
+    except Exception as e:
+        return 0, {"error": str(e)}
+
+
+def cg_slug(title, gid):
+    s = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:30].strip("-")
+    if not s or not s[0].isalnum():
+        s = "wipo-gift"
+    for cand in (s, "%s-%d" % (s, gid)):
+        if not qone("SELECT 1 FROM star_gift_collectible_revisions WHERE slug_prefix=%s AND gift_id<>%d LIMIT 1" % (lit(cand), gid)):
+            return cand[:48]
+    return ("wipo-%d" % gid)[:48]
+
+
+def cg_problems(d):
+    out = []
+    if not d["gid"]:
+        if not d["title"]:
+            out.append("нет названия")
+        if not d["base"]:
+            out.append("не загружена анимация подарка")
+    if d["up"] or d["gid"]:
+        if not d["models"]:
+            out.append("нет моделей для улучшения")
+        if len(d["bd"]) < 2:
+            out.append("нужно минимум 2 фона")
+        if not d["pt"]:
+            out.append("нужен хотя бы 1 узор")
+    return out
+
+
+def cg_publish_pool(d, gid, title):
+    files, models, patterns = [], [], []
+    for i, m in enumerate(d["models"]):
+        key = "m%d" % i
+        models.append({"name": m["name"], "rarity_permille": int(m["r"]), "sort_order": i, "file_key": key, "file_name": m["name"] + ".tgs"})
+        files.append((key, m["name"] + ".tgs", m["data"]))
+    ids = ",".join(str(int(x)) for x in d["pt"])
+    prow = qjson("SELECT id::text AS id, name, rarity_permille AS r, animation_json::text AS j FROM star_gift_collectible_patterns WHERE id IN (%s)" % ids)
+    seen = set()
+    for i, p in enumerate(prow):
+        if p["name"].lower() in seen:
+            continue
+        seen.add(p["name"].lower())
+        key = "p%d" % i
+        patterns.append({"name": p["name"], "rarity_permille": max(1, int(p["r"] or 1)), "sort_order": i, "file_key": key,
+                         "file_name": "%s.tgs" % key})
+        files.append((key, "%s.tgs" % key, gzip.compress(p["j"].encode(), 9)))
+    backdrops, used = [], set()
+    for i, b in enumerate(d["bd"].values()):
+        if b["backdrop_id"] in used:
+            continue
+        used.add(b["backdrop_id"])
+        backdrops.append({"name": b["name"], "backdrop_id": int(b["backdrop_id"]), "center_color": int(b["center_color"]),
+                          "edge_color": int(b["edge_color"]), "pattern_color": int(b["pattern_color"]),
+                          "text_color": int(b["text_color"]), "rarity_permille": max(1, int(b["r"] or 1)), "sort_order": i})
+    meta = dict(cmd_meta("cg-pool"), gift_id=gid, upgrade_stars=int(d["up_stars"]), supply_total=int(d["supply"]),
+                slug_prefix=cg_slug(title, gid), models=models, patterns=patterns, backdrops=backdrops)
+    st, res = admin_upload_files("/v1/gifts/%d/collectibles/publish" % gid, meta, files)
+    return admin_ok(st, res), admin_err(st, res)
+
+
+def cg_create(chat_id, mid):
+    d = cg_get(chat_id)
+    bad = cg_problems(d)
+    if bad:
+        return cg_screen(chat_id, mid, em("msg.err") + "Не хватает: " + ", ".join(bad) + ".")
+    screen(chat_id, em("msg.ask") + "<b>Создаю…</b>", kb(), mid)
+    gid, title = d["gid"], d["title"]
+    if not gid:
+        meta = dict(cmd_meta("cg-gift"), title=title, stars=int(d["stars"]), convert_stars=int(d["stars"]) * 85 // 100,
+                    enabled=True, sort_order=-1, require_premium=bool(d["premium"]), file_name=d["base"][0] + ".tgs")
+        if d["total"]:
+            meta.update(limited=True, availability_total=int(d["total"]))
+        st, res = admin_upload("/v1/gifts/import", meta, d["base"][0] + ".tgs", d["base"][1])
+        if not admin_ok(st, res):
+            return cg_screen(chat_id, mid, em("msg.err") + "<b>Подарок не создан:</b> " + esc(admin_err(st, res)))
+        gid = int((res.get("details") or {}).get("gift_id") or 0)
+        if not gid:
+            return cg_screen(chat_id, mid, em("msg.err") + "Сервер не вернул ID подарка.")
+        d["gid_made"] = gid
+    else:
+        title = qone("SELECT r.title FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id "
+                     "WHERE c.gift_id=%d" % gid) or "gift"
+    note = "Подарок <b>%s</b> создан, ID <code>%d</code>." % (esc(title), gid) if not d["gid"] else "Подарок <code>%d</code>." % gid
+    if d["up"] or d["gid"]:
+        ok, err = cg_publish_pool(d, gid, title)
+        if not ok:
+            if not d["gid"]:                 # подарок уже есть — дальше донастраиваем только улучшение
+                d.update(gid=gid, up=True)
+            return cg_screen(chat_id, None, em("msg.err") + note + "\n<b>Улучшение не опубликовано:</b> " + esc(err) +
+                             "\nИсправь и нажми «Опубликовать улучшение».")
+        note += "\nУлучшение включено: %d моделей, %d фонов, %d узоров, цена %d ★, тираж %d." % (
+            len(d["models"]), len(d["bd"]), len(d["pt"]), d["up_stars"], d["supply"])
+    CG.pop(chat_id, None)
+    try:
+        sql("UPDATE star_gift_catalog SET updated_at=now() WHERE gift_id=%d" % gid)
+    except Exception:  # noqa: BLE001
+        pass
+    return done(chat_id, note, kb([btn("Открыть подарок", "g:%d" % gid, "main.gifts", "primary")], [back("gl:0")]))
+
+
+def cg_callback(chat_id, mid, a, args):
+    d = cg_get(chat_id)
+    n = lambda i: int(args[i])  # noqa: E731
+    if a == "cg":
+        return cg_screen(chat_id, mid)
+    if a == "cgnew":
+        CG[chat_id] = cg_new()
+        return cg_screen(chat_id, mid)
+    if a == "cgg":                       # модели и улучшение для существующего подарка
+        CG[chat_id] = cg_new(n(0))
+        return cg_screen(chat_id, mid)
+    if a == "cgx":
+        CG[chat_id] = cg_new(d["gid"])
+        return cg_screen(chat_id, mid, "Черновик сброшен.")
+    if a == "cgt":
+        return ask(chat_id, "cg_title", "<b>Название подарка</b> (до 32 символов):", mid)
+    if a == "cgb":
+        return ask(chat_id, "cg_base", "<b>Анимация подарка</b>\nПришли файл <b>.tgs</b> (512×512) — так подарок будет выглядеть в магазине.", mid)
+    if a == "cgp":
+        return ask(chat_id, "cg_stars", "<b>Цена подарка</b> в звёздах:", mid)
+    if a == "cgq":
+        return ask(chat_id, "cg_total", "<b>Количество</b> (сколько можно купить всего). <code>0</code> — без лимита:", mid)
+    if a == "cgm":
+        d["premium"] = not d["premium"]
+        return cg_screen(chat_id, mid)
+    if a == "cgu0":
+        d["up"] = not d["up"]
+        return cg_screen(chat_id, mid)
+    if a == "cgus":
+        return ask(chat_id, "cg_upstars", "<b>Цена улучшения</b> в звёздах (<code>0</code> — бесплатно):", mid)
+    if a == "cgsu":
+        return ask(chat_id, "cg_supply", "<b>Тираж NFT</b> — сколько всего можно улучшить:", mid)
+    if a == "cgml":
+        return cg_models(chat_id, mid)
+    if a == "cgma":
+        return ask(chat_id, "cg_model", "<b>Модели для улучшения</b>\nПрисылай файлы <b>.tgs</b> по одному или пачкой. "
+                   "Название модели берётся из имени файла (<code>Golden.tgs</code> → Golden).\nКогда закончишь — напиши <b>готово</b>.", mid)
+    if a == "cgme":
+        cnt = len(d["models"])
+        for i, m in enumerate(d["models"]):
+            m["r"] = 1000 // cnt + (1 if i < 1000 % cnt else 0)
+            m["set"] = False
+        return cg_models(chat_id, mid)
+    if a == "cgmd":
+        if n(0) < len(d["models"]):
+            d["models"].pop(n(0))
+            cg_rebalance(d)
+        return cg_models(chat_id, mid)
+    if a == "cgmr":
+        i = n(0)
+        if i >= len(d["models"]):
+            return cg_models(chat_id, mid)
+        m = d["models"][i]
+        return screen(chat_id, "%s<b>%s</b>\nШанс выпадения: <b>%s</b>" % (em("msg.gift"), esc(m["name"]), cg_pct(m["r"])), kb(
+            [btn("Шанс", "cgmrp:%d" % i, "g.supply"), btn("Название", "cgmrn:%d" % i, "g.supply")],
+            [btn("Удалить", "cgmd:%d" % i, None, "danger")], [back("cgml")]), mid)
+    if a == "cgmrp":
+        return ask(chat_id, "cg_mrar", "Шанс модели в процентах (например <code>25</code> или <code>2.5</code>):", mid, i=n(0))
+    if a == "cgmrn":
+        return ask(chat_id, "cg_mname", "Новое название модели:", mid, i=n(0))
+    if a == "cgok":
+        return cg_create(chat_id, mid)
+    for kind in ("bd", "pt"):
+        sel = d[kind]
+        if a == "cg" + kind:
+            return cg_pick(chat_id, kind, n(0) if args else 0, mid)
+        if a == "cg%sq" % kind:
+            d["q"] = ""
+            return cg_pick(chat_id, kind, 0, mid)
+        if a in ("cg%sx" % kind, "cg%sa" % kind, "cg%sn" % kind):
+            page = n(-1) if args else 0
+            items = cg_backdrops(d["q"]) if kind == "bd" else cg_patterns(d["q"])
+            if a == "cg%sx" % kind:
+                it = next((x for x in items if x["id"] == args[0]), None)
+                if it:
+                    if it["id"] in sel:
+                        sel.pop(it["id"])
+                    else:
+                        sel[it["id"]] = it
+            elif a == "cg%sa" % kind:
+                for it in items[page * CG_PAGE:(page + 1) * CG_PAGE]:
+                    sel[it["id"]] = it
+            else:
+                sel.clear()
+            return cg_pick(chat_id, kind, page, mid)
+    return cg_screen(chat_id, mid)
 
 
 def collectibles(gid):
@@ -1923,6 +2403,8 @@ def on_callback(cq):
         return shop_callback(chat_id, mid, a, args)
     if a in ("ma", "maf", "mae", "mac", "mat", "mak", "maa"):
         return ma_callback(chat_id, mid, a, args)
+    if a.startswith("cg"):
+        return cg_callback(chat_id, mid, a, args)
     if a == "us":
         return ask(chat_id, "find_user", "<b>Найти пользователя</b>\nОтправь @юзернейм, ID или номер телефона.", mid)
     if a == "um":
@@ -2593,7 +3075,18 @@ COMMIT;""" % {"n": n_, "w": where})
         items = official()
         if not items:
             return done(chat_id, "Каталог официальных подарков пуст — сначала скачай его (пункт 5 в bat).", message_id=mid, ok=False)
-        rows = pager([x for x in enumerate(items) if not x[1].get("auction")], n(0), lambda x: btn("%s — %s" % (x[1].get("title") or x[1]["source_gift_id"], x[1].get("stars")),
+        seen_t, lst = {}, []
+        for x in enumerate(items):
+            if x[1].get("auction"):
+                continue
+            k = gift_key(x[1].get("title") or x[1]["source_gift_id"])
+            if k in seen_t:
+                if x[1].get("can_upgrade") and not lst[seen_t[k]][1].get("can_upgrade"):
+                    lst[seen_t[k]] = x
+                continue
+            seen_t[k] = len(lst)
+            lst.append(x)
+        rows = pager(lst, n(0), lambda x: btn("%s — %s" % (x[1].get("title") or x[1]["source_gift_id"], x[1].get("stars")),
                                                                  "dg:%d" % x[0]), "dl",
                      [[btn("Дроп всех сразу как в Telegram (без аукционных)", "dall:all", "main.drop", "success")],
                       [btn("Дроп всех с NFT сразу", "dall:nft", "main.drop")], [back()]])
@@ -3844,6 +4337,8 @@ def on_input(chat_id, msg, p):
         return drop_set_colprice(chat_id, text)
     if kind in ("ma_field", "ma_emoji"):
         return ma_input(chat_id, msg, p, text)
+    if kind.startswith("cg_"):
+        return cg_input(chat_id, msg, p, text)
 
     def back_user(note):
         return user_card(chat_id, uid, note=note)
@@ -4141,10 +4636,11 @@ def on_input(chat_id, msg, p):
         return wiz_value(chat_id, text)
     if kind == "gift_search":
         q = text.lower()
-        items = [g for g in catalog() if q in g["title"].lower()]
         tgt = p.get("target")
+        found = [g for g in catalog() if q in g["title"].lower()]
         if tgt == "nft":
-            items = [g for g in items if g["upgradable"]] or items
+            found = [g for g in found if g["upgradable"]] or found
+        items = uniq_gifts(found, nft=tgt == "nft")
         if not items:
             PENDING[chat_id] = p
             return done(chat_id, "Не нашёл подарок «%s». Напиши другое название." % esc(text), kb(cancel_row()), ok=False)
@@ -4179,7 +4675,7 @@ def on_input(chat_id, msg, p):
         return nft_step(chat_id)
     if kind == "stock_name":
         q = text.strip().lower()
-        items = [g for g in catalog() if q and q in g["title"].lower()]
+        items = uniq_gifts([g for g in catalog() if q and q in g["title"].lower()])
         if not items:
             PENDING[chat_id] = p
             return done(chat_id, "Не нашёл подарок «%s». Напиши другое название." % esc(text), kb(cancel_row()), ok=False)
