@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-17b"
+WIPO_PATCH_VERSION = "2026-12-17c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -3789,4 +3789,18 @@ func wipoTonToStars(nanoton int64) int64 {
 	return int64(v)
 }
 ''')
+
+# 48b: плитка подарка в магазине («Маркет: от N ⭐») появляется и когда лоты только за GRAM —
+# минимальная цена считается по всем лотам, GRAM в пересчёте на звёзды. Цена за GRAM округляется до 0,001
+# (приложение присылает 14,399999999 вместо 14,4).
+_wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [(
+    " resell_min_stars=COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended\n",
+    " resell_min_stars=COALESCE((SELECT MIN(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE u.gift_id=c.gift_id AND NOT l.suspended\n"), (
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON && (req.Amount.Amount < 10000000 ||",
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON { // WipoGram: 14,399999999 → 14,4\n"
+    "\t\t\t\trounded := *req.Amount\n\t\t\t\trounded.Amount = (rounded.Amount + 500000) / 1000000 * 1000000\n\t\t\t\treq.Amount = &rounded\n\t\t\t}\n"
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON && (req.Amount.Amount < 10000000 ||")])
+_wipo_sub("internal/rpc/wipo_fixes.go", [(
+    "    COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0) AS m",
+    "    COALESCE((SELECT min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND NOT l.suspended), 0) AS m")])
 print("маркет: продажа подарков за GRAM")

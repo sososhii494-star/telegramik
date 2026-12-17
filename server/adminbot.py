@@ -4542,8 +4542,8 @@ UPDATE star_gift_catalog c SET enabled=true, availability_remains=0,
   last_sale_date=CASE WHEN c.last_sale_date>0 THEN c.last_sale_date ELSE EXTRACT(EPOCH FROM now())::int END,
   availability_resale=(SELECT count(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
                        WHERE u.gift_id=c.gift_id AND NOT l.suspended),
-  resell_min_stars=COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
-                       WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0),
+  resell_min_stars=COALESCE((SELECT min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
+                       WHERE u.gift_id=c.gift_id AND NOT l.suspended), 0),
   updated_at=now()
 WHERE c.gift_id IN (%(ids)s);
 COMMIT;"""
@@ -4938,9 +4938,8 @@ BEGIN
   -- плитка «маркет» в магазине: пересчёт выставленных на продажу (как делает сервер)
   UPDATE star_gift_catalog c SET
    availability_resale=(SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts x ON x.id=l.unique_gift_id WHERE x.gift_id=c.gift_id AND NOT l.suspended),
-   resell_min_stars=COALESCE((SELECT MIN(l.amount) FROM star_gift_listings l JOIN unique_star_gifts x ON x.id=l.unique_gift_id
-     WHERE x.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended
-       AND l.amount <= 10 * (SELECT r.stars FROM star_gift_catalog_revisions r WHERE r.id=c.active_revision_id)),0),
+   resell_min_stars=COALESCE((SELECT MIN(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts x ON x.id=l.unique_gift_id
+     WHERE x.gift_id=c.gift_id AND NOT l.suspended),0),
    updated_at=now()
   WHERE c.gift_id=%(g)d;
 END $wipo$;""" % dict(q, tk=NFX_TAKEN % q)
@@ -6637,7 +6636,7 @@ def rating_givers_refresh():
 
 
 RESALE_SYNC_SQL = """WITH s AS (
-  SELECT u.gift_id, count(*)::bigint AS n, COALESCE(min(l.amount) FILTER (WHERE l.currency='XTR'), 0)::bigint AS m
+  SELECT u.gift_id, count(*)::bigint AS n, COALESCE(min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END), 0)::bigint AS m
   FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
   WHERE NOT l.suspended AND NOT u.burned GROUP BY u.gift_id),
 v AS (SELECT c.gift_id, COALESCE(s.n,0) AS n, COALESCE(s.m,0) AS m FROM star_gift_catalog c LEFT JOIN s ON s.gift_id=c.gift_id)
@@ -6645,8 +6644,14 @@ UPDATE star_gift_catalog c SET availability_resale=v.n, resell_min_stars=v.m, up
 FROM v WHERE v.gift_id=c.gift_id AND (c.availability_resale<>v.n OR c.resell_min_stars<>v.m)"""
 
 
+TON_LOT_ROUND_SQL = """UPDATE star_gift_listings SET amount=GREATEST(10000000, round(amount/1000000.0)*1000000)::bigint, version=version+1
+ WHERE currency='TON' AND amount %% 1000000 <> 0"""
+
+
 def resale_sync():
-    """плитка «Маркет» у подарка = реальные объявления пользователей WipoGram (кол-во и мин. цена)"""
+    """плитка «Маркет» у подарка = реальные объявления пользователей WipoGram (кол-во и мин. цена; лоты за GRAM —
+    в пересчёте на звёзды). Цены за GRAM вида 14,399999999 округляются до 0,001 GRAM"""
+    sql(TON_LOT_ROUND_SQL.replace("%%", "%"))
     sql(RESALE_SYNC_SQL)
 
 
