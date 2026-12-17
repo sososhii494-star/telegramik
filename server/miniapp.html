@@ -1403,6 +1403,9 @@ function shell(){
   $("#root").innerHTML = `<div class="app"><nav class="side">${top}${schip}</nav><main>${top}
     ${["wallet","assets","shop","rent","leaders","profile","games"].map(k=>`<section class="view" id="v-${k}"></section>`).join("")}</main></div>${fnav}`;
   document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => go(b.dataset.tab));
+  try{ if(!S._tabParam){ S._tabParam=1; const q=new URLSearchParams(location.search); const h=new URLSearchParams(location.hash.slice(1));
+    const want=q.get("tab")||h.get("tab")||((window.Telegram&&Telegram.WebApp&&Telegram.WebApp.initDataUnsafe||{}).start_param||"");
+    if(want==="shop") S.tab="shop"; } }catch(e){}
   go(S.tab, true);
 }
 function go(tab, first){
@@ -1472,7 +1475,7 @@ function vWallet(){
         <b>Операции</b><small>Отправить · Получить · Обмен</small></button>
       <button class="wt gold" id="wt-top">${gramPat()}<span class="wt-dim"></span><span class="wt-shine"></span>
         <span class="wt-duo"><i class="gem lg-gram"></i><i class="gem lg-star"></i></span>
-        <b>Пополнить</b><small>1 ★ = ${S.shop?S.shop.gram_rate:1} GRAM или ${rate} ★</small></button>
+        <b>${ST("wallet_btn","Пополнить")}</b><small>1 ★ = ${S.shop?S.shop.gram_rate:1} GRAM или ${rate} ★</small></button>
     </div>
     </div>
     <div><h2 class="hrow">Донат <button class="more" id="w-all">Все ${IC.chev}</button></h2><div id="wdon"></div></div></div>`;
@@ -1627,31 +1630,36 @@ function vHistory(){
 const vIcon = name => `<i class="vlogo ${/major|корон/i.test(name||"")?"vl-major":/hold|звезд/i.test(name||"")?"vl-hold":"vl-wipo"}"></i>`;
 async function loadShop(force){ if(S.shop && !force) return; try{ S.shop = await api("shop") }catch(e){ S.shop=null } }
 const starTxt = n => `${(+n||0).toLocaleString("ru-RU")} <i class="gem lg-star"></i>`;
+/* тексты и цвета магазина из админ-бота (HTML уже очищен сервером: b/i/u/s/br) */
+const ST = (k, d) => { const t=S.shop&&S.shop.t; const v=t&&t[k]; return (v===undefined||v===null)?d:v; };
+const stPlain = h => String(h||"").replace(/<br>/g," ").replace(/<[^>]+>/g,"").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
+const stColor = (k, d) => { const v=ST(k,d); return /^#[0-9a-fA-F]{6}$/.test(v)?v:d; };
 function shopItems(){
   const c=S.shop; if(!c) return [];
   const vmin = c.verifiers.length ? Math.min(...c.verifiers.map(v=>v.price)) : 0;
-  const it=[{k:"gram",title:"GRAM",sub:"Пополнение кошелька",color:"#3d9bff",icon:IC.gem,from:`${c.gram_rate} GRAM = 1 <i class="gem lg-star"></i>`,open:gramSheet}];
-  if(c.verifiers.length) it.push({k:"verif",title:"Верификация",sub:c.verifiers.map(v=>v.name).join(" и ")+" в WipoGram",color:"#ffffff",icon:vIcon("wipo"),from:"от "+starTxt(vmin),open:verifSheet});
-  it.push({k:"scam",title:"Метка SCAM",sub:"Пометить мошенника",color:"#ff3b55",icon:IC.alert,from:"от "+starTxt(c.scam),open:scamSheet},
-          {k:"num",title:"Номера +888",sub:"Анонимный номер",color:"#9b5cff",icon:IC.phone,from:"от "+starTxt(Math.min(c.num.short,c.num.std,c.num.custom)),open:numSheet},
-          {k:"un",title:"NFT-юзернеймы",sub:"Коллекционный @username",color:"#ff8a1f",icon:IC.at,from:"от "+starTxt(Math.min(c.un["4"],c.un["5"])),open:unSheet});
+  const it=[{k:"gram",title:ST("gram_t","GRAM"),sub:ST("gram_s","Пополнение кошелька"),color:stColor("gram_c","#3d9bff"),icon:IC.gem,from:`${c.gram_rate} GRAM = 1 <i class="gem lg-star"></i>`,open:gramSheet}];
+  if(c.verifiers.length) it.push({k:"verif",title:ST("verif_t","Верификация"),sub:ST("verif_s","")||esc(c.verifiers.map(v=>v.name).join(" и ")+" в WipoGram"),color:stColor("verif_c","#ffffff"),icon:vIcon("wipo"),from:"от "+starTxt(vmin),open:verifSheet});
+  it.push({k:"scam",title:ST("scam_t","Метка SCAM"),sub:ST("scam_s","Пометить мошенника"),color:stColor("scam_c","#ff3b55"),icon:IC.alert,from:"от "+starTxt(c.scam),open:scamSheet},
+          {k:"num",title:ST("num_t","Номера +888"),sub:ST("num_s","Анонимный номер"),color:stColor("num_c","#9b5cff"),icon:IC.phone,from:"от "+starTxt(Math.min(c.num.short,c.num.std,c.num.custom)),open:numSheet},
+          {k:"un",title:ST("un_t","NFT-юзернеймы"),sub:ST("un_s","Коллекционный @username"),color:stColor("un_c","#ff8a1f"),icon:IC.at,from:"от "+starTxt(Math.min(c.un["4"],c.un["5"])),open:unSheet});
   return it;
 }
 function vShop(){
   const v=$("#v-shop");
-  v.innerHTML=`<h2>Маркет</h2><div class="sbar">${IC.search}<input id="sq" placeholder="Быстрый поиск" autocomplete="off"></div>
+  v.innerHTML=`<h2 id="s-title">${ST("title","Маркет")}</h2><div class="sbar">${IC.search}<input id="sq" placeholder="${esc(stPlain(ST("search","Быстрый поиск")))}" autocomplete="off"></div>
     <div class="chips" id="sch"></div><div id="sgrid"><div class="grid">${"<div class='sk' style='aspect-ratio:.8'></div>".repeat(4)}</div></div>`;
   loadShop(true).then(()=>{
     if(S.tab!=="shop") return; const g=$("#sgrid");
+    if(S.shop){ $("#s-title").innerHTML=ST("title","Маркет"); $("#sq").placeholder=stPlain(ST("search","Быстрый поиск")); }
     if(!S.shop){ g.innerHTML=`<div class="empty"><b>Маркет недоступен</b>Попробуй позже.</div>`; return; }
-    if(!S.shop.on){ g.innerHTML=`<div class="empty"><b>Маркет временно закрыт</b>Загляни чуть позже.</div>`; return; }
+    if(!S.shop.on){ g.innerHTML=`<div class="empty"><b>${ST("closed","Маркет временно закрыт")}</b>${ST("closed_sub","Загляни чуть позже.")}</div>`; return; }
     let cat="", q="";
     const items=shopItems();
-    const draw=()=>{ const list=items.filter(p=>(!cat||p.k===cat)&&(!q||(p.title+" "+p.sub).toLowerCase().includes(q)));
+    const draw=()=>{ const list=items.filter(p=>(!cat||p.k===cat)&&(!q||stPlain(p.title+" "+p.sub).toLowerCase().includes(q)));
       g.innerHTML=list.length?`<div class="grid">${list.map(p=>`<button class="ptile" data-k="${p.k}" style="--c:${p.color}"><div class="pglow"><div class="pic big">${p.icon}</div></div>
         <div class="pmeta"><b>${p.title}</b><span>${p.sub}</span></div><span class="ppill">${p.from}</span></button>`).join("")}</div>`:`<div class="empty"><b>Ничего не нашлось</b></div>`;
       g.querySelectorAll("[data-k]").forEach(b=>b.onclick=()=>items.find(p=>p.k===b.dataset.k).open()); };
-    $("#sch").innerHTML=[["","Все"],...items.map(p=>[p.k,p.title])].map(([k,t])=>`<button data-c="${k}" class="${k===cat?"on":""}">${t}</button>`).join("");
+    $("#sch").innerHTML=[["",ST("all","Все")],...items.map(p=>[p.k,p.title])].map(([k,t])=>`<button data-c="${k}" class="${k===cat?"on":""}">${t}</button>`).join("");
     $("#sch").querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ cat=b.dataset.c; $("#sch").querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b)); haptic(); draw(); });
     $("#sq").oninput=e=>{ q=e.target.value.trim().toLowerCase(); draw(); };
     draw();
@@ -1660,7 +1668,7 @@ function vShop(){
 /* общий каркас страницы товара */
 function prodSheet({icon,color,title,sub,body}){
   return openSheet(`<div class="phead" style="--c:${color}"><div class="pic xl">${icon}</div><h3>${title}</h3><p>${sub}</p></div>${body}
-    <button class="btn blue pay" id="p-pay" disabled>Оплатить</button><div class="pnote" id="p-note"></div>`);
+    <button class="btn blue pay" id="p-pay" disabled>${ST("pay","Оплатить")}</button><div class="pnote" id="p-note"></div>`);
 }
 function segHtml(id, opts, cur){ return `<div class="seg2" id="${id}">${opts.map(([k,t])=>`<button data-v="${k}" class="${k===cur?"on":""}">${t}</button>`).join("")}</div>`; }
 function bindSeg(sh,id,cb){ $("#"+id,sh).querySelectorAll("button").forEach(b=>b.onclick=()=>{ $("#"+id,sh).querySelectorAll("button").forEach(x=>x.classList.toggle("on",x===b)); haptic(); cb(b.dataset.v); }); }
@@ -1694,9 +1702,9 @@ async function shopPay(sh, body, okText){
 }
 function quoteLoop(sh, getBody){
   const pay=$("#p-pay",sh), note=$("#p-note",sh); let t, seq=0;
-  return ()=>{ clearTimeout(t); const b=getBody(); if(!b){ pay.disabled=true; pay.innerHTML="Оплатить"; return; }
-    t=setTimeout(()=>{ const my=++seq; api("shop_quote",b).then(q=>{ if(my!==seq) return; pay.disabled=false; pay.innerHTML=`Оплатить · ${starTxt(q.stars)}`; note.textContent=""; })
-      .catch(e=>{ if(my!==seq) return; pay.disabled=true; pay.innerHTML="Оплатить"; note.textContent=e.message; }); },250); };
+  return ()=>{ clearTimeout(t); const b=getBody(); if(!b){ pay.disabled=true; pay.innerHTML=ST("pay","Оплатить"); return; }
+    t=setTimeout(()=>{ const my=++seq; api("shop_quote",b).then(q=>{ if(my!==seq) return; pay.disabled=false; pay.innerHTML=`${ST("pay","Оплатить")} · ${starTxt(q.stars)}`; note.textContent=""; })
+      .catch(e=>{ if(my!==seq) return; pay.disabled=true; pay.innerHTML=ST("pay","Оплатить"); note.textContent=e.message; }); },250); };
 }
 function gramSheet(){
   const c=S.shop, st={to:"me",target:"",amount:1000};

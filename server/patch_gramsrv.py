@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-16i"
+WIPO_PATCH_VERSION = "2026-12-17b"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1539,17 +1539,19 @@ print("рейтинг: новые уровни и продажа подарко�
 # 35. Маркет на Desktop: плитка «Перепродажа» не открывалась. Desktop без настроек
 #     stargifts_*_resale просит лоты сразу «только за звёзды» И «только за TON» — сервер отдавал
 #     пустой список. Теперь: настройки отдаются, а противоречивый запрос = лоты за звёзды.
-_wipo_sub("internal/rpc/payments_star_gift_lifecycle.go", [(
+if "лоты за GRAM есть" not in open(os.path.join(root, "internal/rpc/payments_star_gift_lifecycle.go"), encoding="utf-8").read():
+  _wipo_sub("internal/rpc/payments_star_gift_lifecycle.go", [(
     "\tif req.TonOnly || req.FragmentOnly {\n\t\treturn starGiftResaleEmptyPage(), nil\n\t}\n\tfilter := domain.StarGiftResaleFilter{GiftID: req.GiftID,",
     "\tif (req.TonOnly && !req.StarsOnly) || req.FragmentOnly { // WipoGram: Desktop шлёт оба флага\n\t\treturn starGiftResaleEmptyPage(), nil\n\t}\n\tfilter := domain.StarGiftResaleFilter{GiftID: req.GiftID,")])
-_wipo_sub("internal/app/help/service.go", [(
+if "wipoResaleCommission()" not in open(os.path.join(root, "internal/app/help/service.go"), encoding="utf-8").read():
+  _wipo_sub("internal/app/help/service.go", [(
     'return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10)\n',
     'return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10) +\n'
     '\t\t`,"stargifts_stars_resale":"visible","stargifts_ton_resale":"hidden","stars_revenue_withdrawal_min":1,"stargifts_craft_attribute_permilles":[[90],[80,200],[70,190,460],[60,180,450,1000]]` // WipoGram: маркет на Desktop, вывод звёзд от 1, шансы крафта\n')])
 import re as _re
 _hp = os.path.join(root, "internal/app/help/service.go")
 _h = open(_hp, encoding="utf-8").read()
-_h2, _n = _re.subn(r"const defaultAppConfigHash = \d+ ", "const defaultAppConfigHash = 4252 ", _h, count=1)
+_h2, _n = _re.subn(r"const defaultAppConfigHash = (\d+) ", lambda m: "const defaultAppConfigHash = %s " % ("4253" if m.group(1) == "4253" else "4252"), _h, count=1)
 if _n != 1:
     die("help/service.go: не нашёл defaultAppConfigHash")
 open(_hp, "w", encoding="utf-8").write(_h2)
@@ -3017,6 +3019,27 @@ _wipo_sub("internal/rpc/wallet_longtail.go", [(
 	if backup, ok := r.deps.Wallet.(WalletBackupService); ok {""")])
 print("кошелёк: Android без TON-движка")
 
+# 47b. iPhone тоже без TON-движка: с публичным ключом iOS готовит перевод как в настоящем блокчейне
+#      (эмуляция через toncenter /api/emulate/v1/emulateTrace) и падает с «Transfer Failed». Без ключа
+#      приложение работает с кошельком WipoGram как с серверным и переводит через wallet.sendTransfer.
+_wipo_sub("internal/rpc/wallet_longtail.go", [(
+    """	if ClientTypeFrom(ctx) == ClientTypeAndroid {
+		state.PublicKey = []byte{} // WipoGram: no native TON engine on Android (it crashes the app)""",
+    """	if ct := ClientTypeFrom(ctx); ct == ClientTypeAndroid || ct == ClientTypeIOS {
+		state.PublicKey = []byte{} // WipoGram: no native TON engine on Android/iOS (server-held GRAM wallet)""")])
+_wipo_sub("internal/rpc/wallet_gram_transfer.go", [(
+    """		state := &tg.UpdateWalletState{State: &tg.WalletState{Address: current.Address, PublicKey: current.PublicKey, Balance: balance}}
+		if userID == uid {
+			updates.Updates = append(updates.Updates, state)
+		}
+		// Balance pushes""",
+    """		state := &tg.UpdateWalletState{State: &tg.WalletState{Address: current.Address, PublicKey: []byte{}, Balance: balance}} // WipoGram: без TON-движка
+		if userID == uid {
+			updates.Updates = append(updates.Updates, state)
+		}
+		// Balance pushes""")])
+print("кошелёк: iPhone без TON-движка")
+
 # 48. Bot API для чат-менеджера: banChatMember, unbanChatMember, restrictChatMember, leaveChat
 #     и deleteMessage в группах/каналах (раньше удалять можно было только в личке).
 #     Бот действует своими правами админа в чате — те же проверки, что у человека-админа.
@@ -3670,3 +3693,100 @@ WHERE id=$1 AND collectible_revision_id=$2 AND name LIKE 'Crafted Gradient %')`,
 }
 """)
 print("админ-выдача крафт-моделей")
+
+# ======================================================================================
+# 48 (17 декабря 2026): маркет Telegram — продажа подарков не только за звёзды, но и за GRAM.
+#   • при выставлении на продажу можно отметить «Только GRAM» (в приложении — «только за TON»);
+#   • такой лот покупается с баланса GRAM, продавец получает GRAM (TELESRV_STARGIFT_TON_PROCEEDS_PERMILLE);
+#   • в маркете работают фильтры «за звёзды» / «за GRAM», раньше фильтр GRAM отдавал пустой список.
+# ======================================================================================
+_wipo_sub("internal/app/help/service.go", [(
+    '"stargifts_ton_resale":"hidden",',
+    '"stargifts_ton_resale":"visible","ton_stargift_resale_amount_min":10000000,"ton_stargift_resale_amount_max":1000000000000000,'), (
+    'return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10) +\n',
+    'return wipoResaleCommission() + `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10) +\n')])
+open(os.path.join(root, "internal/app/help/wipo_resale.go"), "w", encoding="utf-8").write('''package help
+
+import (
+	"os"
+	"strconv"
+)
+
+// wipoResaleCommission: сколько процентов получает продавец на маркете — как в настройках сервера,
+// чтобы приложение показывало правильную сумму «вы получите» (за звёзды и за GRAM).
+func wipoResaleCommission() string {
+	permille := func(key string) int {
+		v, err := strconv.Atoi(os.Getenv(key))
+		if err != nil || v < 0 || v > 1000 {
+			return 1000
+		}
+		return v
+	}
+	return `,"stars_stargift_resale_commission_permille":` + strconv.Itoa(permille("TELESRV_STARGIFT_STARS_PROCEEDS_PERMILLE")) +
+		`,"ton_stargift_resale_commission_permille":` + strconv.Itoa(permille("TELESRV_STARGIFT_TON_PROCEEDS_PERMILLE"))
+}
+''')
+_hp = os.path.join(root, "internal/app/help/service.go")
+_h = open(_hp, encoding="utf-8").read()
+_h2, _n = _re.subn(r"const defaultAppConfigHash = 4252 ", "const defaultAppConfigHash = 4253 ", _h, count=1)
+if _n != 1 and "const defaultAppConfigHash = 4253 " not in _h:
+    die("help/service.go: не нашёл defaultAppConfigHash 4252")
+open(_hp, "w", encoding="utf-8").write(_h2)
+
+# Лот за GRAM: те же границы, что видит приложение (0,01 … 1 000 000 GRAM) — иначе можно выставить за 1 нанограм.
+_wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [(
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyStars && req.Amount.Amount < domain.MinStarGiftResaleStars {\n\t\t\t\treturn domain.ErrStarGiftResaleUnavailable\n\t\t\t}\n",
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyStars && req.Amount.Amount < domain.MinStarGiftResaleStars {\n\t\t\t\treturn domain.ErrStarGiftResaleUnavailable\n\t\t\t}\n"
+    "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON && (req.Amount.Amount < 10000000 || req.Amount.Amount > 1000000000000000) { // WipoGram\n\t\t\t\treturn domain.ErrStarGiftResaleUnavailable\n\t\t\t}\n")])
+_wipo_sub("internal/domain/star_gift.go", [(
+    "\tStarsOnly   bool\n\tModelIDs    []int64",
+    "\tStarsOnly   bool\n\tTonOnly     bool // WipoGram: только лоты за GRAM\n\tModelIDs    []int64")])
+_wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [(
+    "\tif filter.StarsOnly {\n\t\tconditions = append(conditions, \"l.currency='XTR'\")\n\t}\n",
+    "\tif filter.StarsOnly {\n\t\tconditions = append(conditions, \"l.currency='XTR'\")\n\t}\n"
+    "\tif filter.TonOnly && !filter.StarsOnly { // WipoGram: лоты за GRAM\n\t\tconditions = append(conditions, \"l.currency='TON'\")\n\t}\n")])
+_wipo_sub("internal/rpc/payments_star_gift_lifecycle.go", [(
+    "\tif (req.TonOnly && !req.StarsOnly) || req.FragmentOnly { // WipoGram: Desktop шлёт оба флага\n",
+    "\tif req.FragmentOnly { // WipoGram: лоты за GRAM есть; оба флага сразу (Desktop) = все лоты\n"), (
+    "\t\tForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit}",
+    "\t\tForCraft: req.ForCraft, StarsOnly: req.StarsOnly && !req.TonOnly, TonOnly: req.TonOnly && !req.StarsOnly, Offset: req.Offset, Limit: req.Limit}"), (
+    "\tif req.TonOnly {\n\t\treturn starGiftResaleEmptyPage(), nil\n\t}\n\tif len(req.GiftIDs) > domain.MaxStarGiftResaleGiftIDs {",
+    "\tif len(req.GiftIDs) > domain.MaxStarGiftResaleGiftIDs { // WipoGram: ton_only — фильтр лотов за GRAM"), (
+    "\t\tSortDesc: req.SortDesc, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit,",
+    "\t\tSortDesc: req.SortDesc, StarsOnly: req.StarsOnly && !req.TonOnly, TonOnly: req.TonOnly && !req.StarsOnly, Offset: req.Offset, Limit: req.Limit,")])
+# Лот за GRAM: в подарке флаг «только за TON» и обе цены (как у Telegram) — приложение покупает за GRAM.
+_wipo_sub("internal/rpc/payments_star_gift_unique.go", [(
+    "RequirePremium: unique.RequirePremium, ResaleTonOnly: unique.ResaleTonOnly,",
+    "RequirePremium: unique.RequirePremium, ResaleTonOnly: unique.ResaleTonOnly || unique.ResaleTONAmount() > 0,"), (
+    "\tif unique.ResellAmount != nil {\n\t\tout.SetResellAmount([]tg.StarsAmountClass{tgStarGiftAmount(*unique.ResellAmount)})\n\t}\n",
+    "\tif unique.ResellAmount != nil {\n"
+    "\t\tif ton := unique.ResaleTONAmount(); ton > 0 { // WipoGram: лот за GRAM — цена в звёздах только для показа\n"
+    "\t\t\tout.SetResellAmount([]tg.StarsAmountClass{&tg.StarsAmount{Amount: wipoTonToStars(ton)}, &tg.StarsTonAmount{Amount: ton}})\n"
+    "\t\t} else {\n"
+    "\t\t\tout.SetResellAmount([]tg.StarsAmountClass{tgStarGiftAmount(*unique.ResellAmount)})\n"
+    "\t\t}\n\t}\n")])
+open(os.path.join(root, "internal/rpc/wipo_ton_resale.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"math"
+
+	"telesrv/internal/domain"
+)
+
+// wipoTonToStars: примерная цена лота за GRAM в звёздах (только для показа в приложении;
+// купить такой лот можно только за GRAM). Курс звезды — $0.013, как у Telegram.
+func wipoTonToStars(nanoton int64) int64 {
+	if nanoton <= 0 {
+		return 0
+	}
+	v := math.Ceil(float64(nanoton) / 1e9 * domain.TonUSDRate / 0.013)
+	if v < 1 {
+		return 1
+	}
+	if v > 1e12 {
+		return 1e12
+	}
+	return int64(v)
+}
+''')
+print("маркет: продажа подарков за GRAM")

@@ -293,7 +293,7 @@ START_DEFAULT = {
              "Рейтинг: <b>{rating}</b>\n\n"
              "Введи номер в приложении WipoGram — код для входа придёт сюда."),
     "rows": [
-        [{"t": "Открыть WipoGram Shard", "a": "app", "s": "primary", "e": ""}],
+        [{"t": "Купить за звёзды в чате", "a": "tshop", "s": "success", "e": ""}],
         [{"t": "Мой номер", "a": "number", "s": "primary", "e": ""}],
         [{"t": "Пригласить друга — 2 000 звёзд", "a": "ref", "s": "success", "e": ""}],
         [{"t": "Как войти", "a": "help", "s": "", "e": ""}, {"t": "Обновить", "a": "refresh", "s": "", "e": ""}],
@@ -303,8 +303,16 @@ START_VARS = [("{name}", "имя в WipoGram"), ("{id}", "ID в WipoGram"), ("{u
               ("{phone}", "номер для входа"), ("{stars}", "звёзды"), ("{gram}", "GRAM"), ("{rating}", "уровень рейтинга"),
               ("{status}", "есть ли аккаунт"), ("{tg_name}", "имя в Telegram"), ("{tg_id}", "Telegram ID")]
 START_ACTIONS = [("number", "Мой номер"), ("help", "Как войти"), ("refresh", "Обновить"), ("url", "Ссылка"), ("app", "Mini App"),
-                 ("ref", "Рефералы")]
+                 ("ref", "Рефералы"), ("shop", "Донат-магазин"), ("tshop", "Донат в чате")]
 STYLES = [("", "обычный"), ("primary", "синий"), ("success", "зелёный"), ("danger", "красный")]
+
+
+def shop_app_url():
+    u = ma_url()
+    if not u:
+        return ""
+    base, _, frag = u.partition("#")
+    return base + ("&" if "?" in base else "?") + "tab=shop" + ("#" + frag if frag else "")
 
 
 def start_cfg():
@@ -324,6 +332,53 @@ def start_cfg():
         with LOCK:
             STATEDATA["start"] = c
             STATEDATA["ref_btn_added"] = True
+            save_state(STATEDATA)
+    if c.get("rows") and not STATEDATA.get("start_donate_v2"):   # один раз: «Открыть WipoGram Shard» -> «Донат-магазин»
+        rows, placed = [], False
+        for r in c["rows"]:
+            line = []
+            for b in r:
+                if b.get("a") == "shop":          # отдельная строка донат-магазина больше не нужна
+                    continue
+                if b.get("a") == "app" and not placed:
+                    b = dict(b, a="shop", t="Донат-магазин", s=b.get("s") or "success")
+                    placed = True
+                elif b.get("a") == "app":
+                    continue
+                line.append(b)
+            if line:
+                rows.append(line)
+        if not placed:
+            rows.insert(0, [{"t": "Донат-магазин", "a": "shop", "s": "success", "e": ""}])
+        c["rows"] = rows
+        with LOCK:
+            STATEDATA["start"] = c
+            STATEDATA["start_donate_v2"] = True
+            STATEDATA["tshop_btn_added"] = False
+            STATEDATA["app_btn_added"] = True
+            STATEDATA["shop_btn_added"] = True
+            save_state(STATEDATA)
+    if c.get("rows") and not STATEDATA.get("tshop_btn_added"):   # один раз: «Донат в чате» под донат-магазином
+        if not any(b.get("a") == "tshop" for r in c["rows"] for b in r):
+            pos = next((i + 1 for i, r in enumerate(c["rows"]) if any(b.get("a") == "shop" for b in r)), 0)
+            c["rows"].insert(pos, [{"t": "Купить за звёзды в чате", "a": "tshop", "s": "success", "e": ""}])
+        with LOCK:
+            STATEDATA["start"] = c
+            STATEDATA["tshop_btn_added"] = True
+            save_state(STATEDATA)
+    if c.get("rows") and not STATEDATA.get("start_donate_v3"):   # один раз: в /start один магазин — «Купить за звёзды в чате»
+        rows = []
+        for r in c["rows"]:
+            line = [b for b in r if b.get("a") != "shop"]   # магазин mini app открывается из Shard (кнопка меню)
+            if line:
+                rows.append(line)
+        if not any(b.get("a") == "tshop" for r in rows for b in r):
+            rows.insert(0, [{"t": "Купить за звёзды в чате", "a": "tshop", "s": "success", "e": ""}])
+        c["rows"] = rows
+        with LOCK:
+            STATEDATA["start"] = c
+            STATEDATA["start_donate_v3"] = True
+            STATEDATA["shop_btn_added"] = STATEDATA["app_btn_added"] = STATEDATA["tshop_btn_added"] = True
             save_state(STATEDATA)
     return c
 
@@ -371,7 +426,13 @@ def render_start(tg_user):
                 if not ma_url():
                     continue
                 x = {"text": b["t"], "web_app": {"url": ma_url()}}
+            elif b.get("a") == "shop":
+                if not ma_url() or not shop_cfg()["on"]:
+                    continue
+                x = {"text": b["t"], "web_app": {"url": shop_app_url()}}
             elif b.get("a") == "ref" and not ref_cfg()["on"]:
+                continue
+            elif b.get("a") == "tshop" and not shop_cfg()["on"]:
                 continue
             else:
                 x = {"text": b["t"], "callback_data": "ps:" + b.get("a", "refresh")}
@@ -387,6 +448,9 @@ def render_start(tg_user):
 
 def public_start(chat_id, tg_user, message_id=None):
     text, markup = render_start(tg_user)
+    if is_owner(int(tg_user.get("id") or 0)):    # админу — тот же /start, что у людей, плюс вход в админ-панель
+        markup = {"inline_keyboard": list(markup.get("inline_keyboard") or []) +
+                  [[{"text": "Админ-панель", "callback_data": "m", "style": "danger"}]]}
     if message_id:
         r = tg("editMessageText", chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
                reply_markup=markup, disable_web_page_preview="true")
@@ -422,6 +486,8 @@ def public_callback(cq):
     if act_ == "ref":
         bot_user_seen(int(user.get("id") or 0))
         return ref_show(chat_id, user, mid)
+    if act_.split(":")[0] in ("tshop", "tsh", "tsc", "tsb", "tsw", "tsy"):
+        return tshop_callback(chat_id, mid, user, act_)
     return public_start(chat_id, user, mid)
 
 
@@ -557,6 +623,37 @@ PUB_TEXTS = [
     ("sub_need", "Подписка: просьба подписаться на канал", "pub.sub",
      "<b>Сначала подпишись на наш канал</b>\n\nЧтобы пользоваться ботом, подпишись на {channel} — там новости WipoGram, обновления и раздачи.\n\n"
      "После подписки нажми «Я подписался».", ["{channel}", "{tg_name}"]),
+    ("shop_done", "Магазин: покупка выполнена", "msg.ok", "<b>Покупка выполнена:</b> {title}\n{result}", ["{title}", "{result}", "{stars}"]),
+    ("shop_refund", "Магазин: звёзды возвращены", "", "<b>{title}</b>\n{reason}\n{refund}", ["{title}", "{reason}", "{refund}"]),
+    ("shop_scam_sent", "Магазин: заявка SCAM отправлена", "", "<b>Заявка на метку SCAM отправлена.</b> Модерация проверит её; если откажут — звёзды вернутся.",
+     ["{title}"]),
+    ("tshop_main", "Донат в чате: главное меню", "msg.title",
+     "<b>Донат-магазин</b>\nОплата звёздами Telegram прямо здесь — без приложения. Всё зачисляется на аккаунт <b>{name}</b> сразу после оплаты.\n\nВыбери, что купить:",
+     ["{name}", "{id}", "{gram_rate}", "{wstars_rate}"]),
+    ("tshop_gram", "Донат в чате: GRAM", "", "<b>GRAM</b>\n1 ⭐ = <b>{rate}</b> GRAM. Выбери пакет или введи свою сумму:", ["{rate}"]),
+    ("tshop_wstars", "Донат в чате: звёзды WipoGram", "", "<b>Звёзды WipoGram</b>\n1 ⭐ Telegram = <b>{rate}</b> звёзд WipoGram. Выбери пакет:", ["{rate}"]),
+    ("tshop_verif", "Донат в чате: верификация", "", "<b>Верификация</b>\nГалочка на твой аккаунт WipoGram. Выбери:", []),
+    ("tshop_num", "Донат в чате: номер +888", "", "<b>Анонимный номер +888</b>\nНомер выдаётся случайный и сразу появляется в профиле. Выбери формат:", []),
+    ("tshop_un_ask", "Донат в чате: ввод юзернейма", "", "<b>NFT-юзернейм</b>\nНапиши желаемый @юзернейм одним сообщением (латиница, цифры и _).\n"
+     "4 символа — <b>{price4}</b> ⭐, 5 и больше — <b>{price5}</b> ⭐.", ["{price4}", "{price5}"]),
+    ("tshop_custom_ask", "Донат в чате: ввод своей суммы", "", "Напиши, сколько <b>{what}</b> купить, одним числом.", ["{what}", "{rate}"]),
+    ("tshop_invoice", "Донат в чате: описание в счёте (без оформления)", "", "{title} — зачислится на твой аккаунт WipoGram сразу после оплаты.",
+     ["{title}", "{stars}"]),
+    ("tshop_error", "Донат в чате: ошибка заказа", "msg.err", "<b>Не получилось:</b> {error}", ["{error}"]),
+    ("tshop_who", "Донат в чате: кому купить", "", "<b>{title}</b> — <b>{stars}</b> ⭐\nКому купить?", ["{title}", "{stars}"]),
+    ("tshop_ask_target", "Донат в чате: ввод получателя", "", "Напиши получателя: <b>@юзернейм</b> или <b>ID</b> в WipoGram.", []),
+    ("tshop_ask_channel", "Донат в чате: ввод канала (верификация)", "",
+     "Напиши канал: <b>@username</b> или <b>ID</b> канала в WipoGram. Верификация канала — <b>{price}</b> ⭐.", ["{price}"]),
+    ("tshop_confirm", "Донат в чате: подтверждение (получатель)", "", "<b>{title}</b>\nПолучатель: {who}\nК оплате: <b>{stars}</b> ⭐\n\nВсё верно? Нажми «Оплатить».",
+     ["{title}", "{who}", "{stars}"]),
+    ("tshop_scam_target", "Донат в чате: SCAM — кого пометить", "",
+     "<b>Метка SCAM</b> — <b>{price}</b> ⭐\nНапиши мошенника: <b>@юзернейм</b> или <b>ID</b> в WipoGram. После оплаты заявку проверит модерация; "
+     "если не подтвердят — звёзды вернутся.", ["{price}"]),
+    ("tshop_scam_reason", "Донат в чате: SCAM — причина", "", "Опиши, что произошло (минимум 10 символов). Можно приложить ссылки текстом.", []),
+    ("tshop_confirm_scam", "Донат в чате: SCAM — подтверждение", "", "<b>Метка SCAM</b>\nКого: {who}\nПричина: {reason}\nК оплате: <b>{stars}</b> ⭐",
+     ["{who}", "{reason}", "{stars}"]),
+    ("tshop_need_acc", "Донат в чате: нет аккаунта", "", "<b>Сначала войди в WipoGram</b>\nПокупки зачисляются на аккаунт — войди в приложение по своему номеру (/number), потом возвращайся.", []),
+    ("tshop_closed", "Донат в чате: магазин закрыт", "", "<b>Магазин временно закрыт.</b> Загляни чуть позже.", []),
     ("app_login", "Mini App: выполнен вход", "pub.code",
      "<b>Выполнен вход в WipoGram Shard</b>\nАккаунт: <b>{name}</b> ({phone})\nВремя: {time}\n\n"
      "Если это был не ты — зайди в приложение и нажми «Выйти со всех устройств».", ["{name}", "{phone}", "{time}"]),
@@ -1724,6 +1821,562 @@ def gift_card(chat_id, gid, message_id=None):
     ), message_id)
 
 
+# ---------------------------------- текстовый донат-магазин в чате бота ----------------------------------
+# Покупка за настоящие звёзды Telegram прямо в чате, без входа в mini app: выбор товара кнопками -> счёт
+# (sendInvoice, XTR) -> оплата -> та же выдача, что в магазине mini app (shop_paid -> shop_fulfill).
+# Все тексты — «Тексты для людей» (премиум-эмодзи, жирный), кнопки — текст, премиум-эмодзи и цвет.
+TSHOP_PACKS = {"gram": [100, 500, 1000, 5000], "wstars": [1000, 5000, 10000, 50000]}
+TSHOP_BTN = [  # ключ, подпись, текст по умолчанию, цвет по умолчанию
+    ("gram", "Товар: GRAM", "GRAM", "primary"), ("wstars", "Товар: звёзды WipoGram", "Звёзды WipoGram", "primary"),
+    ("verif", "Товар: верификация", "Верификация", "primary"), ("num", "Товар: номер +888", "Номер +888", "primary"),
+    ("un", "Товар: NFT-юзернейм", "NFT-юзернейм", "primary"),
+    ("pack", "Кнопка пакета ({amount} {what} · {stars} ⭐)", "{amount} {what} · {stars} ⭐", "success"),
+    ("custom", "Другая сумма", "Другая сумма", ""), ("num_short", "Номер: короткий", "Короткий +888 XXXX · {stars} ⭐", "success"),
+    ("num_std", "Номер: стандартный", "Обычный +888 XXXX XXXX · {stars} ⭐", "success"),
+    ("verif_item", "Кнопка верификации ({name} · {stars} ⭐)", "{name} · {stars} ⭐", "success"),
+    ("scam", "Товар: метка SCAM", "Метка SCAM", "danger"),
+    ("to_me", "Кому: мне", "Мне", "primary"), ("to_other", "Кому: другому", "Другому", ""),
+    ("to_chan", "Верификация: каналу", "Каналу", ""), ("pay", "Оплатить ({stars} ⭐)", "Оплатить · {stars} ⭐", "success"),
+    ("change", "Сменить получателя", "Сменить получателя", ""),
+    ("back", "Назад", "Назад", ""), ("menu", "В главное меню", "В меню", ""),
+]
+TSHOP_BTN_BY = {k: (lbl, t, s) for k, lbl, t, s in TSHOP_BTN}
+TSHOP_PENDING = {}     # tg_id -> {"prod": ..., "ts": ...} — ждём ввод суммы/юзернейма/получателя
+TSHOP_CART = {}        # tg_id -> {"body": {...}, "ts": ...} — выбранный товар, пока человек выбирает получателя
+TSHOP_TTL = 1800       # 30 минут — потом выбор сбрасывается
+TSHOP_WHO = ("gram", "wstars", "num", "un", "verif")   # товары, которые можно купить другому
+
+
+def tshop_packs(kind):
+    v = (STATEDATA.get("tshop") or {}).get(kind)
+    return [int(x) for x in v] if v else list(TSHOP_PACKS[kind])
+
+
+def tshop_btn(key, data, **vals):
+    cur = (STATEDATA.get("tshop_btn") or {}).get(key) or {}
+    lbl, t, s = TSHOP_BTN_BY[key]
+    text = cur.get("t", t)
+    for k, v in vals.items():
+        text = text.replace("{%s}" % k, str(v))
+    b = {"text": text[:64], "callback_data": data}
+    if cur.get("e"):
+        b["icon_custom_emoji_id"] = str(cur["e"])
+    st = cur.get("s", s)
+    if st:
+        b["style"] = st
+    return b
+
+
+def tshop_send(chat_id, text, rows, mid=None):
+    markup = {"inline_keyboard": [r for r in rows if r]}
+    if mid:
+        r = tg("editMessageText", chat_id=chat_id, message_id=mid, text=text, parse_mode="HTML", reply_markup=markup,
+               disable_web_page_preview="true")
+        if r.get("ok") or "not modified" in str(r.get("description", "")):
+            return r
+    r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+    if not r.get("ok") and ("icon_custom_emoji_id" in str(r.get("description")) or "style" in str(r.get("description"))
+                            or "EMOJI" in str(r.get("description"))):
+        for row in markup["inline_keyboard"]:      # чужой/неверный премиум-эмодзи на кнопке — показываем без него
+            for b in row:
+                b.pop("icon_custom_emoji_id", None)
+        r = tg("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=markup, disable_web_page_preview="true")
+    if not r.get("ok"):
+        log("tshop send:", r.get("description"))
+        tg("sendMessage", chat_id=chat_id, text=re.sub(r"<[^>]+>", "", text)[:4000], reply_markup=markup)
+    return r
+
+
+def tshop_account(tg_id):
+    ph = phone_of(tg_id)
+    acc = wipo_account(ph) if ph else None
+    return (int(acc[0]), acc[1] or "") if acc else (0, "")
+
+
+def tshop_fmt(n):
+    return "{:,}".format(int(n)).replace(",", " ")
+
+
+def tshop_main(chat_id, user, mid=None):
+    TSHOP_PENDING.pop(int(user.get("id") or 0), None)
+    TSHOP_CART.pop(int(user.get("id") or 0), None)
+    c = shop_cfg()
+    if not c["on"]:
+        return tshop_send(chat_id, pub_text("tshop_closed"), [[tshop_btn("menu", "ps:refresh")]], mid)
+    uid, name = tshop_account(int(user.get("id") or 0))
+    if not uid:
+        return tshop_send(chat_id, pub_text("tshop_need_acc"), [[tshop_btn("menu", "ps:refresh")]], mid)
+    rows = [[tshop_btn("gram", "ps:tsh:gram"), tshop_btn("wstars", "ps:tsh:wstars")]]
+    if shop_verifiers():
+        rows.append([tshop_btn("verif", "ps:tsh:verif")])
+    rows.append([tshop_btn("num", "ps:tsh:num"), tshop_btn("un", "ps:tsh:un")])
+    rows.append([tshop_btn("scam", "ps:tsh:scam")])
+    rows.append([tshop_btn("menu", "ps:refresh")])
+    return tshop_send(chat_id, pub_text("tshop_main", name=esc(name), id=uid, gram_rate=c["gram_rate"], wstars_rate=c["wstars_rate"]), rows, mid)
+
+
+def tshop_cat(chat_id, user, cat, mid=None):
+    c = shop_cfg()
+    tg_id = int(user.get("id") or 0)
+    TSHOP_PENDING.pop(tg_id, None)
+    back_ = [tshop_btn("back", "ps:tshop")]
+    if cat in ("gram", "wstars"):
+        what = "GRAM" if cat == "gram" else "★"
+        rows, line = [], []
+        for a in tshop_packs(cat):
+            try:
+                _, _, _, stars = shop_quote(tshop_account(tg_id)[0] or 1, {"product": cat, "amount": a, "to": "me"})
+            except MAErr:
+                continue
+            line.append(tshop_btn("pack", "ps:tsb:%s:%d" % (cat, a), amount=tshop_fmt(a), what=what, stars=tshop_fmt(stars)))
+            if len(line) == 2:
+                rows.append(line); line = []
+        if line:
+            rows.append(line)
+        rows += [[tshop_btn("custom", "ps:tsc:%s" % cat)], back_]
+        key = "tshop_gram" if cat == "gram" else "tshop_wstars"
+        return tshop_send(chat_id, pub_text(key, rate=c["gram_rate"] if cat == "gram" else c["wstars_rate"]), rows, mid)
+    if cat == "verif":
+        rows = [[tshop_btn("verif_item", "ps:tsb:verif:%d" % v["i"], name=v["name"], stars=tshop_fmt(v["price"]))] for v in shop_verifiers()]
+        return tshop_send(chat_id, pub_text("tshop_verif"), rows + [back_], mid)
+    if cat == "num":
+        rows = [[tshop_btn("num_short", "ps:tsb:num:short", stars=tshop_fmt(c["num_short"]))],
+                [tshop_btn("num_std", "ps:tsb:num:std", stars=tshop_fmt(c["num_std"]))], back_]
+        return tshop_send(chat_id, pub_text("tshop_num"), rows, mid)
+    if cat == "un":
+        TSHOP_PENDING[tg_id] = {"prod": "un", "ts": time.time()}
+        return tshop_send(chat_id, pub_text("tshop_un_ask", price4=tshop_fmt(c["un4"]), price5=tshop_fmt(c["un5"])), [back_], mid)
+    if cat == "scam":
+        TSHOP_CART[tg_id] = {"body": {"product": "scam"}, "ts": time.time()}
+        TSHOP_PENDING[tg_id] = {"prod": "scam_target", "ts": time.time()}
+        return tshop_send(chat_id, pub_text("tshop_scam_target", price=tshop_fmt(c["scam"])), [back_], mid)
+    return tshop_main(chat_id, user, mid)
+
+
+def tshop_cart(tg_id):
+    cart = TSHOP_CART.get(tg_id)
+    if not cart or time.time() - cart["ts"] > TSHOP_TTL:
+        TSHOP_CART.pop(tg_id, None)
+        return None
+    return cart
+
+
+def tshop_who(chat_id, user, body, mid=None):
+    """товар выбран: кому купить"""
+    tg_id = int(user.get("id") or 0)
+    TSHOP_PENDING.pop(tg_id, None)
+    uid, _ = tshop_account(tg_id)
+    try:   # сразу проверяем товар и цену (для себя) — ошибки видно до выбора получателя
+        _, _, title, stars = shop_quote(uid or 1, dict(body, to="me"))
+    except MAErr as e:
+        return tshop_send(chat_id, pub_text("tshop_error", error=esc(str(e))), [[tshop_btn("back", "ps:tshop")]], mid)
+    TSHOP_CART[tg_id] = {"body": dict(body), "ts": time.time()}
+    rows = [[tshop_btn("to_me", "ps:tsw:me"), tshop_btn("to_other", "ps:tsw:other")]]
+    if body.get("product") == "verif":
+        rows.append([tshop_btn("to_chan", "ps:tsw:chan")])
+    rows.append([tshop_btn("back", "ps:tsh:%s" % body["product"])])
+    return tshop_send(chat_id, pub_text("tshop_who", title=esc(title), stars=tshop_fmt(stars)), rows, mid)
+
+
+def tshop_confirm(chat_id, user, mid=None):
+    """получатель указан: показываем, кому и за сколько, и кнопку оплаты"""
+    tg_id = int(user.get("id") or 0)
+    cart = tshop_cart(tg_id)
+    if not cart:
+        return tshop_main(chat_id, user, mid)
+    uid, _ = tshop_account(tg_id)
+    if not uid:
+        return tshop_send(chat_id, pub_text("tshop_need_acc"), [[tshop_btn("menu", "ps:refresh")]], mid)
+    body = cart["body"]
+    try:
+        _, params, title, stars = shop_quote(uid, body)
+    except MAErr as e:
+        return tshop_send(chat_id, pub_text("tshop_error", error=esc(str(e))),
+                          [[tshop_btn("change", "ps:tsw:" + ("chan" if body.get("where") == "channel" else "other"))],
+                           [tshop_btn("back", "ps:tshop")]], mid)
+    if body.get("where") == "channel":
+        r = qone("SELECT COALESCE(title,'')||'|'||COALESCE(username,'') FROM channels WHERE id=%d" % int(params["peer_id"])).split("|")
+        who = "канал <b>%s</b>%s" % (esc(r[0] or "без названия"), (" · @" + esc(r[1])) if len(r) > 1 and r[1] else "")
+    else:
+        tid = int(params.get("target") or params.get("peer_id") or 0)
+        u = user_brief(tid)
+        who = "<b>%s</b>%s · ID <code>%d</code>" % (esc(u["name"]), (" · @" + esc(u["username"])) if u["username"] else "", tid)
+    rows = [[tshop_btn("pay", "ps:tsy", stars=tshop_fmt(stars))]]
+    if body.get("product") != "scam":
+        rows.append([tshop_btn("change", "ps:tsw:" + ("chan" if body.get("where") == "channel" else "other"))])
+    rows.append([tshop_btn("back", "ps:tshop")])
+    key = "tshop_confirm_scam" if body.get("product") == "scam" else "tshop_confirm"
+    return tshop_send(chat_id, pub_text(key, title=esc(title), stars=tshop_fmt(stars), who=who,
+                                        reason=esc(body.get("reason", ""))), rows, mid)
+
+
+def tshop_invoice(chat_id, user, body):
+    """заказ + счёт в чат. Ошибки показываются текстом, заказ без оплаты просто остаётся 'pending'."""
+    tg_id = int(user.get("id") or 0)
+    uid, _ = tshop_account(tg_id)
+    if not uid:
+        return tshop_send(chat_id, pub_text("tshop_need_acc"), [[tshop_btn("menu", "ps:refresh")]])
+    b = dict(body)
+    b.setdefault("to", "me")
+    try:
+        prod, params, title, stars = shop_quote(uid, b)
+    except MAErr as e:
+        return tshop_send(chat_id, pub_text("tshop_error", error=esc(str(e))), [[tshop_btn("back", "ps:tshop")]])
+    TSHOP_CART.pop(tg_id, None)
+    TSHOP_PENDING.pop(tg_id, None)
+    oid = qone("INSERT INTO wipo_shop_orders(user_id,tg_id,product,params,title,stars) VALUES (%d,%d,%s,%s::jsonb,%s,%d) RETURNING id"
+               % (uid, tg_id, lit(prod), lit(json.dumps(params, ensure_ascii=False)), lit(title), stars))
+    desc = re.sub(r"<[^>]+>", "", pub_text("tshop_invoice", title=title, stars=stars)).strip() or title
+    r = tg("sendInvoice", chat_id=chat_id, title=title[:32], description=desc[:255], payload="wipo:" + oid, provider_token="",
+           currency="XTR", prices=[{"label": title[:32], "amount": stars}])
+    if not r.get("ok"):
+        sql("UPDATE wipo_shop_orders SET status='failed',result=%s WHERE id=%s" % (lit(str(r.get("description"))[:200]), oid))
+        return tshop_send(chat_id, pub_text("tshop_error", error=esc("Telegram не создал счёт: " + str(r.get("description"))[:120])),
+                          [[tshop_btn("back", "ps:tshop")]])
+    return r
+
+
+def tshop_callback(chat_id, mid, user, act_):
+    parts = act_.split(":")
+    if parts[0] == "tshop":
+        return tshop_main(chat_id, user, mid)
+    if parts[0] == "tsh" and len(parts) > 1:
+        return tshop_cat(chat_id, user, parts[1], mid)
+    if parts[0] == "tsc" and len(parts) > 1 and parts[1] in ("gram", "wstars"):
+        TSHOP_PENDING[int(user.get("id") or 0)] = {"prod": parts[1], "ts": time.time()}
+        c = shop_cfg()
+        return tshop_send(chat_id, pub_text("tshop_custom_ask", what="GRAM" if parts[1] == "gram" else "звёзд WipoGram",
+                                            rate=c["gram_rate"] if parts[1] == "gram" else c["wstars_rate"]),
+                          [[tshop_btn("back", "ps:tsh:" + parts[1])]], mid)
+    tg_id = int(user.get("id") or 0)
+    if parts[0] == "tsb" and len(parts) > 2:
+        prod, arg = parts[1], parts[2]
+        if prod in ("gram", "wstars") and arg.isdigit():
+            return tshop_who(chat_id, user, {"product": prod, "amount": int(arg)}, mid)
+        if prod == "verif" and arg.isdigit():
+            return tshop_who(chat_id, user, {"product": "verif", "v": int(arg), "where": "user"}, mid)
+        if prod == "num" and arg in ("short", "std"):
+            return tshop_who(chat_id, user, {"product": "num", "fmt": arg}, mid)
+    if parts[0] == "tsw" and len(parts) > 1:
+        cart = tshop_cart(tg_id)
+        if not cart:
+            return tshop_main(chat_id, user, mid)
+        b = cart["body"]
+        if parts[1] == "me":
+            b.update(to="me", where="user")
+            b.pop("target", None); b.pop("channel", None)
+            return tshop_invoice(chat_id, user, b)
+        if parts[1] == "other" and b.get("product") in TSHOP_WHO:
+            TSHOP_PENDING[tg_id] = {"prod": "target", "ts": time.time()}
+            return tshop_send(chat_id, pub_text("tshop_ask_target"), [[tshop_btn("back", "ps:tshop")]], mid)
+        if parts[1] == "chan" and b.get("product") == "verif":
+            TSHOP_PENDING[tg_id] = {"prod": "channel", "ts": time.time()}
+            return tshop_send(chat_id, pub_text("tshop_ask_channel", price=tshop_fmt(shop_cfg()["verif_channel"])),
+                              [[tshop_btn("back", "ps:tshop")]], mid)
+    if parts[0] == "tsy":
+        cart = tshop_cart(tg_id)
+        if not cart:
+            return tshop_main(chat_id, user, mid)
+        return tshop_invoice(chat_id, user, cart["body"])
+    return tshop_main(chat_id, user, mid)
+
+
+def tshop_input(chat_id, user, text):
+    """ввод суммы или юзернейма в текстовом магазине. True — сообщение обработано"""
+    tg_id = int(user.get("id") or 0)
+    p = TSHOP_PENDING.get(tg_id)
+    if not p or text.startswith("/"):
+        return False
+    if time.time() - p["ts"] > 1800:
+        TSHOP_PENDING.pop(tg_id, None)
+        return False
+    TSHOP_PENDING.pop(tg_id, None)
+    text = text.strip()[:200]
+    if p["prod"] in ("gram", "wstars"):
+        digits = re.sub(r"\D", "", text)[:9]
+        tshop_who(chat_id, user, {"product": p["prod"], "amount": int(digits or 0)})
+    elif p["prod"] == "un":
+        tshop_who(chat_id, user, {"product": "un", "name": text[:40]})
+    elif p["prod"] in ("target", "channel", "scam_target", "scam_reason"):
+        cart = tshop_cart(tg_id)
+        if not cart:
+            tshop_main(chat_id, user)
+            return True
+        b = cart["body"]
+        if p["prod"] == "target":
+            b.update(to="other", target=text[:64], where="user")
+        elif p["prod"] == "channel":
+            b.update(where="channel", channel=text[:64])
+        elif p["prod"] == "scam_target":
+            uid, _ = tshop_account(tg_id)
+            try:
+                t = resolve_to(text[:64])
+                if t == uid:
+                    raise MAErr("Себя пометить нельзя")
+            except MAErr as e:
+                TSHOP_PENDING[tg_id] = {"prod": "scam_target", "ts": time.time()}
+                tshop_send(chat_id, pub_text("tshop_error", error=esc(str(e))) + "\n\n" + pub_text("tshop_scam_target", price=tshop_fmt(shop_cfg()["scam"])),
+                           [[tshop_btn("back", "ps:tshop")]])
+                return True
+            b["target"] = text[:64]
+            TSHOP_PENDING[tg_id] = {"prod": "scam_reason", "ts": time.time()}
+            tshop_send(chat_id, pub_text("tshop_scam_reason"), [[tshop_btn("back", "ps:tshop")]])
+            return True
+        else:
+            if len(text) < 10:
+                TSHOP_PENDING[tg_id] = {"prod": "scam_reason", "ts": time.time()}
+                tshop_send(chat_id, pub_text("tshop_error", error="опиши причину — минимум 10 символов"), [[tshop_btn("back", "ps:tshop")]])
+                return True
+            b["reason"] = text[:500]
+        cart["ts"] = time.time()
+        tshop_confirm(chat_id, user)
+    return True
+
+
+def tshop_admin(chat_id, mid=None, note=""):
+    PENDING.pop(chat_id, None)
+    cur = STATEDATA.get("tshop_btn") or {}
+    rows = [[btn(("✏️ " if k in cur else "") + lbl, "tsk:" + k, "main.style")] for k, lbl, _, _ in TSHOP_BTN]
+    rows += [[btn("Пакеты GRAM: " + ", ".join(map(str, tshop_packs("gram"))), "tsp:gram", "g.supply")],
+             [btn("Пакеты звёзд: " + ", ".join(map(str, tshop_packs("wstars"))), "tsp:wstars", "g.supply")],
+             [btn("Тексты сообщений (премиум-эмодзи, жирный)", "pt", "main.style", "primary")],
+             [btn("Кнопка в /start", "st", "main.style")], [btn("Назад", "sxt", "nav.back")]]
+    screen(chat_id, "%s<b>Донат в чате (без mini app)</b>%s\nОплата настоящими звёздами Telegram прямо в чате бота, выдача та же, что в "
+           "магазине. Здесь — кнопки (текст, премиум-эмодзи, цвет) и пакеты. Тексты сообщений — в «Тексты для людей» "
+           "(начинаются с «Донат в чате»). Цены — в настройках магазина.\n✏️ — изменено." % (em("msg.title"), ("\n\n" + note) if note else ""),
+           kb(*rows), mid)
+
+
+def tshop_admin_callback(chat_id, mid, a, args):
+    if a == "tsa":
+        return tshop_admin(chat_id, mid)
+    k = args[0] if args else ""
+    if a == "tsp":
+        return ask(chat_id, "tshop_packs", "<b>Пакеты %s</b>\nСейчас: <code>%s</code>\nПришли числа через запятую, до 8 штук." % (
+            "GRAM" if k == "gram" else "звёзд WipoGram", ", ".join(map(str, tshop_packs(k)))), mid, kind2=k)
+    if k not in TSHOP_BTN_BY:
+        return tshop_admin(chat_id, mid)
+    lbl, t, s = TSHOP_BTN_BY[k]
+    cur = (STATEDATA.get("tshop_btn") or {}).get(k) or {}
+    if a == "tsk":
+        st = cur.get("s", s)
+        return screen(chat_id, "%s<b>%s</b>\n\nТекст: <code>%s</code>\nПремиум-эмодзи: %s\nЦвет: <b>%s</b>" % (
+            em("msg.title"), esc(lbl), esc(cur.get("t", t)), ("<tg-emoji emoji-id=\"%s\">⭐</tg-emoji>" % cur["e"]) if cur.get("e") else "нет",
+            dict(STYLES).get(st, st)), kb([btn("Текст", "tst:" + k, "main.style", "primary"), btn("Премиум-эмодзи", "tse:" + k, "main.style")],
+                                           [btn("Цвет: " + dict(STYLES).get(st, st), "tss:" + k, "main.style")],
+                                           [btn("Сбросить", "tsr:" + k, "nav.cancel", "danger"), btn("Назад", "tsa", "nav.back")]), mid)
+    if a == "tst":
+        return ask(chat_id, "tshop_btn_t", "<b>%s</b>\nПришли текст кнопки (до 64 символов). Подстановки как в подписи." % esc(lbl), mid, key=k)
+    if a == "tse":
+        return ask(chat_id, "tshop_btn_e", "<b>%s</b>\nПришли один премиум-эмодзи для кнопки или <code>-</code>, чтобы убрать." % esc(lbl), mid, key=k)
+    with LOCK:
+        allb = STATEDATA.setdefault("tshop_btn", {})
+        if a == "tss":
+            keys = [x for x, _ in STYLES]
+            nxt = keys[(keys.index(cur.get("s", s)) + 1) % len(keys)] if cur.get("s", s) in keys else ""
+            allb.setdefault(k, {})["s"] = nxt
+        elif a == "tsr":
+            allb.pop(k, None)
+        save_state(STATEDATA)
+    return tshop_admin_callback(chat_id, mid, "tsk", [k])
+
+
+def tshop_admin_input(chat_id, msg, p, text):
+    k = p.get("key") or p.get("kind2")
+    if p["kind"] == "tshop_packs":
+        nums = [int(x) for x in re.findall(r"\d+", text)][:8]
+        if not nums:
+            PENDING[chat_id] = p
+            return done(chat_id, "Нужны числа через запятую.", kb(cancel_row()), ok=False)
+        with LOCK:
+            STATEDATA.setdefault("tshop", {})[k] = nums
+            save_state(STATEDATA)
+        return tshop_admin(chat_id, None, "<b>Пакеты сохранены.</b> Если какой-то не подходит под цены магазина, он просто не покажется.")
+    with LOCK:
+        b = STATEDATA.setdefault("tshop_btn", {}).setdefault(k, {})
+        if p["kind"] == "tshop_btn_t":
+            if not 1 <= len(text) <= 64:
+                PENDING[chat_id] = p
+                return done(chat_id, "От 1 до 64 символов.", kb(cancel_row()), ok=False)
+            b["t"] = text
+        else:
+            ce = [e for e in (msg.get("entities") or []) if e.get("type") == "custom_emoji"]
+            if text.strip() == "-":
+                b.pop("e", None)
+            elif ce:
+                b["e"] = ce[0]["custom_emoji_id"]
+            else:
+                PENDING[chat_id] = p
+                return done(chat_id, "Это не премиум-эмодзи. Пришли премиум-эмодзи или <code>-</code>.", kb(cancel_row()), ok=False)
+        save_state(STATEDATA)
+    return tshop_admin_callback(chat_id, None, "tsk", [k])
+
+
+# ---------------------------------- PNG/JPG -> TGS (векторизация) ----------------------------------
+_PNG2TGS_NUM = r"-?\d*\.?\d+(?:e-?\d+)?"
+
+
+def _p2t_path(d):
+    toks = re.findall(r"[MmLlCcZzHhVvQq]|" + _PNG2TGS_NUM, d)
+    subs, cur, pos, start, cmd, i = [], None, (0.0, 0.0), (0.0, 0.0), None, 0
+    while i < len(toks):
+        t = toks[i]
+        if re.match(r"[A-Za-z]", t):
+            cmd = t; i += 1
+            if cmd in "Zz":
+                if cur:
+                    cur["c"] = True; subs.append(cur); cur = None
+                pos = start
+            continue
+        need = {"M": 2, "m": 2, "L": 2, "l": 2, "H": 1, "h": 1, "V": 1, "v": 1, "C": 6, "c": 6, "Q": 4, "q": 4}.get(cmd, 0)
+        if not need or i + need > len(toks):
+            i += 1; continue
+        a = [float(x) for x in toks[i:i + need]]; i += need
+        rel = cmd.islower()
+        ox, oy = pos if rel else (0.0, 0.0)
+        if cmd in "Mm":
+            x, y = a[0] + ox, a[1] + oy
+            if cur:
+                subs.append(cur)
+            cur = {"v": [[x, y]], "i": [[0, 0]], "o": [[0, 0]], "c": False}
+            pos = start = (x, y); cmd = "l" if rel else "L"; continue
+        if cur is None:
+            cur = {"v": [[pos[0], pos[1]]], "i": [[0, 0]], "o": [[0, 0]], "c": False}
+        if cmd in "LlHhVv":
+            x = a[0] + ox if cmd in "Ll" else (a[0] + (pos[0] if rel else 0) if cmd in "Hh" else pos[0])
+            y = a[1] + oy if cmd in "Ll" else (a[0] + (pos[1] if rel else 0) if cmd in "Vv" else pos[1])
+            cur["v"].append([x, y]); cur["i"].append([0, 0]); cur["o"].append([0, 0]); pos = (x, y)
+        elif cmd in "Cc":
+            x1, y1, x2, y2, x, y = a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy
+            px, py = cur["v"][-1]
+            cur["o"][-1] = [x1 - px, y1 - py]
+            cur["v"].append([x, y]); cur["i"].append([x2 - x, y2 - y]); cur["o"].append([0, 0]); pos = (x, y)
+        elif cmd in "Qq":
+            qx, qy, x, y = a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy
+            px, py = cur["v"][-1]
+            cur["o"][-1] = [(qx - px) * 2 / 3, (qy - py) * 2 / 3]
+            cur["v"].append([x, y]); cur["i"].append([(qx - x) * 2 / 3, (qy - y) * 2 / 3]); cur["o"].append([0, 0]); pos = (x, y)
+    if cur:
+        subs.append(cur)
+    for s in subs:
+        if s["c"] and len(s["v"]) > 1 and abs(s["v"][-1][0] - s["v"][0][0]) < .01 and abs(s["v"][-1][1] - s["v"][0][1]) < .01:
+            s["i"][0] = s["i"][-1]
+            s["v"].pop(); s["i"].pop(); s["o"].pop()
+    return subs
+
+
+def _p2t_r(v):
+    return [[round(a, 1), round(b, 1)] for a, b in v]
+
+
+def _p2t_lottie(svg, name):
+    groups = []
+    for tag in re.findall(r"<path\b[^>]*/?>", svg):
+        a = dict(re.findall(r'([\w-]+)="([^"]*)"', tag))
+        fillc = a.get("fill", "#000000")
+        m = re.match(r"#([0-9a-fA-F]{6})$", fillc)
+        if not m or not a.get("d"):
+            continue
+        rgb = [round(int(m.group(1)[k:k + 2], 16) / 255, 3) for k in (0, 2, 4)]
+        tx, ty = 0.0, 0.0
+        mt = re.search(r"translate\(\s*(" + _PNG2TGS_NUM + r")[ ,]+(" + _PNG2TGS_NUM + r")", a.get("transform", ""))
+        if mt:
+            tx, ty = float(mt.group(1)), float(mt.group(2))
+        shapes = [{"ty": "sh", "ks": {"a": 0, "k": {"v": _p2t_r(s["v"]), "i": _p2t_r(s["i"]), "o": _p2t_r(s["o"]), "c": True}}}
+                  for s in _p2t_path(a["d"]) if len(s["v"]) > 1]
+        if not shapes:
+            continue
+        op = float(a.get("fill-opacity", a.get("opacity", "1")) or 1) * 100
+        shapes.append({"ty": "fl", "c": {"a": 0, "k": rgb + [1]}, "o": {"a": 0, "k": round(op)}, "r": 2})
+        shapes.append({"ty": "tr", "p": {"a": 0, "k": [round(tx, 1), round(ty, 1)]}, "a": {"a": 0, "k": [0, 0]},
+                       "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100},
+                       "sk": {"a": 0, "k": 0}, "sa": {"a": 0, "k": 0}})
+        groups.append({"ty": "gr", "it": shapes})
+    groups.reverse()                      # в SVG нижний слой первый, в Lottie — последний
+    layer = {"ddd": 0, "ind": 1, "ty": 4, "nm": "image", "sr": 1, "ao": 0, "ip": 0, "op": 180, "st": 0, "bm": 0,
+             "ks": {"o": {"a": 0, "k": 100}, "r": {"a": 0, "k": 0}, "p": {"a": 0, "k": [0, 0, 0]},
+                    "a": {"a": 0, "k": [0, 0, 0]}, "s": {"a": 0, "k": [100, 100, 100]}}, "shapes": groups}
+    return {"tgs": 1, "v": "5.7.4", "fr": 60, "ip": 0, "op": 180, "w": 512, "h": 512, "nm": name[:40], "ddd": 0,
+            "assets": [], "layers": [layer]}
+
+
+def _p2t_vtracer():
+    lib = "/opt/wipobot/pylib"
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import vtracer  # noqa: F401
+        return vtracer
+    except ImportError:
+        pass
+    try:                                   # модуль из комплекта bat (wheel) — распаковать без pip
+        import glob as _glob
+        import zipfile as _zip
+        import importlib
+        for w in _glob.glob("/opt/wipobot/vtracer-*.whl") + _glob.glob("/root/vtracer-*.whl"):
+            os.makedirs(lib, exist_ok=True)
+            _zip.ZipFile(w).extractall(lib)
+            importlib.invalidate_caches()
+            import vtracer  # noqa: F811
+            return vtracer
+    except Exception as e:  # noqa: BLE001
+        log("vtracer wheel", repr(e))
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "--target", lib, "vtracer"],
+                       timeout=300, check=False, capture_output=True)
+        import importlib
+        importlib.invalidate_caches()
+        import vtracer  # noqa: F811
+        return vtracer
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def png_to_tgs(data, name="image"):
+    """картинка (PNG/JPG/WebP) -> (.tgs байты, "") или (None, причина). Без анимации, 512x512, до 64 КБ."""
+    vt = _p2t_vtracer()
+    if vt is None:
+        return None, "на сервере не установился vtracer (pip install vtracer)"
+    try:
+        from PIL import Image
+        import io as _io
+        im = Image.open(_io.BytesIO(data))
+        im.load()
+        im = im.convert("RGBA")
+    except Exception:  # noqa: BLE001
+        return None, "не открыл картинку — пришли PNG, JPG или WebP"
+    box = im.getchannel("A").point(lambda x: 255 if x > 16 else 0).getbbox()
+    if box:
+        im = im.crop(box)
+    w, h = im.size
+    if w < 8 or h < 8:
+        return None, "картинка слишком маленькая"
+    k = 480 / max(w, h)
+    im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+    canvas.paste(im, ((512 - im.width) // 2, (512 - im.height) // 2), im)
+    buf = _io.BytesIO()
+    canvas.save(buf, "PNG")
+    png = buf.getvalue()
+    best = None
+    # от детального к простому, пока файл не влезет в 64 КБ
+    for cp, ld, fs, pp in ((7, 12, 3, 1), (6, 16, 4, 1), (6, 24, 6, 1), (5, 32, 8, 1), (5, 48, 10, 0), (4, 64, 14, 0), (3, 96, 20, 0)):
+        try:
+            cfg = vt.Config(color_precision=cp, layer_difference=ld, filter_speckle=fs, path_precision=pp,
+                            mode="spline", hierarchical="stacked", corner_threshold=60, length_threshold=4.0, splice_threshold=45)
+            svg = cfg.convert_bytes(png)
+        except TypeError:
+            svg = vt.convert_bytes(png)
+        except Exception as e:  # noqa: BLE001
+            return None, "векторизация не удалась: %s" % e
+        anim = _p2t_lottie(svg, name)
+        out = gzip.compress(json.dumps(anim, separators=(",", ":")).encode(), 9)
+        best = out
+        if len(out) <= 63 * 1024:
+            return out, ""
+    return None, "картинка слишком сложная — даже упрощённая весит %d КБ (нужно до 64). Упрости рисунок или убери фон." % (len(best) // 1024)
+
+
 # ---------------------------------- конструктор своего подарка ----------------------------------
 # Свой подарок: анимация подарка (.tgs) -> модели для улучшения (.tgs) -> фоны и узоры галочками из уже
 # существующих -> цена, количество, Premium, улучшение (цена, тираж) -> «Создать».
@@ -1806,7 +2459,7 @@ def cg_screen(chat_id, mid=None, note=""):
                  [btn("Цена улучшения", "cgus", "g.supply"), btn("Тираж NFT", "cgsu", "g.supply")]]
     rows += [[btn("Создать" if not d["gid"] else "Опубликовать улучшение", "cgok", "nav.yes", "success")],
              [btn("Сбросить", "cgx", "nav.cancel", "danger"), back("gl:0")]]
-    screen(chat_id, "\n".join(lines), {"inline_keyboard": rows}, mid)
+    screen(chat_id, "\n".join(lines), kb(*rows), mid)
 
 
 def cg_models(chat_id, mid=None, note=""):
@@ -1825,7 +2478,7 @@ def cg_models(chat_id, mid=None, note=""):
     rows += [[btn("Загрузить модели (.tgs)", "cgma", "g.give", "primary")],
              [btn("Шансы поровну", "cgme", "g.supply") if d["models"] else None],
              [back("cg")]]
-    screen(chat_id, text, {"inline_keyboard": rows}, mid)
+    screen(chat_id, text, kb(*rows), mid)
 
 
 def cg_pick(chat_id, kind, page, mid=None):
@@ -1859,27 +2512,40 @@ def cg_pick(chat_id, kind, page, mid=None):
         rows.append([btn("Сбросить поиск", "cg%sq:0" % kind, "nav.back")])
     rows.append([back("cg")])
     PENDING[chat_id] = {"kind": "cg_search", "what": kind}
-    screen(chat_id, text, {"inline_keyboard": rows}, mid)
+    screen(chat_id, text, kb(*rows), mid)
 
 
 def cg_msg_tgs(msg):
     """(имя, байты) из присланного .tgs: документом или анимированным стикером"""
-    doc, name = msg.get("document"), ""
+    doc, name, image = msg.get("document"), "", False
     if doc:
         name = doc.get("file_name") or "model.tgs"
-        if not name.lower().endswith((".tgs", ".json")):
-            return None, "Нужен файл .tgs (или .json Lottie)."
+        low = name.lower()
+        if low.endswith((".png", ".jpg", ".jpeg", ".webp")) or (doc.get("mime_type") or "").startswith("image/"):
+            image = True
+        elif not low.endswith((".tgs", ".json")):
+            return None, "Нужен файл .tgs (или .json Lottie) либо картинка PNG/JPG/WebP."
         fid = doc["file_id"]
+    elif msg.get("photo"):
+        fid, name, image = msg["photo"][-1]["file_id"], "image.jpg", True
     elif msg.get("sticker") and msg["sticker"].get("is_animated"):
         fid, name = msg["sticker"]["file_id"], "sticker.tgs"
     else:
-        return None, "Пришли файл .tgs документом."
+        return None, "Пришли файл .tgs или картинку PNG документом."
     try:
         data = tg_file(fid)
     except Exception as e:  # noqa: BLE001
         return None, "Не скачал файл: %s" % esc(e)
     if not data:
         return None, "Не скачал файл."
+    if image:
+        if len(data) > 15 << 20:
+            return None, "Картинка больше 15 МБ."
+        base = re.sub(r"\.(png|jpe?g|webp)$", "", name, flags=re.I).strip() or "Model"
+        tgs, err = png_to_tgs(data, base)
+        if not tgs:
+            return None, "Картинка не превратилась в .tgs: " + err
+        return (base[:40], tgs), ""
     if len(data) > 4 << 20:
         return None, "Файл больше 4 МБ."
     try:
@@ -1914,7 +2580,7 @@ def cg_input(chat_id, msg, p, text):
     if k == "cg_base":
         got, err = cg_msg_tgs(msg)
         if not got:
-            return ask(chat_id, "cg_base", em("msg.err") + err + "\nПришли анимацию подарка (.tgs, 512×512):")
+            return ask(chat_id, "cg_base", em("msg.err") + err + "\nПришли анимацию подарка (.tgs 512×512 или PNG):")
         d["base"] = got
         if not d["title"]:
             d["title"] = got[0][:32]
@@ -2099,7 +2765,7 @@ def cg_callback(chat_id, mid, a, args):
     if a == "cgt":
         return ask(chat_id, "cg_title", "<b>Название подарка</b> (до 32 символов):", mid)
     if a == "cgb":
-        return ask(chat_id, "cg_base", "<b>Анимация подарка</b>\nПришли файл <b>.tgs</b> (512×512) — так подарок будет выглядеть в магазине.", mid)
+        return ask(chat_id, "cg_base", "<b>Анимация подарка</b>\nПришли файл <b>.tgs</b> (512×512) или картинку <b>PNG</b> (лучше с прозрачным фоном, документом) — так подарок будет выглядеть в магазине.", mid)
     if a == "cgp":
         return ask(chat_id, "cg_stars", "<b>Цена подарка</b> в звёздах:", mid)
     if a == "cgq":
@@ -2117,7 +2783,7 @@ def cg_callback(chat_id, mid, a, args):
     if a == "cgml":
         return cg_models(chat_id, mid)
     if a == "cgma":
-        return ask(chat_id, "cg_model", "<b>Модели для улучшения</b>\nПрисылай файлы <b>.tgs</b> по одному или пачкой. "
+        return ask(chat_id, "cg_model", "<b>Модели для улучшения</b>\nПрисылай файлы <b>.tgs</b> или картинки <b>PNG</b> (документом, лучше с прозрачным фоном) по одному или пачкой. "
                    "Название модели берётся из имени файла (<code>Golden.tgs</code> → Golden).\nКогда закончишь — напиши <b>готово</b>.", mid)
     if a == "cgme":
         cnt = len(d["models"])
@@ -2399,7 +3065,9 @@ def on_callback(cq):
 
     if a == "m":
         return main_menu(chat_id, mid)
-    if a in ("shp", "sht", "shf", "shv", "sso", "ssx", "sho", "shr"):
+    if a in ("tsa", "tsk", "tst", "tse", "tss", "tsr", "tsp"):
+        return tshop_admin_callback(chat_id, mid, a, args)
+    if a in ("shp", "sht", "shf", "shv", "sso", "ssx", "sho", "shr", "sxt", "sxk", "sxe", "sxr"):
         return shop_callback(chat_id, mid, a, args)
     if a in ("ma", "maf", "mae", "mac", "mat", "mak", "maa"):
         return ma_callback(chat_id, mid, a, args)
@@ -3209,7 +3877,7 @@ COMMIT;""" % {"n": n_, "w": where})
         mk_save_cfg(c)
         return mk_admin(chat_id, mid, "<b>Торговля %s.</b>" % ("включена" if c["on"] else "выключена: купить, выставить и предложить нельзя, снять и отменить — можно"))
     if a == "mkb":
-        if qone("SELECT count(*) FROM wipo_mrkt_listings") not in ("", "0"):
+        if qone("SELECT (SELECT count(*) FROM wipo_mrkt_listings)+(SELECT count(*) FROM wipo_mrkt_auctions WHERE status='active')") not in ("", "0"):
             return mk_admin(chat_id, mid, "<b>Нельзя сменить хранилище, пока на нём есть выставленные подарки.</b>")
         return ask(chat_id, "mk_bank", "<b>Аккаунт-хранилище</b>\nЮзернейм аккаунта WipoGram, на который уходят выставленные подарки (например mrkt_bank):", mid)
     if a == "mka":
@@ -4204,7 +4872,8 @@ def bold_markup(text, entities):
 # победителям аукциона с занятыми номерами даются свободные номера. NFT людей (в профиле, в аренде, выставленные на MRKT) не трогаются.
 NFX_REMOVABLE = """us.gift_id=%(g)d AND NOT us.burned AND us.owner_peer_type='user' AND us.owner_peer_id=%(bank)s
  AND NOT EXISTS (SELECT 1 FROM wipo_rentals wr WHERE wr.kind='nft' AND wr.ref=us.id::text AND wr.status='rented')
- AND NOT EXISTS (SELECT 1 FROM wipo_mrkt_listings ml WHERE ml.gift_id=us.id AND ml.seller_id<>%(bank)s)"""
+ AND NOT EXISTS (SELECT 1 FROM wipo_mrkt_listings ml WHERE ml.gift_id=us.id AND ml.seller_id<>%(bank)s)
+ AND NOT EXISTS (SELECT 1 FROM wipo_mrkt_auctions au WHERE au.gift_id=us.id AND au.status='active')"""
 NFX_ALL = "us.gift_id=%(g)d AND NOT us.burned"
 NFX_TAKEN = """ps.gift_id=%(g)d AND ps.unique_gift_id IS NULL AND ps.gift_num>0 AND NOT ps.converted AND ps.lifecycle_status<>'burned'
  AND EXISTS (SELECT 1 FROM unique_star_gifts us WHERE us.gift_id=ps.gift_id AND us.num=ps.gift_num)"""
@@ -4329,6 +4998,10 @@ def on_input(chat_id, msg, p):
     uid = p.get("uid")
     if kind == "shop_field":
         return shop_input(chat_id, p, text)
+    if kind == "shop_txt":
+        return shop_txt_input(chat_id, msg, p, text)
+    if kind in ("tshop_packs", "tshop_btn_t", "tshop_btn_e"):
+        return tshop_admin_input(chat_id, msg, p, text)
     if kind == "drop_cap":
         return drop_set_cap(chat_id, text)
     if kind == "nfx_name":
@@ -4338,7 +5011,13 @@ def on_input(chat_id, msg, p):
     if kind in ("ma_field", "ma_emoji"):
         return ma_input(chat_id, msg, p, text)
     if kind.startswith("cg_"):
-        return cg_input(chat_id, msg, p, text)
+        try:
+            return cg_input(chat_id, msg, p, text)
+        except Exception as e:  # noqa: BLE001
+            log("cg input", kind, repr(e))
+            if kind in ("cg_model", "cg_base"):
+                PENDING[chat_id] = p
+            return reply(chat_id, em("msg.err") + "Не получилось: <code>%s</code>\nПопробуй ещё раз или пришли другой файл." % esc(repr(e)[:300]))
 
     def back_user(note):
         return user_card(chat_id, uid, note=note)
@@ -4436,7 +5115,7 @@ def on_input(chat_id, msg, p):
         c["bank"] = name
         mk_save_cfg(c)
         return mk_admin(chat_id, None, "<b>Сохранено.</b>")
-    if kind in ("mk_fee", "mk_feeto", "mk_min", "mk_days"):
+    if kind in ("mk_fee", "mk_feeto", "mk_min", "mk_days", "mk_achv"):
         c = mk_cfg()
         t = text.strip().replace(",", ".")
         try:
@@ -4447,6 +5126,11 @@ def on_input(chat_id, msg, p):
                 c["fee_bp"] = int(v * 100)
             elif kind == "mk_feeto":
                 c["fee_to"] = 0 if t in ("-", "0", "нет") else resolve_to(t)
+            elif kind == "mk_achv":
+                v = 0 if t in ("0", "-", "нет") else parse_gram_nano(t)
+                if not 0 <= v <= 1000000 * 10 ** 9:
+                    raise ValueError
+                c["achv_reward"] = v
             elif kind == "mk_min":
                 v = parse_gram_nano(t)
                 if not 0 < v <= 1000000000000:
@@ -5070,6 +5754,12 @@ def ma_cfg():
             (STATEDATA.setdefault("miniapp", {})).pop("kb_on", None)
             STATEDATA["ma_v2"] = True
             save_state(STATEDATA)
+    if not STATEDATA.get("ma_v3"):   # широкая кнопка «Открыть приложение» внизу убрана: Shard — в кнопке меню
+        with LOCK:
+            (STATEDATA.setdefault("miniapp", {}))["kb_on"] = False
+            STATEDATA["ma_v3"] = True
+            save_state(STATEDATA)
+        threading.Thread(target=lambda: (time.sleep(5), ma_refresh_everyone()), daemon=True).start()
     c = dict(MA_DEFAULT)
     c.update(STATEDATA.get("miniapp") or {})
     return c
@@ -6895,7 +7585,7 @@ MRKT_TOKEN_FILE = "/opt/wipobot/mrkt_token"
 MRKT_BOTAPI = "http://127.0.0.1:2402"
 MRKT_PAGE = 30
 MRKT_DEFAULT = {"on": True, "fee_bp": 200, "fee_to": 0, "min_price": 100000000, "max_price": 1000000 * 1000000000,
-                "offer_days": 7, "url": "", "bank": "mrkt_bank"}
+                "offer_days": 7, "url": "", "bank": "mrkt_bank", "achv_reward": 5 * 10 ** 9}
 _MK = {"url": "", "token": "", "token_mtime": 0, "bot": {}, "ver": 0, "bank": 0}
 _MK_CACHE = {}
 _MK_RATE = {}
@@ -7450,7 +8140,9 @@ SELECT json_build_object('total',(SELECT count(*) FROM base),'items',COALESCE((S
 def mk_gift(uid, gid):
     g = mjson("""SELECT row_to_json(x) FROM (SELECT %s, u.owner_peer_id::text AS owner_id,
  (u.owner_address='' AND NOT u.burned AND u.owner_peer_type='user' AND (u.owner_peer_id=%d OR (u.owner_peer_id=%s AND
-   EXISTS(SELECT 1 FROM wipo_mrkt_listings lm WHERE lm.gift_id=u.id AND lm.seller_id=%d)))) AS mine,
+   (EXISTS(SELECT 1 FROM wipo_mrkt_listings lm WHERE lm.gift_id=u.id AND lm.seller_id=%d)
+    OR EXISTS(SELECT 1 FROM wipo_mrkt_auctions am WHERE am.gift_id=u.id AND am.status='active' AND am.seller_id=%d))))) AS mine,
+ (SELECT am.id::text FROM wipo_mrkt_auctions am WHERE am.gift_id=u.id AND am.status='active') AS auction_id,
  COALESCE((SELECT trim(sw.first_name||' '||sw.last_name) FROM wipo_mrkt_listings lw JOIN users sw ON sw.id=lw.seller_id
    WHERE lw.gift_id=u.id AND u.owner_peer_id=%s), trim(ow.first_name||' '||ow.last_name)) AS owner_name, COALESCE(ow.username,'') AS owner_username,
  (SELECT cr.issued FROM star_gift_collectible_revisions cr WHERE cr.id=u.collectible_revision_id) AS issued,
@@ -7473,7 +8165,7 @@ def mk_gift(uid, gid):
  (SELECT GREATEST(ps.can_transfer_at, ps.can_resell_at) FROM peer_star_gifts ps WHERE ps.unique_gift_id=u.id
    AND ps.lifecycle_status='active' LIMIT 1) AS lock_until
  FROM unique_star_gifts u %s LEFT JOIN users ow ON ow.id=u.owner_peer_id AND u.owner_peer_type='user'
- WHERE u.id=%d) x""" % (MK_GIFT_COLS, uid, MK_BANK, uid, MK_BANK, MK_VALID, MK_VALID2, MK_VALID2, uid, MK_GIFT_JOIN, gid))
+ WHERE u.id=%d) x""" % (MK_GIFT_COLS, uid, MK_BANK, uid, uid, MK_BANK, MK_VALID, MK_VALID2, MK_VALID2, uid, MK_GIFT_JOIN, gid))
     if not g:
         raise MAErr("Подарок не найден")
     if g.get("burned"):
@@ -7485,6 +8177,8 @@ def mk_gift(uid, gid):
 def mk_eligible(g):
     if not g.get("mine"):
         return False, ""
+    if g.get("auction_id"):
+        return False, "Подарок на аукционе"
     if g.get("rent"):
         return False, MK_ERRS["WIPO_RENT"]
     if g.get("tg_listed"):
@@ -7498,6 +8192,7 @@ def mk_eligible(g):
 def mk_inventory(uid):
     items = mjson("""SELECT COALESCE(json_agg(x ORDER BY x.listed_price IS NULL, x.title, x.num),'[]') FROM (SELECT %s,
  (SELECT l.price::text FROM wipo_mrkt_listings l WHERE l.gift_id=u.id AND l.seller_id=%d) AS listed_price,
+ (SELECT am.id::text FROM wipo_mrkt_auctions am WHERE am.gift_id=u.id AND am.status='active' AND am.seller_id=%d) AS auction_id,
  (SELECT count(*) FROM wipo_mrkt_offers o WHERE o.gift_id=u.id AND o.status='active') AS offers,
  EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref=u.id::text AND r.status IN ('listed','rented')) AS rent,
  EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id=u.id) AS tg_listed,
@@ -7506,11 +8201,330 @@ def mk_inventory(uid):
  FROM unique_star_gifts u JOIN peer_star_gifts ps ON ps.unique_gift_id=u.id AND ps.owner_peer_type='user' AND ps.owner_peer_id=u.owner_peer_id
    AND ps.lifecycle_status='active' %s
  WHERE NOT u.burned AND u.owner_peer_type='user' AND u.owner_address='' AND (u.owner_peer_id=%d
-   OR (u.owner_peer_id=%s AND EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=u.id AND l.seller_id=%d))) LIMIT 500) x"""
-                  % (MK_GIFT_COLS, uid, MK_VALID2, MK_GIFT_JOIN, uid, MK_BANK, uid), [])
+   OR (u.owner_peer_id=%s AND (EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=u.id AND l.seller_id=%d)
+     OR EXISTS(SELECT 1 FROM wipo_mrkt_auctions am WHERE am.gift_id=u.id AND am.status='active' AND am.seller_id=%d)))) LIMIT 500) x"""
+                  % (MK_GIFT_COLS, uid, uid, MK_VALID2, MK_GIFT_JOIN, uid, MK_BANK, uid, uid), [])
     for it in items:
         it["can_list"], it["why"] = mk_eligible(it)
     return {"items": items}
+
+
+# ---------------------------------- MRKT: аукционы, цели по цене, достижения ----------------------------------
+MRKT_SCHEMA2 = r"""
+CREATE TABLE IF NOT EXISTS wipo_mrkt_auctions(id bigserial PRIMARY KEY, gift_id bigint NOT NULL, seller_id bigint NOT NULL,
+  start_price bigint NOT NULL CHECK (start_price > 0), step_bp int NOT NULL DEFAULT 500, top_bid bigint NOT NULL DEFAULT 0,
+  top_bidder bigint NOT NULL DEFAULT 0, bids int NOT NULL DEFAULT 0, ends_at timestamptz NOT NULL, status text NOT NULL DEFAULT 'active',
+  created_at timestamptz NOT NULL DEFAULT now(), closed_at timestamptz);
+CREATE UNIQUE INDEX IF NOT EXISTS wipo_mrkt_auctions_one ON wipo_mrkt_auctions(gift_id) WHERE status='active';
+CREATE INDEX IF NOT EXISTS wipo_mrkt_auctions_end ON wipo_mrkt_auctions(ends_at) WHERE status='active';
+CREATE INDEX IF NOT EXISTS wipo_mrkt_auctions_seller ON wipo_mrkt_auctions(seller_id, id DESC);
+CREATE INDEX IF NOT EXISTS wipo_mrkt_auctions_top ON wipo_mrkt_auctions(top_bidder) WHERE status='active';
+CREATE TABLE IF NOT EXISTS wipo_mrkt_bids(id bigserial PRIMARY KEY, auction_id bigint NOT NULL, bidder_id bigint NOT NULL,
+  amount bigint NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS wipo_mrkt_bids_auc ON wipo_mrkt_bids(auction_id, id DESC);
+CREATE INDEX IF NOT EXISTS wipo_mrkt_bids_user ON wipo_mrkt_bids(bidder_id, auction_id);
+CREATE TABLE IF NOT EXISTS wipo_mrkt_alerts(id bigserial PRIMARY KEY, user_id bigint NOT NULL, collection_id bigint NOT NULL,
+  model_id bigint NOT NULL DEFAULT 0, max_price bigint NOT NULL CHECK (max_price > 0), last_gift bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE UNIQUE INDEX IF NOT EXISTS wipo_mrkt_alerts_one ON wipo_mrkt_alerts(user_id, collection_id, model_id);
+CREATE TABLE IF NOT EXISTS wipo_mrkt_achv(user_id bigint NOT NULL, collection_id bigint NOT NULL, reward bigint NOT NULL DEFAULT 0,
+  claimed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(user_id, collection_id));
+CREATE TABLE IF NOT EXISTS wipo_mrkt_achv_gifts(gift_id bigint PRIMARY KEY, user_id bigint NOT NULL, collection_id bigint NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now());
+"""
+AUC_NOT = "NOT EXISTS(SELECT 1 FROM wipo_mrkt_auctions au WHERE au.gift_id={u}.id AND au.status='active')"
+AUC_HOURS = (1, 6, 12, 24, 72)
+AUC_SNIPE = 120          # ставка в последние 2 минуты продлевает аукцион до 2 минут
+AUC_MIN_STEP = 10000000  # 0.01 GRAM
+MK_ERRS.update({
+    "WIPO_LISTED": "Подарок выставлен на продажу — сначала сними его с продажи",
+    "WIPO_AUC_GONE": "Аукцион уже завершён",
+    "WIPO_AUC_LOW": "Ставка меньше минимальной — обнови и попробуй ещё раз",
+    "WIPO_AUC_BIDS": "На аукционе уже есть ставки — отменить нельзя",
+    "WIPO_AUC_OWN": "Это твой аукцион",
+    "WIPO_AUC_ON": "Подарок уже на аукционе",
+})
+
+
+def auc_min_next(top, start, step_bp):
+    top, start, step_bp = int(top), int(start), int(step_bp)
+    if not top:
+        return start
+    return top + max(AUC_MIN_STEP, (top * step_bp + 9999) // 10000)
+
+
+def mk_auc_create(uid, gid, raw, hours, step_pct):
+    start = mk_price(raw, "Стартовая цена")
+    hours = int(hours or 24)
+    if hours not in AUC_HOURS:
+        raise MAErr("Длительность: 1, 6, 12, 24 или 72 часа")
+    try:
+        step_bp = int(round(float(str(step_pct or 5).replace(",", ".")) * 100))
+    except ValueError:
+        step_bp = 0
+    if not 100 <= step_bp <= 5000:
+        raise MAErr("Шаг ставки — от 1 до 50%")
+    mk_exec("""DECLARE ps record; bank bigint; psid bigint; nmsg int; BEGIN
+SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
+IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
+IF %(fz)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+IF bank=%(u)d THEN RAISE EXCEPTION 'WIPO_SELF'; END IF;
+IF EXISTS(SELECT 1 FROM wipo_mrkt_auctions WHERE gift_id=%(g)d AND status='active') THEN RAISE EXCEPTION 'WIPO_AUC_ON'; END IF;
+IF EXISTS(SELECT 1 FROM wipo_mrkt_listings WHERE gift_id=%(g)d) THEN RAISE EXCEPTION 'WIPO_LISTED'; END IF;
+PERFORM 1 FROM unique_star_gifts WHERE id=%(g)d AND NOT burned AND owner_peer_type='user' AND owner_peer_id=%(u)d FOR UPDATE;
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_OWNER'; END IF;
+IF EXISTS(SELECT 1 FROM unique_star_gifts WHERE id=%(g)d AND owner_address<>'') THEN RAISE EXCEPTION 'WIPO_ONCHAIN'; END IF;
+SELECT * INTO ps FROM peer_star_gifts WHERE unique_gift_id=%(g)d AND owner_peer_type='user' AND owner_peer_id=%(u)d AND lifecycle_status='active';
+IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_OWNER'; END IF;
+IF GREATEST(ps.can_transfer_at, ps.can_resell_at) > extract(epoch from now()) THEN RAISE EXCEPTION 'WIPO_LOCKED'; END IF;
+IF EXISTS(SELECT 1 FROM wipo_rentals WHERE kind='nft' AND ref='%(g)d' AND status IN ('listed','rented')) THEN RAISE EXCEPTION 'WIPO_RENT'; END IF;
+IF EXISTS(SELECT 1 FROM star_gift_listings WHERE unique_gift_id=%(g)d) THEN RAISE EXCEPTION 'WIPO_TG_LISTED'; END IF;
+%(move)s
+INSERT INTO wipo_mrkt_auctions(gift_id,seller_id,start_price,step_bp,ends_at) VALUES (%(g)d,%(u)d,%(p)d,%(st)d,now()+interval '%(h)d hours');
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,price) SELECT 'auction',%(g)d,gift_id,%(u)d,%(p)d FROM unique_star_gifts WHERE id=%(g)d;
+""" % {"g": gid, "u": uid, "p": start, "st": step_bp, "h": hours, "fz": MK_FROZEN % uid, "move": mk_move_sql(str(gid), str(uid), "bank")})
+    mk_flush_soon(uid)
+    return {"ok": True}
+
+
+def mk_auc_bid(uid, aid, raw):
+    amount = mk_price(raw, "Ставка")
+    mk_exec("""DECLARE a record; mn bigint; BEGIN
+SELECT * INTO a FROM wipo_mrkt_auctions WHERE id=%(a)d FOR UPDATE;
+IF NOT FOUND OR a.status<>'active' OR a.ends_at<=now() THEN RAISE EXCEPTION 'WIPO_AUC_GONE'; END IF;
+IF a.seller_id=%(b)d THEN RAISE EXCEPTION 'WIPO_AUC_OWN'; END IF;
+IF %(fzb)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+mn := CASE WHEN a.top_bid=0 THEN a.start_price ELSE a.top_bid + GREATEST(%(ms)d, (a.top_bid*a.step_bp+9999)/10000) END;
+IF %(x)d < mn THEN RAISE EXCEPTION 'WIPO_AUC_LOW'; END IF;
+IF a.top_bidder>0 THEN
+%(refund)s
+  IF a.top_bidder<>%(b)d THEN
+%(nout)s
+  END IF;
+END IF;
+%(debit)s
+UPDATE wipo_mrkt_auctions SET top_bid=%(x)d, top_bidder=%(b)d, bids=bids+1,
+  ends_at=GREATEST(ends_at, now()+interval '%(sn)d seconds') WHERE id=%(a)d;
+INSERT INTO wipo_mrkt_bids(auction_id,bidder_id,amount) VALUES (%(a)d,%(b)d,%(x)d);
+INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price) SELECT 'bid',a.gift_id,gift_id,%(b)d,a.seller_id,%(x)d FROM unique_star_gifts WHERE id=a.gift_id;
+%(nsel)s""" % {"a": aid, "b": uid, "x": amount, "ms": AUC_MIN_STEP, "sn": AUC_SNIPE, "fzb": MK_FROZEN % uid,
+               "refund": mk_credit("a.top_bidder", "a.top_bid", "'MRKT: ставка перебита '||wipo_mk_name(a.gift_id)"),
+               "nout": mk_notify("a.top_bidder", "'<b>Твою ставку перебили</b>\n'||wipo_mk_name(a.gift_id)||' — новая ставка <b>%s GRAM</b>. "
+                                                  "Твои '||wipo_mk_g(a.top_bid)||' GRAM вернулись на баланс. Перебить можно в MRKT → Аукцион.'" % fmt_gram(amount)),
+               "debit": mk_debit(str(uid), str(amount), "'MRKT: ставка на '||wipo_mk_name(a.gift_id)", "a.seller_id"),
+               "nsel": mk_notify("a.seller_id", "'<b>Новая ставка</b>\nНа '||wipo_mk_name(a.gift_id)||' поставили <b>%s GRAM</b>.'" % fmt_gram(amount))})
+    return {"ok": True}
+
+
+def mk_auc_cancel(uid, aid):
+    mk_exec("""DECLARE a record; bank bigint; psid bigint; nmsg int; BEGIN
+SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
+IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
+SELECT * INTO a FROM wipo_mrkt_auctions WHERE id=%(a)d AND seller_id=%(u)d FOR UPDATE;
+IF NOT FOUND OR a.status<>'active' THEN RAISE EXCEPTION 'WIPO_AUC_GONE'; END IF;
+IF a.bids>0 THEN RAISE EXCEPTION 'WIPO_AUC_BIDS'; END IF;
+UPDATE wipo_mrkt_auctions SET status='cancelled', closed_at=now() WHERE id=%(a)d;
+%(move)s""" % {"a": aid, "u": uid, "move": mk_move_sql("a.gift_id", "bank", "a.seller_id")})
+    mk_flush_soon(uid)
+    return {"ok": True}
+
+
+def mk_auc_settle_one(aid):
+    """завершить один аукцион. Подарок пропал с хранения — ставку возвращаем"""
+    c = mk_cfg()
+    try:
+        mk_exec("""DECLARE a record; bank bigint; psid bigint; nmsg int; fee bigint; col bigint; BEGIN
+SELECT v INTO bank FROM wipo_mrkt_conf WHERE k='bank';
+IF bank IS NULL THEN RAISE EXCEPTION 'WIPO_NOBANK'; END IF;
+SELECT * INTO a FROM wipo_mrkt_auctions WHERE id=%(a)d FOR UPDATE SKIP LOCKED;
+IF NOT FOUND OR a.status<>'active' OR a.ends_at>now() THEN RETURN; END IF;
+SELECT gift_id INTO col FROM unique_star_gifts WHERE id=a.gift_id;
+IF a.top_bidder>0 AND EXISTS(SELECT 1 FROM users WHERE id=a.top_bidder AND deleted_at IS NULL) THEN
+  fee := %(fee)s;
+  UPDATE wipo_mrkt_auctions SET status='sold', closed_at=now() WHERE id=%(a)d;
+%(move_w)s%(cs)s%(cf)s
+  INSERT INTO wipo_mrkt_sales(gift_id,collection_id,seller_id,buyer_id,price,fee,via) VALUES (a.gift_id,col,a.seller_id,a.top_bidder,a.top_bid,fee,'auction');
+  INSERT INTO wipo_mrkt_activity(kind,gift_id,collection_id,user_id,peer_id,price) VALUES ('sale',a.gift_id,col,a.top_bidder,a.seller_id,a.top_bid);
+%(nw)s%(ns)s
+ELSE
+  IF a.top_bidder>0 THEN
+%(refund)s
+  END IF;
+  UPDATE wipo_mrkt_auctions SET status='nobids', closed_at=now() WHERE id=%(a)d;
+%(move_s)s%(nn)s
+END IF;""" % {"a": aid, "fee": mk_fee_sql("a.top_bid"),
+              "move_w": mk_move_sql("a.gift_id", "bank", "a.top_bidder", "a.seller_id"),
+              "move_s": mk_move_sql("a.gift_id", "bank", "a.seller_id"),
+              "cs": mk_credit("a.seller_id", "a.top_bid-fee", "'MRKT: аукцион '||wipo_mk_name(a.gift_id)", "a.top_bidder"),
+              "cf": mk_credit(str(int(c["fee_to"])), "fee", "'MRKT: комиссия с аукциона '||wipo_mk_name(a.gift_id)", "a.seller_id") if int(c["fee_to"]) else "",
+              "refund": mk_credit("a.top_bidder", "a.top_bid", "'MRKT: возврат ставки '||wipo_mk_name(a.gift_id)"),
+              "nw": mk_notify("a.top_bidder", "'<b>Ты выиграл аукцион!</b>\n'||wipo_mk_name(a.gift_id)||' уже в твоём профиле за <b>'||wipo_mk_g(a.top_bid)||' GRAM</b>.'"),
+              "ns": mk_notify("a.seller_id", "'<b>Аукцион завершён — продано!</b>\n'||wipo_mk_name(a.gift_id)||' ушёл за <b>'||wipo_mk_g(a.top_bid)||' GRAM</b>. "
+                                             "Тебе зачислено <b>'||wipo_mk_g(a.top_bid-fee)||' GRAM</b>'||CASE WHEN fee>0 THEN ' (комиссия '||wipo_mk_g(fee)||')' ELSE '' END||'.'"),
+              "nn": mk_notify("a.seller_id", "'Аукцион на '||wipo_mk_name(a.gift_id)||' завершился без ставок — подарок вернулся в профиль.'")})
+    except MAErr as e:
+        if "продано или снято" not in str(e):      # WIPO_GONE: подарка нет на хранении
+            log("auction settle %d:" % aid, e)
+            return
+        mk_exec("""DECLARE a record; BEGIN
+SELECT * INTO a FROM wipo_mrkt_auctions WHERE id=%(a)d FOR UPDATE;
+IF NOT FOUND OR a.status<>'active' THEN RETURN; END IF;
+UPDATE wipo_mrkt_auctions SET status='gone', closed_at=now() WHERE id=%(a)d;
+IF a.top_bidder>0 THEN
+%(refund)s%(n)s
+END IF;""" % {"a": aid, "refund": mk_credit("a.top_bidder", "a.top_bid", "'MRKT: возврат ставки '||wipo_mk_name(a.gift_id)"),
+              "n": mk_notify("a.top_bidder", "'Аукцион на '||wipo_mk_name(a.gift_id)||' отменён. Твоя ставка '||wipo_mk_g(a.top_bid)||' GRAM вернулась на баланс.'")})
+        log("auction %d: подарка нет на хранении — отменён, ставка возвращена" % aid)
+
+
+def mk_auc_settle():
+    """завершает аукционы по времени и закрывает те, чей подарок пропал с хранения"""
+    if not _MK["bank"]:
+        return
+    ids = [int(x) for x in mq("SELECT id FROM wipo_mrkt_auctions WHERE status='active' AND ends_at<=now() ORDER BY ends_at LIMIT 20") if x.strip()]
+    ids += [int(x) for x in mq("""SELECT a.id FROM wipo_mrkt_auctions a WHERE a.status='active' AND a.ends_at>now() AND NOT EXISTS(
+ SELECT 1 FROM unique_star_gifts u WHERE u.id=a.gift_id AND NOT u.burned AND u.owner_peer_type='user' AND u.owner_peer_id=%s AND u.owner_address='')
+ LIMIT 20""" % MK_BANK) if x.strip()]
+    for aid in ids:
+        if aid in ids[:ids.index(aid)]:
+            continue
+        gone = not mone("""SELECT 1 FROM wipo_mrkt_auctions a JOIN unique_star_gifts u ON u.id=a.gift_id WHERE a.id=%d AND NOT u.burned
+ AND u.owner_peer_type='user' AND u.owner_peer_id=%s AND u.owner_address=''""" % (aid, MK_BANK))
+        if gone:
+            mq("UPDATE wipo_mrkt_auctions SET ends_at=LEAST(ends_at, now()) WHERE id=%d AND status='active'" % aid)
+        mk_auc_settle_one(aid)
+        uids = mone("SELECT seller_id||','||top_bidder FROM wipo_mrkt_auctions WHERE id=%d" % aid).split(",")
+        mk_flush_soon(*[int(x) for x in uids if x.strip().isdigit()])
+    if ids:
+        mk_bump()
+
+
+AUC_COLS = """a.id::text AS aid, a.start_price::text AS start, a.top_bid::text AS top, a.bids, a.step_bp,
+ extract(epoch from a.ends_at)::bigint AS ends, a.seller_id::text AS seller_id, (a.seller_id=%(u)d) AS mine, (a.top_bidder=%(u)d) AS leading,
+ trim(su.first_name||' '||su.last_name) AS seller_name"""
+
+
+def mk_auctions(uid, b):
+    seg = b.get("seg") or "all"
+    w = {"mine": "a.seller_id=%d" % uid,
+         "bids": "EXISTS(SELECT 1 FROM wipo_mrkt_bids bb WHERE bb.auction_id=a.id AND bb.bidder_id=%d)" % uid}.get(seg, "true")
+    order = {"ending": "a.ends_at ASC", "new": "a.id DESC", "price": "GREATEST(a.top_bid,a.start_price) DESC"}.get(b.get("sort"), "a.ends_at ASC")
+    items = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT %s, %s FROM wipo_mrkt_auctions a JOIN unique_star_gifts u ON u.id=a.gift_id
+ %s JOIN users su ON su.id=a.seller_id WHERE a.status='active' AND %s ORDER BY %s LIMIT 200) x""" % (
+        MK_GIFT_COLS, AUC_COLS % {"u": uid}, MK_GIFT_JOIN, w, order), [])
+    for it in items:
+        it["min_next"] = str(auc_min_next(it["top"], it["start"], it["step_bp"]))
+    return {"items": items, "hours": list(AUC_HOURS)}
+
+
+def mk_auction(uid, aid):
+    a = mjson("""SELECT row_to_json(x) FROM (SELECT %s, %s, a.status,
+ (SELECT cr.supply_total FROM star_gift_collectible_revisions cr WHERE cr.id=u.collectible_revision_id) AS supply,
+ COALESCE((SELECT json_agg(h) FROM (SELECT bb.amount::text AS amount, extract(epoch from bb.created_at)::bigint AS t,
+   trim(bu.first_name||' '||bu.last_name) AS name, (bb.bidder_id=%d) AS me FROM wipo_mrkt_bids bb JOIN users bu ON bu.id=bb.bidder_id
+   WHERE bb.auction_id=a.id ORDER BY bb.id DESC LIMIT 30) h),'[]') AS history
+ FROM wipo_mrkt_auctions a JOIN unique_star_gifts u ON u.id=a.gift_id %s JOIN users su ON su.id=a.seller_id WHERE a.id=%d) x""" % (
+        MK_GIFT_COLS, AUC_COLS % {"u": uid}, uid, MK_GIFT_JOIN, aid))
+    if not a:
+        raise MAErr("Аукцион не найден")
+    a["min_next"] = str(auc_min_next(a["top"], a["start"], a["step_bp"]))
+    return a
+
+
+# ---------- цели по цене ----------
+def mk_alerts(uid):
+    return {"items": mjson("""SELECT COALESCE(json_agg(x ORDER BY x.id DESC),'[]') FROM (SELECT a.id::text AS id, a.collection_id::text AS col,
+ a.model_id::text AS model_id, a.max_price::text AS max_price,
+ COALESCE((SELECT u.title FROM unique_star_gifts u WHERE u.gift_id=a.collection_id ORDER BY u.id DESC LIMIT 1),'') AS title,
+ COALESCE((SELECT m.name FROM star_gift_collectible_models m WHERE m.id=a.model_id),'') AS model
+ FROM wipo_mrkt_alerts a WHERE a.user_id=%d) x""" % uid, [])}
+
+
+def mk_alert_set(uid, col, model, raw):
+    price = mk_price(raw, "Цена")
+    col, model = mk_int(col, "коллекция"), int(mk_int(model, "модель") if str(model or "").strip() not in ("", "0") else 0)
+    if not mone("SELECT 1 FROM unique_star_gifts WHERE gift_id=%d LIMIT 1" % col):
+        raise MAErr("Коллекция не найдена")
+    if model and not mone("SELECT 1 FROM star_gift_collectible_models m JOIN star_gift_collectible_revisions cr ON cr.id=m.collectible_revision_id "
+                          "WHERE m.id=%d AND cr.gift_id=%d LIMIT 1" % (model, col)):
+        raise MAErr("Модель не из этой коллекции")
+    if int(mone("SELECT count(*) FROM wipo_mrkt_alerts WHERE user_id=%d" % uid) or 0) >= 30 and \
+            not mone("SELECT 1 FROM wipo_mrkt_alerts WHERE user_id=%d AND collection_id=%d AND model_id=%d" % (uid, col, model)):
+        raise MAErr("Можно до 30 целей — удали ненужные")
+    mq("""INSERT INTO wipo_mrkt_alerts(user_id,collection_id,model_id,max_price) VALUES (%d,%d,%d,%d)
+ ON CONFLICT (user_id,collection_id,model_id) DO UPDATE SET max_price=EXCLUDED.max_price, last_gift=0""" % (uid, col, model, price))
+    return {"ok": True}
+
+
+def mk_alert_del(uid, aid):
+    mq("DELETE FROM wipo_mrkt_alerts WHERE id=%d AND user_id=%d" % (aid, uid))
+    return {"ok": True}
+
+
+def mk_alerts_check():
+    """лот дешевле цели — одно уведомление на каждый новый подходящий лот"""
+    mq("""WITH c AS (SELECT a.id, a.user_id, (SELECT l.gift_id FROM wipo_mrkt_listings l JOIN unique_star_gifts u ON u.id=l.gift_id
+   WHERE u.gift_id=a.collection_id AND (a.model_id=0 OR u.model_attribute_id=a.model_id) AND l.price<=a.max_price AND l.seller_id<>a.user_id
+     AND %s ORDER BY l.price, l.gift_id LIMIT 1) AS g FROM wipo_mrkt_alerts a),
+ up AS (UPDATE wipo_mrkt_alerts a SET last_gift=c.g FROM c WHERE a.id=c.id AND c.g IS NOT NULL AND c.g<>a.last_gift RETURNING a.user_id, c.g)
+INSERT INTO wipo_mrkt_notify(user_id,text) SELECT up.user_id, '<b>Нашёлся лот по твоей цели</b>
+'||wipo_mk_name(up.g)||' продаётся за <b>'||wipo_mk_g((SELECT price FROM wipo_mrkt_listings WHERE gift_id=up.g))||' GRAM</b>. Успей купить в MRKT.' FROM up""" % MK_VALID)
+
+
+# ---------- достижения: собери все модели коллекции ----------
+ACHV_COND = """NOT u.burned AND u.owner_peer_type='user' AND u.owner_address='' AND (u.owner_peer_id=%(u)d
+   OR (u.owner_peer_id=%(bank)s AND (EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=u.id AND l.seller_id=%(u)d)
+     OR EXISTS(SELECT 1 FROM wipo_mrkt_auctions au WHERE au.gift_id=u.id AND au.status='active' AND au.seller_id=%(u)d))))"""
+ACHV_OWNED = """SELECT u.gift_id, count(DISTINCT lower(m.name)) AS n FROM unique_star_gifts u JOIN star_gift_collectible_models m ON m.id=u.model_attribute_id
+ WHERE NOT u.burned AND u.owner_peer_type='user' AND u.owner_address='' AND (u.owner_peer_id=%(u)d
+   OR (u.owner_peer_id=%(bank)s AND (EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id=u.id AND l.seller_id=%(u)d)
+     OR EXISTS(SELECT 1 FROM wipo_mrkt_auctions au WHERE au.gift_id=u.id AND au.status='active' AND au.seller_id=%(u)d))))
+ GROUP BY u.gift_id"""
+ACHV_TOTAL = """SELECT r.gift_id, count(DISTINCT lower(m.name)) AS n FROM (SELECT gift_id, max(collectible_revision_id) AS rid
+ FROM unique_star_gifts GROUP BY gift_id) r JOIN star_gift_collectible_models m ON m.collectible_revision_id=r.rid GROUP BY r.gift_id"""
+
+
+def mk_achv_reward():
+    return max(0, int(mk_cfg().get("achv_reward", 5 * 10 ** 9) or 0))
+
+
+def mk_achievements(uid):
+    rows = mjson("""SELECT COALESCE(json_agg(x ORDER BY x.done DESC, x.owned::float/GREATEST(x.total,1) DESC, x.title),'[]') FROM (
+ SELECT o.gift_id::text AS col, o.n AS owned, t.n AS total, (o.n>=t.n) AS done,
+   EXISTS(SELECT 1 FROM wipo_mrkt_achv a WHERE a.user_id=%(u)d AND a.collection_id=o.gift_id) AS claimed,
+   COALESCE((SELECT u2.title FROM unique_star_gifts u2 WHERE u2.gift_id=o.gift_id ORDER BY u2.id DESC LIMIT 1),'') AS title,
+   (SELECT u2.model_attribute_id::text FROM unique_star_gifts u2 WHERE u2.gift_id=o.gift_id AND NOT u2.burned ORDER BY u2.id LIMIT 1) AS model_id
+ FROM (%(owned)s) o JOIN (%(total)s) t ON t.gift_id=o.gift_id
+ WHERE t.n>1) x""" % {"u": uid, "owned": ACHV_OWNED % {"u": uid, "bank": MK_BANK}, "total": ACHV_TOTAL}, [])
+    return {"items": rows, "reward": str(mk_achv_reward()), "done": sum(1 for r in rows if r["done"])}
+
+
+def mk_achv_claim(uid, col):
+    col = mk_int(col, "коллекция")
+    reward = mk_achv_reward()
+    # один и тот же набор подарков приносит награду один раз — передача набора другу/твинку не даёт второй награды
+    mk_exec("""DECLARE o int; t int; f int; ids bigint[]; BEGIN
+IF %(fz)s THEN RAISE EXCEPTION 'WIPO_FROZEN'; END IF;
+PERFORM pg_advisory_xact_lock(434343, (%(c)d %% 2000000000)::int);
+SELECT n INTO o FROM (%(owned)s) x WHERE x.gift_id=%(c)d;
+SELECT n INTO t FROM (%(total)s) x WHERE x.gift_id=%(c)d;
+IF o IS NULL OR t IS NULL OR t<2 OR o<t THEN RAISE EXCEPTION 'WIPO_ACHV_NO'; END IF;
+IF EXISTS(SELECT 1 FROM wipo_mrkt_achv WHERE user_id=%(u)d AND collection_id=%(c)d) THEN RAISE EXCEPTION 'WIPO_ACHV_DONE'; END IF;
+SELECT array_agg(gid), count(*) INTO ids, f FROM (SELECT DISTINCT ON (lower(m.name)) u.id AS gid FROM unique_star_gifts u
+  JOIN star_gift_collectible_models m ON m.id=u.model_attribute_id
+  WHERE u.gift_id=%(c)d AND %(cond)s AND NOT EXISTS(SELECT 1 FROM wipo_mrkt_achv_gifts ag WHERE ag.gift_id=u.id)
+  ORDER BY lower(m.name), u.id) x;
+IF f < t THEN RAISE EXCEPTION 'WIPO_ACHV_USED'; END IF;
+INSERT INTO wipo_mrkt_achv(user_id,collection_id,reward) VALUES (%(u)d,%(c)d,%(r)d);
+INSERT INTO wipo_mrkt_achv_gifts(gift_id,user_id,collection_id) SELECT unnest(ids),%(u)d,%(c)d;
+%(cr)s""" % {"u": uid, "c": col, "r": reward, "fz": MK_FROZEN % uid, "owned": ACHV_OWNED % {"u": uid, "bank": MK_BANK},
+             "cond": ACHV_COND % {"u": uid, "bank": MK_BANK},
+             "total": ACHV_TOTAL, "cr": mk_credit(str(uid), str(reward), "'MRKT: коллекция собрана'")})
+    return {"ok": True, "reward": str(reward)}
+
+
+MK_ERRS.update({"WIPO_ACHV_USED": "За эти подарки награду уже получили — нужен свой набор моделей",
+                "WIPO_ACHV_NO": "Коллекция ещё не собрана — нужны все модели", "WIPO_ACHV_DONE": "Награда за эту коллекцию уже получена"})
 
 
 def mk_offers(uid, box):
@@ -7543,7 +8557,7 @@ MK_ACT_KINDS = ("sale", "list", "price", "delist", "offer")
 
 
 def mk_activity(uid, scope, col):
-    w = ["a.kind IN ('sale','list','price','offer')"] if scope != "me" else ["(a.user_id=%d OR a.peer_id=%d)" % (uid, uid)]
+    w = ["a.kind IN ('sale','list','price','offer','auction','bid')"] if scope != "me" else ["(a.user_id=%d OR a.peer_id=%d)" % (uid, uid)]
     if col:
         w.append("a.collection_id=%d" % col)
 
@@ -7580,6 +8594,7 @@ IF FOUND THEN
   RETURN;
 END IF;
 IF bank=%(u)d THEN RAISE EXCEPTION 'WIPO_SELF'; END IF;
+IF EXISTS(SELECT 1 FROM wipo_mrkt_auctions WHERE gift_id=%(g)d AND status='active') THEN RAISE EXCEPTION 'WIPO_AUC_ON'; END IF;
 PERFORM 1 FROM unique_star_gifts WHERE id=%(g)d AND NOT burned AND owner_peer_type='user' AND owner_peer_id=%(u)d FOR UPDATE;
 IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_NOT_OWNER'; END IF;
 IF EXISTS(SELECT 1 FROM unique_star_gifts WHERE id=%(g)d AND owner_address<>'') THEN RAISE EXCEPTION 'WIPO_ONCHAIN'; END IF;
@@ -7838,7 +8853,8 @@ def mk_bot_setup():
 
 
 MK_WELCOME = ("<b>MRKT — маркет NFT-подарков WipoGram</b>\n\n"
-              "Покупай и продавай подарки за GRAM: фильтры по модели, фону и узору, предложения цены, история сделок. "
+              "Покупай и продавай подарки за GRAM: фильтры по модели, фону и узору, предложения цены, аукционы со ставками, "
+              "цели по цене — бот напишет, когда появится лот дешевле. "
               "Подарок переходит в профиль покупателя сразу после оплаты, деньги продавцу — мгновенно.\n\n"
               "Комиссия маркета: <b>%s%%</b> с продавца.\n\n<i>Если маркет долго грузится — выключи VPN.</i>")
 
@@ -7951,6 +8967,7 @@ CREATE INDEX IF NOT EXISTS wipo_usg_model ON unique_star_gifts(model_attribute_i
 # подарок лежит в хранилище, свободен (не выставлен на MRKT/в Telegram, не в аренде) и его можно передать
 DROP_POOL_T = """NOT {u}.burned AND {u}.owner_peer_type='user' AND {u}.owner_peer_id={bank} AND {u}.owner_address=''
  AND NOT EXISTS(SELECT 1 FROM wipo_mrkt_listings l WHERE l.gift_id={u}.id)
+ AND NOT EXISTS(SELECT 1 FROM wipo_mrkt_auctions au WHERE au.gift_id={u}.id AND au.status='active')
  AND NOT EXISTS(SELECT 1 FROM star_gift_listings sl WHERE sl.unique_gift_id={u}.id)
  AND NOT EXISTS(SELECT 1 FROM wipo_rentals r WHERE r.kind='nft' AND r.ref={u}.id::text AND r.status IN ('listed','rented'))
  AND EXISTS(SELECT 1 FROM peer_star_gifts ps WHERE ps.unique_gift_id={u}.id AND ps.owner_peer_type='user' AND ps.owner_peer_id={bank}
@@ -8059,6 +9076,52 @@ def drop_token():
     except OSError:
         _DROP["token"] = ""
     return _DROP["token"]
+
+
+# ---------- топ игроков WipoDrop: сколько звёзд потрачено на кейсы, апгрейд, краш, батлы и хай-лоу ----------
+DROP_TOP_N = 20
+
+
+def _drop_top_rows():
+    return mjson("""SELECT COALESCE(json_agg(x ORDER BY x.spent DESC, x.uid),'[]') FROM (
+ SELECT l.user_id::text AS uid, sum(l.cost)::bigint AS spent, count(*) AS games,
+   trim(COALESCE(u.first_name,'')||' '||COALESCE(u.last_name,'')) AS name, COALESCE(u.username,'') AS username
+ FROM wipo_drop_log l JOIN users u ON u.id=l.user_id AND u.deleted_at IS NULL
+ WHERE l.currency='stars' AND l.cost>0 AND l.status<>'refunded'
+ GROUP BY l.user_id, u.first_name, u.last_name, u.username ORDER BY spent DESC, l.user_id LIMIT %d) x""" % DROP_TOP_N, [])
+
+
+def drop_top(uid):
+    rows = mk_cached(("drop_top",), 60, _drop_top_rows)
+    me = next((i + 1 for i, r in enumerate(rows) if r["uid"] == str(uid)), 0)
+    mine = int(mone("SELECT COALESCE(sum(cost),0) FROM wipo_drop_log WHERE user_id=%d AND currency='stars' AND cost>0 AND status<>'refunded'" % uid) or 0)
+    return {"items": [dict(r, name=(r["name"] or ("@" + r["username"] if r["username"] else "Игрок"))[:40]) for r in rows],
+            "me": {"rank": me, "spent": mine}}
+
+
+def drop_top_ava(raw):
+    """аватарка — только для тех, кто сейчас в топе"""
+    try:
+        tu = int(str(raw or "0"))
+    except ValueError:
+        return {"src": ""}
+    if not any(r["uid"] == str(tu) for r in mk_cached(("drop_top",), 60, _drop_top_rows)):
+        return {"src": ""}
+    hit = _DROP_AVA.get(tu)
+    if hit and hit[0] > time.time():
+        return {"src": hit[1]}
+    src = ""
+    try:
+        data = wipo_avatar(tu)
+        if data and len(data) < 1500000:
+            ctype = "image/png" if data[:4] == b"\x89PNG" else "image/webp" if data[8:12] == b"WEBP" else "image/jpeg"
+            src = "data:%s;base64,%s" % (ctype, base64.b64encode(data).decode())
+    except Exception as e:  # noqa: BLE001
+        log("drop top avatar", repr(e))
+    if len(_DROP_AVA) > 2000:
+        _DROP_AVA.clear()
+    _DROP_AVA[tu] = (time.time() + 600, src)
+    return {"src": src}
 
 
 def drop_api(method, _t=30, **params):
@@ -8872,7 +9935,7 @@ def drop_live():
 
 def drop_history(uid):
     rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT d.id::text AS id, d.kind, d.case_key, d.currency, d.cost::text AS cost,
- d.prize_stars, d.value, d.stake_value, d.win, d.chance, d.status, (d.info - '_k') AS info, extract(epoch from d.created_at)::bigint AS t,
+ d.prize_stars, d.value, d.stake_value, d.win, d.chance, d.status, (CASE WHEN d.status='live' THEN '{}'::jsonb ELSE (d.info - '_k') END) AS info, extract(epoch from d.created_at)::bigint AS t,
  d.prize_gift::text AS gift, (d.created_at > now()-interval '7 days') AS fresh,
  CASE WHEN d.win OR d.kind='case' THEN d.info->>'title' ELSE d.info->'stake'->>'title' END AS title,
  CASE WHEN d.win OR d.kind='case' THEN d.info->>'num' ELSE d.info->'stake'->>'num' END AS num,
@@ -9401,6 +10464,189 @@ def drop_hilo_sweep():
             log("drop hilo sweep", r["id"], repr(e))
 
 
+# ---------------------------------------------------------------- WipoDrop: Мины
+# Поле 5×5, игрок выбирает число мин (1–24). Расстановка — из ключа HMAC(server_seed, client_seed:nonce:mines),
+# хеш ключа показан до игры, ключ — после. Множитель после k безопасных клеток:
+#   mines_bp/10000 × Π (25−i)/(25−m−i), i=0..k−1 (не меньше ×1.01). Забрать — NFT из хранилища на сумму + остаток звёздами.
+DROP_MINES_N = 25
+DROP_MINES_MAX = Decimal("10000")
+DROP_MINES_IDLE = 1800
+
+
+def _dmines_bp():
+    return max(8000, min(9900, int(drop_cfg().get("mines_bp") or 9400)))
+
+
+def _dmines_layout(key, m):
+    """первые m клеток перемешанного поля — мины (Фишер–Йетс на HMAC-потоке)"""
+    cells, i, ctr, buf = list(range(DROP_MINES_N)), DROP_MINES_N - 1, 0, b""
+    while i > 0:
+        if len(buf) < 4:
+            buf += hmac.new(key.encode(), ("m:%d" % ctr).encode(), hashlib.sha256).digest()
+            ctr += 1
+        v, buf = int.from_bytes(buf[:4], "big"), buf[4:]
+        j = int(v / 4294967296.0 * (i + 1))
+        cells[i], cells[j] = cells[j], cells[i]
+        i -= 1
+    return sorted(cells[:m])
+
+
+def _dmines_mult(m, k):
+    if k <= 0:
+        return Decimal(1)
+    x = Decimal(_dmines_bp()) / Decimal(10000)
+    for i in range(k):
+        x = x * Decimal(DROP_MINES_N - i) / Decimal(DROP_MINES_N - m - i)
+    return max(Decimal("1.01"), x.quantize(Decimal("0.0001"), rounding="ROUND_DOWN"))
+
+
+def _dmines_cap(amount):
+    cap = (Decimal(_dcrash_maxwin()) / Decimal(amount)).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    return max(Decimal("1.01"), min(DROP_MINES_MAX, cap))
+
+
+def _dmines_live(uid):
+    return mjson("""SELECT row_to_json(x) FROM (SELECT id, cost, nonce, info FROM wipo_drop_log
+ WHERE user_id=%d AND kind='mines' AND status='live' ORDER BY id DESC LIMIT 1) x""" % uid)
+
+
+def _dmines_view(r, extra=None):
+    i = r["info"] or {}
+    m, opened, amount = int(i["m"]), list(i.get("open") or []), int(r["cost"])
+    k = len(opened)
+    mult = Decimal(i.get("mult") or "1").quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    left = DROP_MINES_N - m - k
+    nxt = min(_dmines_mult(m, k + 1), _dmines_cap(amount)).quantize(Decimal("0.01"), rounding="ROUND_DOWN") if left > 0 else mult
+    out = {"status": "running", "id": str(r["id"]), "amount": amount, "mines": m, "open": opened, "mult": float(mult),
+           "next": float(nxt), "chance": round(left / (DROP_MINES_N - k), 4) if left > 0 else 0,
+           "win": int(Decimal(amount) * mult) if k else 0, "can_cash": k > 0, "hash": i.get("hash") or "",
+           "cap": float(_dmines_cap(amount))}
+    out.update(extra or {})
+    return out
+
+
+def drop_mines_start(uid, b):
+    bank = _drop_check(uid)
+    amount = mk_int(b.get("amount"), "размер ставки")
+    mraw = str(b.get("mines") or "").strip()
+    m = int(mraw) if mraw.isdigit() and len(mraw) <= 2 else 0
+    hi = _stake_max()
+    if not DROP_CRASH_MIN_BET <= amount <= hi:
+        raise MAErr("Ставка от %d до %s звёзд" % (DROP_CRASH_MIN_BET, nf_ru(hi)))
+    if not 1 <= m <= DROP_MINES_N - 1:
+        raise MAErr("Мин — от 1 до 24")
+    with DROP_LOCK, _game_lock(uid):
+        if _dmines_live(uid):
+            raise MAErr("Игра уже идёт — доиграй или забери выигрыш")
+        seed = _seed_row(uid)
+        nonce = int(seed["nonce"])
+        key = hmac.new(seed["server_seed"].encode(), ("%s:%d:mines" % (seed["client_seed"], nonce)).encode(), hashlib.sha256).hexdigest()
+        info = {"_k": key, "hash": hashlib.sha256(key.encode()).hexdigest(), "m": m, "_mines": _dmines_layout(key, m),
+                "open": [], "mult": "1", "ts": time.time()}
+        title = "WipoDrop: мины, ставка"
+        body = ("DECLARE psid bigint; nmsg int; BEGIN\n" + _bal_sql(uid, "stars", -amount, title) + _bank_sql(bank, "stars", amount, title) +
+                "INSERT INTO wipo_drop_log(user_id,kind,currency,cost,stake_value,roll,nonce,info,status) VALUES "
+                "(%d,'mines','stars',%d,%d,0,%d,%s,'live');\n" % (uid, amount, amount, nonce, lit(json.dumps(info))) +
+                "UPDATE wipo_games_seeds SET nonce=nonce+1 WHERE user_id=%d;\n" % uid)
+        bal = _drop_tx(body, uid)
+        _seed_used(uid)
+        r = _dmines_live(uid)
+    out = _dmines_view(r, {"nonce": nonce})
+    out.update(bal)
+    return out
+
+
+def _dmines_finish(uid, r, auto=False):
+    info = r["info"] or {}
+    if not info.get("open"):
+        raise MAErr("Открой хотя бы одну клетку")
+    mult = Decimal(info["mult"]).quantize(Decimal("0.01"), rounding="ROUND_DOWN")
+    out = _dcrash_finish(uid, r, mult, mult, auto, "WipoDrop: мины")
+    out.update({"key": info.get("_k"), "mines_at": info.get("_mines") or [], "open": info.get("open") or [], "mines": int(info["m"])})
+    out.pop("cp", None)
+    return out
+
+
+def drop_mines_act(uid, b, action):
+    with DROP_LOCK, _game_lock(uid):
+        r = _dmines_live(uid)
+        if not r:
+            raise MAErr("Игра не начата")
+        info = dict(r["info"] or {})
+        if action == "cashout":
+            return _dmines_finish(uid, r)
+        raw = str(b.get("c") if b.get("c") is not None else "").strip()
+        if not raw.isdigit() or len(raw) > 2:
+            raise MAErr("Нет такой клетки")
+        cell = int(raw)
+        if not 0 <= cell < DROP_MINES_N:
+            raise MAErr("Нет такой клетки")
+        opened = list(info.get("open") or [])
+        if cell in opened:
+            out = _dmines_view(r)
+            out.update(drop_balances(uid))
+            return out
+        mines = list(info["_mines"])
+        opened.append(cell)
+        info.update(open=opened, ts=time.time())
+        if cell in mines:
+            info.update(lost=True, boom=cell)
+            body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='done', info=%s WHERE id=%d AND status='live';\n"
+                    "IF NOT FOUND THEN RAISE EXCEPTION 'WIPO_SOLD'; END IF;\n" % (lit(json.dumps(info)), int(r["id"])))
+            try:
+                bal = _drop_tx(body, uid)
+            except MAErr:
+                raise MAErr("Игра уже завершена")
+            out = {"status": "lost", "boom": cell, "open": opened, "mines_at": mines, "mines": int(info["m"]), "key": info["_k"],
+                   "amount": int(r["cost"])}
+            out.update(bal)
+            return out
+        m, amount = int(info["m"]), int(r["cost"])
+        mult, cap = _dmines_mult(m, len(opened)), _dmines_cap(amount)
+        info["mult"] = str(min(mult, cap))
+        n = mq("UPDATE wipo_drop_log SET info=%s WHERE id=%d AND status='live' RETURNING id" % (lit(json.dumps(info)), int(r["id"])))
+        if not any(str(x).strip() for x in (n or [])):
+            raise MAErr("Игра уже завершена")
+        r["info"] = info
+        if mult >= cap or len(opened) >= DROP_MINES_N - m:      # все безопасные открыты или потолок — забираем сами
+            out = _dmines_finish(uid, r, auto=True)
+            out["capped"] = mult >= cap
+            out["cleared"] = len(opened) >= DROP_MINES_N - m
+            return out
+        out = _dmines_view(r, {"safe": cell})
+        out.update(drop_balances(uid))
+        return out
+
+
+def drop_mines_state(uid):
+    with DROP_LOCK, _game_lock(uid):
+        r = _dmines_live(uid)
+        out = _dmines_view(r) if r else {"status": "none"}
+    out.update(drop_balances(uid))
+    return out
+
+
+def drop_mines_sweep():
+    """брошенные игры (30 минут): открыта хоть одна клетка — выплатить; ни одной — вернуть ставку"""
+    rows = mjson("""SELECT COALESCE(json_agg(x),'[]') FROM (SELECT id, user_id, cost, nonce, info FROM wipo_drop_log
+ WHERE kind='mines' AND status='live' AND COALESCE((info->>'ts')::float, 0) < %f ORDER BY id LIMIT 20) x""" % (time.time() - DROP_MINES_IDLE), []) or []
+    for r in rows:
+        uid = int(r["user_id"])
+        try:
+            with DROP_LOCK, _game_lock(uid):
+                if (r["info"] or {}).get("open"):
+                    _dmines_finish(uid, r, auto=True)
+                else:
+                    bank, amount = drop_bank(), int(r["cost"])
+                    body = ("DECLARE psid bigint; nmsg int; BEGIN\nUPDATE wipo_drop_log SET status='cancelled' WHERE id=%d AND status='live';\n"
+                            "IF NOT FOUND THEN RETURN; END IF;\n" % int(r["id"]) +
+                            _bank_sql(bank, "stars", -amount, "WipoDrop: мины, возврат") + _bal_sql(uid, "stars", amount, "WipoDrop: мины, возврат"))
+                    _drop_tx(body, uid)
+        except Exception as e:  # noqa: BLE001
+            log("drop mines sweep", r["id"], repr(e))
+
+
+
 def _battle_get(bid):
     return mjson("""SELECT row_to_json(x) FROM (SELECT id, creator, size, cases, cost, status, players, seed, result,
  extract(epoch from created_at)::bigint AS t, extract(epoch from finished_at)::bigint AS ft FROM wipo_drop_battles WHERE id=%d) x""" % int(bid))
@@ -9717,11 +10963,13 @@ def drop_dispatch(uid, path, b):
 
 
 def _drop_dispatch(uid, path, b):
-    if path in ("open", "upgrade", "sell", "crash_start", "crash_cashout", "hilo_start", "battle_create", "battle_join", "battle_bots", "battle_cancel"):
+    if path in ("open", "upgrade", "sell", "crash_start", "crash_cashout", "hilo_start", "mines_start", "battle_create", "battle_join", "battle_bots", "battle_cancel"):
         mk_check_rate(uid, "dw", 4)
     elif path in ("hilo_guess", "hilo_cashout"):
         mk_check_rate(uid, "dh", 6)
-    elif path in ("crash_state", "hilo_state", "crash_wait"):
+    elif path in ("mines_open", "mines_cashout"):
+        mk_check_rate(uid, "dm", 10)
+    elif path in ("crash_state", "hilo_state", "mines_state", "crash_wait"):
         mk_check_rate(uid, "dc", 8)
     else:
         mk_check_rate(uid, "dr", 20)
@@ -9735,6 +10983,7 @@ def _drop_dispatch(uid, path, b):
                 "crash": {"k": DROP_CRASH_K, "min": DROP_CRASH_MIN_BET, "max_mult": float(DROP_CRASH_MAX), "maxwin": _dcrash_maxwin(), "bp": _dcrash_bp()},
                 "battle_max": DROP_BATTLE_MAX_CASES, "models": drop_models_list(),
                 "hilo": {"bp": _dhilo_bp(), "max": float(DROP_HILO_MAX), "deck": drop_hilo_deck()},
+                "mines": {"bp": _dmines_bp(), "max": float(DROP_MINES_MAX)},
                 "bal": drop_balances(uid), "live": drop_live(), "cases": drop_cases_list()}
     if path == "avatar":
         hit = _DROP_AVA.get(uid)
@@ -9754,6 +11003,10 @@ def _drop_dispatch(uid, path, b):
         return {"src": src}
     if path == "bal":
         return {"bal": drop_balances(uid), "live": drop_live()}
+    if path == "top":
+        return drop_top(uid)
+    if path == "top_ava":
+        return drop_top_ava(b.get("id"))
     if path == "cases":
         return {"items": drop_cases_list()}
     if path == "case":
@@ -9786,6 +11039,14 @@ def _drop_dispatch(uid, path, b):
         return drop_hilo_act(uid, b, "cashout")
     if path == "hilo_state":
         return drop_hilo_state(uid)
+    if path == "mines_start":
+        return drop_mines_start(uid, b)
+    if path == "mines_open":
+        return drop_mines_act(uid, b, "open")
+    if path == "mines_cashout":
+        return drop_mines_act(uid, b, "cashout")
+    if path == "mines_state":
+        return drop_mines_state(uid)
     if path == "battles":
         return drop_battles(uid)
     if path == "battle":
@@ -10562,6 +11823,7 @@ def drop_keeper():
             drop_settle_all()
             drop_crash_sweep()
             drop_hilo_sweep()
+            drop_mines_sweep()
             drop_battle_sweep()
             if time.time() - _DROP.get("stock_t", 0) > 55:
                 _DROP["stock_t"] = time.time()
@@ -11085,6 +12347,15 @@ def mk_keeper():
                 mk_bank_sync()
             mk_deliver()
             mk_sweep()
+            try:
+                mk_auc_settle()
+            except Exception as e:  # noqa: BLE001
+                log("mrkt auctions:", repr(e))
+            if n_ % 3 == 1:
+                try:
+                    mk_alerts_check()
+                except Exception as e:  # noqa: BLE001
+                    log("mrkt alerts:", repr(e))
             if n_ % 360 == 0:
                 mq("DELETE FROM wipo_mrkt_notify WHERE created_at<now()-interval '14 days'")
         except Exception as e:  # noqa: BLE001
@@ -11551,9 +12822,10 @@ def mk_dispatch(uid, path, b):
             _MK_AVA.clear()
         _MK_AVA[uid] = (time.time() + 600, src)
         return {"src": src}
-    if not c["on"] and path in ("buy", "list", "offer", "offer_accept"):
+    if not c["on"] and path in ("buy", "list", "offer", "offer_accept", "auc_create", "auc_bid", "achv_claim"):
         raise MAErr("MRKT на техническом обслуживании — попробуй позже")
-    if path in ("market", "collections", "filters", "gift", "activity", "inventory", "offers"):
+    if path in ("market", "collections", "filters", "gift", "activity", "inventory", "offers", "auctions", "auction", "alerts",
+                "achievements", "col_models"):
         mk_check_rate(uid, "r", 25)
     else:
         mk_check_rate(uid, "w", 4)
@@ -11581,6 +12853,17 @@ def mk_dispatch(uid, path, b):
         return mk_inventory(uid)
     if path == "offers":
         return mk_offers(uid, "in" if b.get("box") == "in" else "out")
+    if path == "auctions":
+        return mk_auctions(uid, b)
+    if path == "auction":
+        return mk_auction(uid, mk_int(b.get("id")))
+    if path == "alerts":
+        return mk_alerts(uid)
+    if path == "col_models":
+        return {"models": mjson("""SELECT COALESCE(json_agg(x ORDER BY x.name),'[]') FROM (SELECT min(m.id)::text AS model_id, m.name
+ FROM star_gift_collectible_models m WHERE m.collectible_revision_id=(SELECT max(collectible_revision_id) FROM unique_star_gifts WHERE gift_id=%d)
+ GROUP BY m.name) x""" % mk_int(b.get("col"), "коллекция"), [])}
+
     if path == "activity":
         return mk_activity(uid, "me" if b.get("scope") == "me" else "all",
                            mk_int(b["col"], "коллекция") if str(b.get("col") or "").strip() else 0)
@@ -11614,6 +12897,16 @@ def mk_dispatch(uid, path, b):
             return mk_offer_decline(uid, mk_int(b.get("id")))
         if path == "offer_accept":
             return mk_offer_accept(uid, mk_int(b.get("id")), b.get("amount"))
+        if path == "auc_create":
+            return mk_auc_create(uid, mk_int(gid_), b.get("price"), mk_int(b.get("hours") or 24, "срок"), b.get("step"))
+        if path == "auc_bid":
+            return mk_auc_bid(uid, mk_int(b.get("id")), b.get("amount"))
+        if path == "auc_cancel":
+            return mk_auc_cancel(uid, mk_int(b.get("id")))
+        if path == "alert_set":
+            return mk_alert_set(uid, b.get("col"), b.get("model"), b.get("price"))
+        if path == "alert_del":
+            return mk_alert_del(uid, mk_int(b.get("id")))
     raise MAErr("Неизвестный запрос")
 
 
@@ -11703,6 +12996,7 @@ class MKHandler(BaseHTTPRequestHandler):
 def start_mrkt():
     try:
         sql(MRKT_SCHEMA)
+        sql(MRKT_SCHEMA2)
     except Exception as e:  # noqa: BLE001
         log("mrkt schema", repr(e))
     try:
@@ -11881,6 +13175,33 @@ ON CONFLICT (username_lower) DO NOTHING""" % (uid, uid, lit(n_), uid))
     return bool(qone("SELECT 1 FROM peer_usernames WHERE username_lower=%s AND peer_type='user' AND peer_id=%d" % (lit(n_), uid)))
 
 
+SHOP_TXT = [  # ключ, подпись, по умолчанию, тип (t — текст, c — цвет #rrggbb)
+    ("title", "Заголовок магазина", "Маркет", "t"), ("search", "Подсказка в поиске", "Быстрый поиск", "t"),
+    ("all", "Фильтр «Все»", "Все", "t"), ("pay", "Кнопка оплаты", "Оплатить", "t"),
+    ("closed", "Магазин закрыт: заголовок", "Маркет временно закрыт", "t"), ("closed_sub", "Магазин закрыт: подпись", "Загляни чуть позже.", "t"),
+    ("wallet_btn", "Кошелёк: кнопка «Пополнить»", "Пополнить", "t"),
+    ("gram_t", "GRAM: название", "GRAM", "t"), ("gram_s", "GRAM: подпись", "Пополнение кошелька", "t"), ("gram_c", "GRAM: цвет", "#3d9bff", "c"),
+    ("verif_t", "Верификация: название", "Верификация", "t"), ("verif_s", "Верификация: подпись (пусто — авто)", "", "t"), ("verif_c", "Верификация: цвет", "#ffffff", "c"),
+    ("scam_t", "SCAM: название", "Метка SCAM", "t"), ("scam_s", "SCAM: подпись", "Пометить мошенника", "t"), ("scam_c", "SCAM: цвет", "#ff3b55", "c"),
+    ("num_t", "Номера: название", "Номера +888", "t"), ("num_s", "Номера: подпись", "Анонимный номер", "t"), ("num_c", "Номера: цвет", "#9b5cff", "c"),
+    ("un_t", "Юзернеймы: название", "NFT-юзернеймы", "t"), ("un_s", "Юзернеймы: подпись", "Коллекционный @username", "t"), ("un_c", "Юзернеймы: цвет", "#ff8a1f", "c"),
+]
+SHOP_TXT_BY = {k: (lbl, d, t) for k, lbl, d, t in SHOP_TXT}
+
+
+def shop_web_html(h):
+    """HTML из Telegram -> безопасный HTML для mini app: жирный/курсив/подчёркнутый/зачёркнутый, премиум-эмодзи -> обычный"""
+    h = re.sub(r"<tg-emoji[^>]*>(.*?)</tg-emoji>", r"\1", h or "", flags=re.S)
+    h = re.sub(r"<(/?)(strong|em|ins|del|strike)>", lambda m: "<%s%s>" % (m.group(1), {"strong": "b", "em": "i", "ins": "u"}.get(m.group(2), "s")), h)
+    h = re.sub(r"<(?!/?(b|i|u|s|br)>)[^>]*>", "", h)
+    return h.replace("\n", "<br>")[:400]
+
+
+def shop_texts():
+    cur = STATEDATA.get("shop_texts") or {}
+    return {k: cur.get(k, d) for k, _, d, _ in SHOP_TXT}
+
+
 def shop_cfg():
     c = dict(SHOP_DEFAULT)
     c.update(STATEDATA.get("shop") or {})
@@ -11899,7 +13220,7 @@ def shop_verifiers():
 def shop_catalog():
     c = shop_cfg()
     vs = shop_verifiers()
-    return {"on": bool(c["on"]), "gram_rate": c["gram_rate"], "wstars_rate": int(c["wstars_rate"]), "verifiers": vs, "verif_channel": int(c["verif_channel"]),
+    return {"on": bool(c["on"]), "t": shop_texts(), "gram_rate": c["gram_rate"], "wstars_rate": int(c["wstars_rate"]), "verifiers": vs, "verif_channel": int(c["verif_channel"]),
             "scam": int(c["scam"]), "num": {"short": int(c["num_short"]), "std": int(c["num_std"]), "custom": int(c["num_custom"])},
             "un": {"4": int(c["un4"]), "5": int(c["un5"])}}
 
@@ -12014,7 +13335,8 @@ def shop_refund(o, why):
     r = tg("refundStarPayment", user_id=o["tg_id"], telegram_payment_charge_id=o["charge_id"])
     sql("UPDATE wipo_shop_orders SET status=%s,result=%s WHERE id=%d" % (lit("refunded" if r.get("ok") else "failed"), lit(why[:300]), o["id"]))
     tg("sendMessage", chat_id=o["tg_id"], parse_mode="HTML",
-       text="<b>%s</b>\n%s\n%s" % (esc(o["title"]), esc(why), "Звёзды возвращены." if r.get("ok") else "Не удалось вернуть звёзды — напиши администратору."))
+       text=pub_text("shop_refund", title=esc(o["title"]), reason=esc(why),
+                     refund="Звёзды возвращены." if r.get("ok") else "Не удалось вернуть звёзды — напиши администратору."))
 
 
 def shop_fulfill(oid):
@@ -12084,14 +13406,13 @@ COMMIT;""" % {"u": t_, "a": a_, "t": lit("Пополнение звёзд")})
                        esc(p["reason"])),
                    reply_markup={"inline_keyboard": [[btn("Поставить SCAM", "sso:%d" % oid, "u.scam", "danger"),
                                                       btn("Отклонить (вернуть ⭐)", "ssx:%d" % oid, "nav.cancel")]]})
-            tg("sendMessage", chat_id=o["tg_id"], parse_mode="HTML", text="<b>Заявка на метку SCAM отправлена.</b> Модерация проверит её; "
-               "если метку не подтвердят — звёзды вернутся автоматически.")
+            tg("sendMessage", chat_id=o["tg_id"], parse_mode="HTML", text=pub_text("shop_scam_sent", title=esc(o["title"])))
             return
         else:
             raise MAErr("неизвестный товар")
         flush_user_cache()
         sql("UPDATE wipo_shop_orders SET status='done',result=%s WHERE id=%d" % (lit(res), oid))
-        tg("sendMessage", chat_id=o["tg_id"], parse_mode="HTML", text="%s<b>Покупка выполнена:</b> %s\n%s" % (em("msg.ok"), esc(o["title"]), esc(res)))
+        tg("sendMessage", chat_id=o["tg_id"], parse_mode="HTML", text=pub_text("shop_done", title=esc(o["title"]), result=esc(res), stars=o["stars"]))
         for owner in STATEDATA.get("owners", []):
             tg("sendMessage", chat_id=owner, parse_mode="HTML", disable_notification="true",
                text="<b>Покупка в магазине</b> #%d: %s · <b>%d ⭐</b> (ID %d)" % (oid, esc(o["title"]), o["stars"], o["user_id"]))
@@ -12104,8 +13425,11 @@ def shop_precheckout(q):
     pl = q.get("invoice_payload") or ""
     ok, err = False, "Заказ не найден"
     if pl.startswith("wipo:"):
-        r = qjson("SELECT stars,status FROM wipo_shop_orders WHERE id=%d" % int(pl[5:] or 0))
-        if r and r[0]["status"] == "pending" and r[0]["stars"] == int(q.get("total_amount") or 0):
+        r = qjson("SELECT stars,status,tg_id FROM wipo_shop_orders WHERE id=%d" % safe_int(pl[5:] or 0))
+        payer = int((q.get("from") or {}).get("id") or 0)
+        if r and r[0]["tg_id"] and payer and int(r[0]["tg_id"]) != payer:
+            err = "Этот счёт создан для другого человека — создай свой"
+        elif r and r[0]["status"] == "pending" and r[0]["stars"] == int(q.get("total_amount") or 0) and q.get("currency", "XTR") == "XTR":
             ok = True
         elif r:
             err = "Этот счёт уже оплачен или устарел — создай новый в приложении"
@@ -12117,7 +13441,7 @@ def shop_paid(msg):
     pl = sp.get("invoice_payload") or ""
     if not pl.startswith("wipo:"):
         return
-    oid = int(pl[5:] or 0)
+    oid = safe_int(pl[5:] or 0)
     sql("UPDATE wipo_shop_orders SET status='paid',charge_id=%s,paid_at=now() WHERE id=%d AND status='pending'"
         % (lit(sp.get("telegram_payment_charge_id", "")), oid))
     threading.Thread(target=shop_fulfill, args=(oid,), daemon=True).start()
@@ -12225,7 +13549,8 @@ def shop_screen(chat_id, message_id=None, note=""):
     rows = [[btn(t.split(",")[0][:30], "shf:" + k, "main.style")] for k, t in SHOP_FIELDS.items()]
     rows = [rows[i][0:1] + (rows[i + 1][0:1] if i + 1 < len(rows) else []) for i in range(0, len(rows), 2)]
     rows += [[btn("Цена: " + v["name"][:20], "shv:%d" % v["i"], "u.verif")] for v in vs]
-    rows += [[btn("Последние заказы", "sho", "main.style", "primary")],
+    rows += [[btn("Тексты и цвета магазина", "sxt", "main.style", "primary")],
+             [btn("Последние заказы", "sho", "main.style", "primary")],
              [btn("Магазин: " + ("выключить" if c["on"] else "включить"), "sht", "main.style", "danger" if c["on"] else "success")],
              [btn("Назад", "ma", "nav.back")]]
     screen(chat_id, "%s<b>Магазин за звёзды</b>%s\n\nПродаж: <b>%s</b> на <b>%s ⭐</b>\nСтатус: <b>%s</b>\n\n%s\n\nВерификации:\n%s" % (
@@ -12236,6 +13561,36 @@ def shop_screen(chat_id, message_id=None, note=""):
 def shop_callback(chat_id, mid, a, args):
     if a == "shp":
         return shop_screen(chat_id, mid)
+    if a == "sxt":
+        PENDING.pop(chat_id, None)
+        cur = STATEDATA.get("shop_texts") or {}
+        rows = [[btn(("✏️ " if k in cur else "") + lbl, "sxk:" + k, "main.style")] for k, lbl, _, _ in SHOP_TXT]
+        rows.append([btn("Донат в чате (без mini app): кнопки и пакеты", "tsa", "main.style", "success")])
+        rows.append([btn("Тексты сообщений о покупке (премиум-эмодзи)", "pt", "main.style", "primary")])
+        rows.append([btn("Кнопка доната в /start", "st", "main.style")])
+        rows.append([btn("Назад", "shp", "nav.back")])
+        return screen(chat_id, "%s<b>Тексты и цвета магазина</b>\nВсё, что видно в магазине mini app. Жирный, курсив, подчёркнутый и "
+                      "эмодзи сохраняются; премиум-эмодзи в mini app показываются обычными (так устроены веб-страницы в Telegram).\n"
+                      "✏️ — изменено." % em("msg.title"), kb(*rows), mid)
+    if a == "sxk":
+        k = args[0]
+        lbl, d, typ = SHOP_TXT_BY[k]
+        cur = shop_texts()[k]
+        return screen(chat_id, "%s<b>%s</b>\n\nСейчас: %s\nПо умолчанию: <code>%s</code>" % (
+            em("msg.title"), esc(lbl), ("<code>%s</code>" % esc(cur)) if cur else "<i>пусто</i>", esc(d) or "пусто"),
+            kb([btn("Изменить", "sxe:" + k, "main.style", "primary"), btn("Сбросить", "sxr:" + k, "nav.cancel", "danger")],
+               [btn("Назад", "sxt", "nav.back")]), mid)
+    if a == "sxe":
+        k = args[0]
+        lbl, d, typ = SHOP_TXT_BY[k]
+        hint = "Пришли цвет в формате <code>#ff8a1f</code>." if typ == "c" else \
+            "Пришли новый текст. Можно жирный, курсив, подчёркнутый и эмодзи. <code>-</code> — пусто."
+        return ask(chat_id, "shop_txt", "<b>%s</b>\n%s" % (esc(lbl), hint), mid, key=k)
+    if a == "sxr":
+        with LOCK:
+            (STATEDATA.get("shop_texts") or {}).pop(args[0], None)
+            save_state(STATEDATA)
+        return shop_callback(chat_id, mid, "sxt", [])
     if a == "sht":
         with LOCK:
             STATEDATA.setdefault("shop", {})["on"] = not shop_cfg()["on"]
@@ -12260,6 +13615,26 @@ def shop_callback(chat_id, mid, a, args):
     if a == "shr":
         threading.Thread(target=shop_fulfill, args=(int(args[0]),), daemon=True).start()
         return shop_screen(chat_id, mid, "<b>Запустил повторную выдачу #%s.</b>" % args[0])
+
+
+def shop_txt_input(chat_id, msg, p, text):
+    k = p["key"]
+    lbl, d, typ = SHOP_TXT_BY[k]
+    if typ == "c":
+        v = text.strip().lower()
+        if not re.match(r"^#[0-9a-f]{6}$", v):
+            PENDING[chat_id] = p
+            return done(chat_id, "Нужен цвет вида <code>#ff8a1f</code>.", kb(cancel_row()), ok=False)
+    else:
+        body = entities_html(msg.get("text") or msg.get("caption") or "", msg.get("entities") or msg.get("caption_entities"))
+        v = "" if text.strip() == "-" else shop_web_html(body)
+        if len(re.sub(r"<[^>]+>", "", v)) > 80:
+            PENDING[chat_id] = p
+            return done(chat_id, "Слишком длинно — до 80 символов.", kb(cancel_row()), ok=False)
+    with LOCK:
+        STATEDATA.setdefault("shop_texts", {})[k] = v
+        save_state(STATEDATA)
+    return shop_callback(chat_id, None, "sxt", [])
 
 
 def shop_input(chat_id, p, text):
@@ -12311,7 +13686,10 @@ def handle(msg):
                     log("ref capture", repr(e))
             if not sub_ok(uid):
                 return sub_gate(chat_id, msg.get("from") or {})
+            if text and tshop_input(chat_id, msg.get("from") or {}, text):
+                return
             if cmd in ("/start", "/number"):
+                TSHOP_PENDING.pop(uid, None)
                 public_start(chat_id, msg.get("from") or {})
                 if cmd == "/start":
                     ma_send_keyboard(chat_id)
@@ -12322,14 +13700,24 @@ def handle(msg):
             reply(chat_id, pub_text("error"))
         return
     try:
-        if cmd in ("/admin", "/start", "/menu"):
-            main_menu(chat_id)
-            if cmd == "/start":
-                ma_send_keyboard(chat_id)
+        if cmd == "/start":
+            PENDING.pop(chat_id, None)
+            TSHOP_PENDING.pop(uid, None)
+            if rest.strip():
+                try:
+                    ref_capture(uid, rest.strip(), msg.get("from") or {}, was_new)
+                except Exception as e:  # noqa: BLE001
+                    log("ref capture", repr(e))
+            public_start(chat_id, msg.get("from") or {})
+            ma_send_keyboard(chat_id)
             return
+        if cmd in ("/admin", "/menu"):
+            return main_menu(chat_id)
         if cmd == "/number":
             return reply(chat_id, c_number(uid))
         p = PENDING.get(chat_id)
+        if not p and text and tshop_input(chat_id, msg.get("from") or {}, text):   # своя сумма / юзернейм в донате
+            return
         if p and (text or msg.get("photo") or msg.get("document") or msg.get("sticker") or
                   (p.get("kind") == "tg_bcast" and any(msg.get(x) for x in ("video", "animation", "audio", "voice", "video_note")))):
             return on_input(chat_id, msg, p)
@@ -12493,7 +13881,7 @@ def main():
                                   {"command": "number", "description": "Мой номер в WipoGram"}])
     for owner in STATEDATA.get("owners", []):
         tg("setMyCommands", scope={"type": "chat", "chat_id": owner},
-           commands=[{"command": "admin", "description": "Админ-панель"}, {"command": "number", "description": "Мой номер"}])
+           commands=[{"command": "start", "description": "Главное меню (как у людей)"}, {"command": "admin", "description": "Админ-панель"}, {"command": "number", "description": "Мой номер"}])
     offset = 0
     while True:
         res = tg("getUpdates", offset=offset, timeout=50, allowed_updates=["message", "callback_query", "pre_checkout_query"])
