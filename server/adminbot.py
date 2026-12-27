@@ -25,6 +25,7 @@ import secrets
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
 import urllib.error
 import urllib.parse
@@ -910,6 +911,8 @@ def ref_payouts():
         links = dict(STATEDATA.get("links") or {})
     if not pend:
         return
+    if guard_cfg()["on"]:
+        guard_sync()
     need = set()
     for k, r in pend.items():
         need.update(by_tg.get(int(k), []))
@@ -948,6 +951,16 @@ def ref_payouts():
         if owner[0] == friend[0]:
             ref_set(k, st="self")
             continue
+        if r["st"] != "paying":      # начатую выплату доводим с тем же command_id
+            verdict = guard_ref_verdict(friend[0], owner[0])
+            if verdict == "wait":
+                continue
+            if verdict == "dup":
+                ref_set(k, st="dup", friend_id=friend[0], owner_id=owner[0])
+                log("ref: повторный аккаунт, без награды", k)
+                tg("sendMessage", chat_id=int(r["by"]), parse_mode="HTML",
+                   text="Приглашение не засчитано: это повторный аккаунт с того же устройства.")
+                continue
         amount = int(r.get("amount") or c["reward"])
         attempt = int(r.get("try") or 0)
         ref_set(k, st="paying", amount=amount, friend_id=friend[0], owner_id=owner[0])
@@ -992,7 +1005,7 @@ def ref_admin(chat_id, message_id=None, note=""):
     c = ref_cfg()
     with LOCK:
         allr = list(refs().values())
-    cnt = {s: len([r for r in allr if r.get("st") == s]) for s in ("wait", "noacc", "paid", "paying", "error")}
+    cnt = {s: len([r for r in allr if r.get("st") == s]) for s in ("wait", "noacc", "paid", "paying", "error", "dup")}
     earned = sum(int(r.get("amount") or 0) for r in allr if r.get("st") == "paid")
     top = {}
     for r in allr:
@@ -1007,7 +1020,8 @@ def ref_admin(chat_id, message_id=None, note=""):
             "Кнопка в /start: «Оформление» → «Стартовое сообщение», действие «Рефералы» (текст, премиум-эмодзи, цвет).") % (
         em("msg.title"), ("\n\n" + note) if note else "", "включена" if c["on"] else "выключена", fmt_num(c["reward"]),
         len(allr), cnt["wait"] + cnt["paying"], cnt["noacc"], cnt["paid"], fmt_num(earned),
-        ("\nНе удалось начислить (аккаунт заморожен и т.п.): <b>%d</b>" % cnt["error"]) if cnt["error"] else "", top_s)
+        (("\nНе удалось начислить (аккаунт заморожен и т.п.): <b>%d</b>" % cnt["error"]) if cnt["error"] else "")
+        + (("\nОтклонено защитой (повторные): <b>%d</b>" % cnt["dup"]) if cnt["dup"] else ""), top_s)
     screen(chat_id, text, kb(
         [btn("Выключить" if c["on"] else "Включить", "rfo", "main.bonus", "danger" if c["on"] else "success"),
          btn("Награда: %s" % fmt_num(c["reward"]), "rfr", "main.bonus")],
@@ -1506,6 +1520,7 @@ def main_menu(chat_id, message_id=None):
         [btn("WipoDrop кейсы", "dp", "main.drop", "success")],
         [btn("Звёзды всем", "sa", "main.starsall"), btn("GRAM всем", "ga2", "main.gramall")],
         [btn("Номера", "nm", "main.numbers"), btn("Бонусы", "bo", "main.bonus")],
+        [btn("Защита от дюпа", "wdg", "main.bonus", "danger")],
         [btn("Статистика", "st", "main.stats"), btn("Сервер", "sv", "main.server")],
         [btn("Верификации", "vf", "main.verif"), btn("Эмодзи и стикеры", "ep", "main.packs")],
         [btn("Служебный аккаунт", "sav", "main.service"), btn("Оформление", "sy:0", "main.style")],
@@ -1755,9 +1770,12 @@ def pager(items, page, make, prefix, extra_rows=()):
 def gift_list(chat_id, page, message_id=None):
     items = uniq_gifts(catalog())
     on = sum(1 for g in items if g["enabled"])
+    creamy_exists = any((g.get("title") or "").strip().casefold() == "creamy bowl" for g in items)
+    creamy_label = "Проверить Creamy Bowl" if creamy_exists else "Добавить Creamy Bowl (скрыт, 0)"
     rows = pager(items, page, lambda g: btn("%s%s — %d" % ("" if g["enabled"] else "[выкл] ", g["title"], g["stars"]),
                                              "g:%d" % g["id"]), "gl",
                  [[btn("Создать свой подарок", "cgnew", "main.gifts", "success")],
+                  [btn(creamy_label, "gcb", "main.gifts", "success")],
                   [btn("Починить улучшение подарков", "gfu", "g.cleanup", "success"), btn("Диагностика", "gdu", "g.cleanup")],
                   [btn("Ошибки подарков (лог сервера)", "sgx", "g.cleanup")],
                   [btn("Какие подарки крафтятся", "gcr", "g.cleanup")],
@@ -2840,6 +2858,39 @@ def collectibles(gid):
     st, res = admin("GET", "/v1/gifts/%d/collectibles" % gid)
     if st != 200 or not res.get("found"):
         return None
+    # The public API's attribute projection may omit WipoGram's crafted marker.
+    # Enrich Creamy Bowl only; all other gifts keep their original response untouched.
+    try:
+        rows = sql("""SELECT lower(btrim(r.title)) || '|' || COALESCE(c.collectible_revision_id::text,'')
+FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+WHERE c.gift_id=%d""" % int(gid))
+    except Exception as e:  # noqa: BLE001
+        log("Creamy Bowl collectible enrichment skipped", repr(e))
+        return res  # Fail open for the existing NFT UI if the optional lookup is unavailable.
+    if not rows:
+        return res
+    title, sep, revision_id = rows[0].partition('|')
+    if title != "creamy bowl" or not revision_id.isdigit():
+        return res
+    try:
+        attr_rows = qjson("""SELECT id::text AS id, name, crafted
+FROM star_gift_collectible_models
+WHERE collectible_revision_id=%s ORDER BY sort_order, id""" % int(revision_id))
+    except Exception as e:  # noqa: BLE001
+        log("Creamy Bowl crafted markers unavailable", repr(e))
+        return res
+    by_id = {str(x.get("id")): x for x in attr_rows}
+    rarity_by_name = CREAMY_BOWL_CRAFT_RARITY
+    for item in res.get("models") or []:
+        record = by_id.get(str(item.get("id")))
+        if not record:
+            continue
+        is_crafted = bool(record.get("crafted"))
+        item["crafted"] = is_crafted
+        if is_crafted:
+            tier = rarity_by_name.get(str(item.get("name") or record.get("name") or ""))
+            if tier:
+                item["rarity_kind"] = tier
     return res
 
 
@@ -2997,6 +3048,440 @@ def official():
         _OFFICIAL["items"] = (res.get("gifts") or []) if st == 200 else []
         _OFFICIAL["t"] = time.time()
     return _OFFICIAL["items"]
+
+
+# Специальный одноподарочный импорт Creamy Bowl.
+# Это пользовательская NFT-коллекция из двух публичных Telegram sticker packs,
+# а НЕ элемент /v1/official-gifts. Все проверки выполняются до создания записи подарка.
+CREAMY_BOWL_IMPORT_LOCK = threading.Lock()
+CREAMY_BOWL_TGS_PATH = "/opt/wipobot/CreamyBowl.tgs"
+CREAMY_BOWL_TITLE = "Creamy Bowl"
+CREAMY_BOWL_STARS = 100             # стартовая цена; администратор сможет изменить в карточке подарка
+CREAMY_BOWL_UPGRADE_STARS = 50      # стартовая цена улучшения, как в штатном конструкторе
+CREAMY_BOWL_NFT_SUPPLY = 10000       # отдельный запас NFT; не запас покупок самого подарка
+CREAMY_BOWL_MAX_FILE = 4 * 1024 * 1024
+CREAMY_BOWL_MAX_REQUEST = 60 * 1024 * 1024
+
+# Значения — реальные вероятности из опубликованного списка GiftChanges,
+# в промилле. Их сумма ровно 1000.
+CREAMY_BOWL_NORMAL_MODELS = (
+    ("Silver Spoon", 2), ("Corsair", 2), ("Champagne", 2), ("Champion", 2),
+    ("Cold Luxury", 5), ("Roman Marble", 5),
+    ("Bloody Treat", 10), ("Psychedelic", 10), ("Huge Luck", 10),
+    ("Imperial Favor", 10), ("Sticker Scoop", 10), ("Hellfire", 10),
+    ("Kitsune", 10), ("Twilight Tree", 10), ("Martian Milk", 12),
+    ("Khohloma", 15), ("Spring Sakura", 15), ("Vampire Bite", 15),
+    ("Isotopes", 15), ("Maple Bliss", 15), ("Elvish Delight", 15), ("Comedian", 15),
+    ("Lucky Paws", 20), ("Surf Sundae", 20), ("Ogre Parfait", 20),
+    ("Ski Pass", 20), ("Phantom Stone", 20), ("King’s Favor", 20),
+    ("Sacred Oak", 20), ("Royal Sundae", 20), ("Gorgon Gift", 20),
+    ("Poseidon Boon", 20), ("Dionysus Feast", 20),
+    ("All In", 25),
+    ("Mango Treasure", 30), ("Nightfall", 30), ("Great Pyramid", 30),
+    ("La Ofrenda", 30), ("Titan Treat", 30), ("Heavenly", 30),
+    ("Fugu Bite", 30), ("Snow Cone", 30), ("Sweet Bloom", 30),
+    ("Coney Island", 35), ("Unicorn", 35), ("Opal Shell", 35), ("Arcane Magic", 35),
+    ("Saint Patrick", 40), ("Arabian Night", 45), ("Honey Hive", 45),
+)
+
+CREAMY_BOWL_CRAFT_GROUPS = {
+    "legendary": (
+        "Sweet Elegance", "Candy Dish", "Lost Souls", "Soot Sprites", "Royal Peacock", "Black Caviar",
+    ),
+    "epic": (
+        "Mayan Relic", "Token Treasure", "Ruby Delight", "Forest Spirits", "Black Swan",
+        "Raspberry Luxe", "Christmas Eve", "Fresh Oysters", "Dragon Soul", "White Wolf", "Lava Lamp",
+    ),
+    "rare": (
+        "Golden Onyx", "Stained Glass", "Funeral Feast", "Necromancy", "Dominatrix", "Haute Couture",
+        "High Voltage", "Faberge", "Cyber Phantom", "Prehistoric", "Dragon Wealth", "Jade Oracle", "Clockwork",
+    ),
+    "uncommon": (
+        "Jurassic Ice", "Jelly Hearts", "Sacred Regalia", "Wormhole", "Space", "Amber", "Serpent Nest",
+        "Xeno Eggs", "Firebird", "Peach Melba", "Combat Zone", "Galactic Core", "Infinity Ice",
+        "Event Horizon", "Void", "Raven Clutch", "Lava Scoops", "King Koi", "Precious Gzhel", "Crystal Skull",
+    ),
+}
+CREAMY_BOWL_CRAFT_RARITY = {name: tier for tier, names in CREAMY_BOWL_CRAFT_GROUPS.items() for name in names}
+CREAMY_BOWL_CRAFT_MODELS = tuple(name for tier in ("legendary", "epic", "rare", "uncommon") for name in CREAMY_BOWL_CRAFT_GROUPS[tier])
+
+
+def creamy_bowl_validate_tgs(data, label):
+    if not isinstance(data, (bytes, bytearray)) or not data or len(data) > CREAMY_BOWL_MAX_FILE:
+        raise RuntimeError("%s: файл пустой или больше 4 МиБ" % label)
+    try:
+        obj = json.loads(gzip.decompress(data).decode("utf-8"))
+    except Exception as e:
+        raise RuntimeError("%s: файл не является корректной gzip/TGS-анимацией (%s)" % (label, e))
+    if int(obj.get("w") or 0) != 512 or int(obj.get("h") or 0) != 512:
+        raise RuntimeError("%s: размер TGS должен быть 512×512" % label)
+    if float(obj.get("fr") or 0) <= 0 or float(obj.get("op") or 0) <= float(obj.get("ip") or 0):
+        raise RuntimeError("%s: некорректная длительность/частота кадров" % label)
+    if not isinstance(obj.get("layers"), list) or not obj["layers"]:
+        raise RuntimeError("%s: в TGS нет слоёв анимации" % label)
+    return obj
+
+
+def creamy_bowl_tg_request(method, **params):
+    last = "unknown Telegram API error"
+    for attempt in range(5):
+        result = tg(method, **params)
+        if result.get("ok"):
+            return result.get("result") or {}
+        last = str(result.get("description") or result)
+        retry_after = int(((result.get("parameters") or {}).get("retry_after") or 0))
+        if not retry_after:
+            flood = re.search(r"FLOOD_WAIT\s*\((\d+)\)", last, flags=re.I)
+            if flood:
+                retry_after = int(flood.group(1))
+        retryable = (retry_after > 0 or "FLOOD_WAIT" in last.upper() or "429" in last
+                     or "TOO MANY REQUESTS" in last.upper() or "TEMPORAR" in last.upper())
+        if not retryable or attempt == 4:
+            break
+        delay = retry_after or min(2 ** attempt, 8)
+        if delay > 60:
+            raise RuntimeError("Telegram временно ограничил загрузку на %d сек.; повтори позже" % delay)
+        log("Creamy Bowl Telegram retry", method, attempt + 1, "wait", delay)
+        time.sleep(delay)
+    raise RuntimeError("Telegram %s: %s" % (method, last[:220]))
+
+
+def creamy_bowl_download_tgs(file_id, label):
+    last = "download failed"
+    for attempt in range(5):
+        try:
+            info = creamy_bowl_tg_request("getFile", file_id=file_id)
+            path = str(info.get("file_path") or "")
+            if not path or path.startswith("/") or ".." in path.split("/"):
+                raise RuntimeError("Telegram вернул некорректный file_path")
+            url = TG.replace("https://api.telegram.org/bot", "https://api.telegram.org/file/bot", 1) + urllib.parse.quote(path, safe="/")
+            with urllib.request.urlopen(url, timeout=60) as response:
+                data = response.read(CREAMY_BOWL_MAX_FILE + 1)
+            if not data or len(data) > CREAMY_BOWL_MAX_FILE:
+                raise RuntimeError("TGS пустой или превышает 4 МиБ")
+            creamy_bowl_validate_tgs(data, label)
+            return data
+        except urllib.error.HTTPError as e:
+            retry_header = 0
+            try:
+                retry_header = int(e.headers.get("Retry-After") or 0)
+            except Exception:
+                retry_header = 0
+            last = "HTTP %d" % e.code
+            if retry_header > 60:
+                raise RuntimeError("Telegram временно ограничил скачивание на %d сек.; повтори позже" % retry_header)
+            if attempt < 4:
+                time.sleep(retry_header or min(2 ** attempt, 8))
+        except Exception as e:
+            last = str(e)
+            if attempt < 4:
+                time.sleep(min(2 ** attempt, 8))
+    raise RuntimeError("%s: %s" % (label, last[:220]))
+
+
+def creamy_bowl_load_pack(short_name, expected_names, label, progress=None):
+    pack = creamy_bowl_tg_request("getStickerSet", name=short_name)
+    stickers = pack.get("stickers") or []
+    if pack.get("sticker_type") == "custom_emoji":
+        raise RuntimeError("%s: Telegram вернул custom emoji pack, ожидался обычный sticker pack" % label)
+    if len(stickers) != len(expected_names):
+        raise RuntimeError("%s: в Telegram-паке %d файлов, ожидалось ровно %d; подарок не создавался" %
+                           (label, len(stickers), len(expected_names)))
+    ids = [str(x.get("file_unique_id") or x.get("file_id") or "") for x in stickers]
+    if any(not x for x in ids) or len(set(ids)) != len(ids):
+        raise RuntimeError("%s: в паке найдены пустые/повторяющиеся file ID" % label)
+    for i, sticker in enumerate(stickers):
+        if not sticker.get("is_animated") or sticker.get("is_video"):
+            raise RuntimeError("%s: модель №%d не является анимированным TGS; подарок не создавался" % (label, i + 1))
+        if not sticker.get("file_id"):
+            raise RuntimeError("%s: у модели №%d нет file_id" % (label, i + 1))
+
+    output = [None] * len(stickers)
+    errors = []
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="creamy-tgs") as pool:
+        futures = {pool.submit(creamy_bowl_download_tgs, sk["file_id"], "%s / %s" % (label, expected_names[i])): i
+                   for i, sk in enumerate(stickers)}
+        done_count = 0
+        for future in as_completed(futures):
+            i = futures[future]
+            try:
+                output[i] = future.result()
+            except Exception as e:
+                errors.append("%s: %s" % (expected_names[i], str(e)[:160]))
+            done_count += 1
+            if progress and done_count % 10 == 0:
+                progress("Скачано %d/%d файлов из «%s»…" % (done_count, len(stickers), label))
+    if errors:
+        raise RuntimeError("%s: не удалось скачать %d/%d моделей. Пример: %s" %
+                           (label, len(errors), len(stickers), "; ".join(errors[:3])))
+    if any(x is None for x in output):
+        raise RuntimeError("%s: набор моделей загружен не полностью" % label)
+    return list(zip(expected_names, output))
+
+
+def creamy_bowl_existing_rows():
+    return qjson("""SELECT c.gift_id::text AS gift_id, r.title, r.official_gift_id::text AS official_gift_id,
+  c.collectible_revision_id::text AS collectible_revision_id, COALESCE(cr.status,'') AS collectible_status,
+  COALESCE(cr.issued,0)::text AS issued,
+  (SELECT count(*) FROM star_gift_collectible_models m WHERE m.collectible_revision_id=c.collectible_revision_id)::text AS model_count,
+  (SELECT count(*) FROM star_gift_collectible_models m WHERE m.collectible_revision_id=c.collectible_revision_id AND m.crafted)::text AS crafted_count,
+  (SELECT count(*) FROM unique_star_gifts u WHERE u.gift_id=c.gift_id)::text AS unique_count,
+  (SELECT count(*) FROM peer_star_gifts p WHERE p.gift_id=c.gift_id)::text AS peer_count
+FROM star_gift_catalog c
+JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+LEFT JOIN star_gift_collectible_revisions cr ON cr.id=c.collectible_revision_id
+WHERE lower(btrim(r.title))='creamy bowl' AND NOT r.auction
+ORDER BY c.gift_id""")
+
+
+def creamy_bowl_hide_zero(gift_id):
+    """Отключает только одну проверенную запись Creamy Bowl; владельцев и NFT не меняет."""
+    sql("""BEGIN;
+SET LOCAL lock_timeout='5s';
+UPDATE star_gift_catalog_revisions r
+SET limited=true, availability_total=GREATEST(COALESCE(r.availability_total,0),1), sold_out=true
+FROM star_gift_catalog c
+WHERE c.gift_id=%(g)d AND c.active_revision_id=r.id AND NOT r.auction;
+UPDATE star_gift_catalog
+SET enabled=false, availability_remains=0, sort_order=1000, updated_at=now()
+WHERE gift_id=%(g)d;
+COMMIT;""" % {"g": int(gift_id)})
+    check = qone("""SELECT CASE WHEN NOT c.enabled AND c.availability_remains=0
+ AND r.limited AND r.sold_out THEN 'ok' ELSE 'bad' END
+FROM star_gift_catalog c JOIN star_gift_catalog_revisions r ON r.id=c.active_revision_id
+WHERE c.gift_id=%d AND NOT r.auction""" % int(gift_id))
+    if check != "ok":
+        raise RuntimeError("не удалось подтвердить, что Creamy Bowl выключен и остаток равен нулю")
+
+
+def creamy_bowl_default_attributes():
+    # Backdrops and patterns are shared catalogue attributes. We copy their metadata/animation
+    # into the new revision; the source rows and their owning gifts are read-only.
+    backdrops = qjson("""SELECT DISTINCT ON (b.backdrop_id)
+ b.id::text AS id, b.name, b.backdrop_id, b.center_color, b.edge_color,
+ b.pattern_color, b.text_color, b.rarity_permille AS r
+FROM star_gift_collectible_backdrops b
+WHERE b.name NOT LIKE 'Crafted Gradient %'
+ORDER BY b.backdrop_id, b.id DESC
+LIMIT 2""")
+    # If WipoGram already has a shared Crafted Gradient, attach one to this gift as
+    # an optional third background. The original source row remains read-only.
+    craft_backdrops = qjson("""SELECT DISTINCT ON (b.backdrop_id)
+ b.id::text AS id, b.name, b.backdrop_id, b.center_color, b.edge_color,
+ b.pattern_color, b.text_color, b.rarity_permille AS r
+FROM star_gift_collectible_backdrops b
+WHERE b.name LIKE 'Crafted Gradient %'
+ORDER BY b.backdrop_id, b.id DESC
+LIMIT 1""")
+    if craft_backdrops and not any(int(x.get("backdrop_id") or 0) == int(craft_backdrops[0].get("backdrop_id") or 0) for x in backdrops):
+        backdrops.extend(craft_backdrops)
+    patterns = qjson("""SELECT p.id::text AS id, p.name, p.rarity_permille AS r,
+ p.animation_json::text AS animation_json
+FROM star_gift_collectible_patterns p
+WHERE p.animation_json IS NOT NULL
+ORDER BY p.id DESC LIMIT 1""")
+    if len(backdrops) < 2 or not patterns or not patterns[0].get("animation_json"):
+        raise RuntimeError("в базе не нашлось двух общих фонов и одного узора для NFT-крафта; подарок не создавался")
+    return backdrops, patterns[0]
+
+
+def creamy_bowl_publish_pool(gift_id, normal, crafted, backdrops, pattern):
+    models, files = [], []
+    idx = 0
+    for name, data in normal:
+        key = "m%d" % idx
+        permille = dict(CREAMY_BOWL_NORMAL_MODELS)[name]
+        models.append({"name": name, "rarity_kind": "permille", "rarity_permille": int(permille),
+                       "crafted": False, "sort_order": idx, "file_key": key, "file_name": name + ".tgs"})
+        files.append((key, name + ".tgs", data))
+        idx += 1
+    # Craft models use named Telegram rarity tiers. They are not regular upgrade-draw weights;
+    # zero permille is intentional, and the tier is stored in rarity_kind before publication.
+    for name, data in crafted:
+        key = "m%d" % idx
+        rarity_kind = CREAMY_BOWL_CRAFT_RARITY.get(name)
+        if rarity_kind not in ("uncommon", "rare", "epic", "legendary"):
+            raise RuntimeError("неизвестная редкость крафтовой модели: %s" % name)
+        models.append({"name": name, "rarity_kind": rarity_kind, "rarity_permille": 0,
+                       "crafted": True, "sort_order": idx, "file_key": key, "file_name": name + ".tgs"})
+        files.append((key, name + ".tgs", data))
+        idx += 1
+
+    p = pattern
+    p_key = "p0"
+    p_data = gzip.compress(p["animation_json"].encode("utf-8"), compresslevel=9, mtime=0)
+    creamy_bowl_validate_tgs(p_data, "общий NFT-узор")
+    patterns = [{"name": p["name"], "rarity_permille": max(1, int(p.get("r") or 1)),
+                 "sort_order": 0, "file_key": p_key, "file_name": "creamy-pattern.tgs"}]
+    files.append((p_key, "creamy-pattern.tgs", p_data))
+
+    total_bytes = sum(len(data) for _, _, data in files)
+    if len(models) != 100 or len(patterns) != 1 or len(models) + len(patterns) > 128:
+        raise RuntimeError("внутренняя проверка: неверное количество файлов NFT")
+    if total_bytes > CREAMY_BOWL_MAX_REQUEST:
+        raise RuntimeError("запрос NFT превышает безопасный лимит 60 МиБ")
+    if any(len(data) > CREAMY_BOWL_MAX_FILE for _, _, data in files):
+        raise RuntimeError("один из файлов NFT превышает лимит 4 МиБ")
+    bd_meta = []
+    for i, b in enumerate(backdrops):
+        bd_meta.append({"name": b["name"], "backdrop_id": int(b["backdrop_id"]),
+                        "center_color": int(b["center_color"]), "edge_color": int(b["edge_color"]),
+                        "pattern_color": int(b["pattern_color"]), "text_color": int(b["text_color"]),
+                        "rarity_permille": max(1, int(b.get("r") or 1)), "sort_order": i})
+    meta = dict(cmd_meta("creamy-bowl-pool"), gift_id=int(gift_id), upgrade_stars=CREAMY_BOWL_UPGRADE_STARS,
+                supply_total=CREAMY_BOWL_NFT_SUPPLY, slug_prefix=cg_slug(CREAMY_BOWL_TITLE, int(gift_id)),
+                models=models, patterns=patterns, backdrops=bd_meta)
+    st, res = admin_upload_files("/v1/gifts/%d/collectibles/publish" % int(gift_id), meta, files)
+    if not admin_ok(st, res):
+        raise RuntimeError("сервер не опубликовал NFT-набор: " + admin_err(st, res))
+
+
+def creamy_bowl_verify_models(gift_id):
+    """Read-only validation of the active immutable revision; never edits published attributes."""
+    normal_weights = dict(CREAMY_BOWL_NORMAL_MODELS)
+    craft_rarity = dict(CREAMY_BOWL_CRAFT_RARITY)
+    all_names = list(normal_weights) + list(craft_rarity)
+    if len(normal_weights) != 50 or len(craft_rarity) != 50 or len(set(all_names)) != 100:
+        raise RuntimeError("манифест Creamy Bowl должен содержать 100 уникальных моделей")
+    rows = qjson("""SELECT cr.id::text AS revision_id, COALESCE(cr.issued,0)::text AS issued,
+ (SELECT count(*) FROM unique_star_gifts u WHERE u.gift_id=c.gift_id)::text AS unique_count,
+ (SELECT count(*) FROM peer_star_gifts p WHERE p.gift_id=c.gift_id)::text AS peer_count,
+ m.name, m.crafted, m.rarity_kind, COALESCE(m.rarity_permille,0)::text AS rarity_permille
+FROM star_gift_catalog c
+JOIN star_gift_collectible_revisions cr ON cr.id=c.collectible_revision_id AND cr.status='published'
+JOIN star_gift_collectible_models m ON m.collectible_revision_id=cr.id
+WHERE c.gift_id=%d ORDER BY m.sort_order,m.id""" % int(gift_id))
+    if not rows:
+        raise RuntimeError("активная опубликованная NFT-ревизия Creamy Bowl не найдена")
+    revisions = {str(x.get("revision_id")) for x in rows}
+    got = [str(x.get("name") or "") for x in rows]
+    if len(revisions) != 1 or len(rows) != 100 or len(set(got)) != 100 or set(got) != set(all_names):
+        raise RuntimeError("активная ревизия не совпадает с точным манифестом 50+50; автоматически не заменяю")
+
+    mismatches = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        actual = (bool(row.get("crafted")), str(row.get("rarity_kind") or ""), int(row.get("rarity_permille") or 0))
+        if name in craft_rarity:
+            expected = (True, craft_rarity[name], 0)
+        else:
+            expected = (False, "permille", int(normal_weights[name]))
+        if actual != expected:
+            mismatches.append((name, actual, expected))
+
+    issued = int(rows[0].get("issued") or 0)
+    minted = int(rows[0].get("unique_count") or 0) + int(rows[0].get("peer_count") or 0)
+    if mismatches:
+        if issued or minted:
+            raise RuntimeError("в ревизии уже есть выданные экземпляры; новая ревизия автоматически не создаётся")
+        log("Creamy Bowl: active revision metadata mismatch; safe new immutable revision required", len(mismatches))
+        return False
+    return True
+
+
+def import_creamy_bowl(chat_id, message_id=None):
+    """Импорт только Creamy Bowl из TGS + двух sticker packs; другие подарки не обходятся."""
+    if not CREAMY_BOWL_IMPORT_LOCK.acquire(blocking=False):
+        return done(chat_id, "Импорт Creamy Bowl уже выполняется. Дождись ответа.", ok=False, message_id=message_id)
+
+    def progress(text):
+        if message_id:
+            tg("editMessageText", chat_id=chat_id, message_id=message_id, parse_mode="HTML",
+               text=em("msg.ask") + "<b>Creamy Bowl</b>\n" + esc(text), disable_web_page_preview="true")
+
+    try:
+        existing = creamy_bowl_existing_rows()
+        if len(existing) > 1:
+            ids = ", ".join(str(x.get("gift_id")) for x in existing)
+            return done(chat_id, "Найдено несколько подарков с названием Creamy Bowl (ID: %s). "
+                        "Ничего не менял, чтобы не выбрать чужую запись автоматически." % esc(ids),
+                        ok=False, message_id=message_id)
+        row = existing[0] if existing else None
+        gift_id = int(row["gift_id"]) if row else 0
+        if row and row.get("official_gift_id"):
+            return done(chat_id, "Найден другой официальный подарок с таким названием (ID %d). "
+                        "Автоматически его не меняю." % gift_id, ok=False, message_id=message_id)
+        if row and row.get("collectible_status") == "published":
+            if int(row.get("model_count") or 0) == 100:
+                if creamy_bowl_verify_models(gift_id):
+                    creamy_bowl_hide_zero(gift_id)
+                    return gift_card(chat_id, gift_id, message_id)
+                # The old revision is complete but has wrong immutable flags. The verifier
+                # allows a new revision only when it has zero issued/minted instances.
+                # Revision 135 remains published and untouched; the store activates the next revision.
+            else:
+                if int(row.get("unique_count") or 0) or int(row.get("peer_count") or 0):
+                    return done(chat_id, "У Creamy Bowl уже есть NFT-пул неполного состава и выданные экземпляры. "
+                                "Не переписываю ревизию, чтобы не затронуть владельцев.", ok=False, message_id=message_id)
+                return done(chat_id, "У Creamy Bowl уже опубликована неполная NFT-ревизия. "
+                            "Автоматически её не заменяю; нужна отдельная диагностика.", ok=False, message_id=message_id)
+        if row and row.get("collectible_revision_id") and row.get("collectible_status") != "published":
+            status = row.get("collectible_status") or "неизвестен"
+            return done(chat_id, "У Creamy Bowl найдена NFT-ревизия со статусом «%s». "
+                        "Не перепубликовываю её автоматически." % esc(status),
+                        ok=False, message_id=message_id)
+        if row and (int(row.get("unique_count") or 0) or int(row.get("peer_count") or 0)):
+            return done(chat_id, "У уже существующего Creamy Bowl есть выданные подарки/NFT, но нет готовой NFT-ревизии. "
+                        "Защитная остановка: существующие записи не менял.", ok=False, message_id=message_id)
+
+        # All files and all shared NFT prerequisites are validated before creating the gift row.
+        base_path = CREAMY_BOWL_TGS_PATH
+        if not os.path.isfile(base_path):
+            raise RuntimeError("не найден файл основной анимации: " + base_path)
+        with open(base_path, "rb") as f:
+            base_data = f.read(CREAMY_BOWL_MAX_FILE + 1)
+        creamy_bowl_validate_tgs(base_data, "основная анимация Creamy Bowl")
+
+        progress("Проверяю и скачиваю пак обычных моделей…")
+        normal = creamy_bowl_load_pack("CreamyBowlByGiftChanges", [x[0] for x in CREAMY_BOWL_NORMAL_MODELS],
+                                       "обычные модели", progress)
+        progress("Обычные модели загружены: 50/50. Скачиваю крафтовые…")
+        crafted = creamy_bowl_load_pack("CreamyBowlCraftsByGiftChanges", list(CREAMY_BOWL_CRAFT_MODELS),
+                                        "крафтовые модели", progress)
+        if sum(x[1] for x in CREAMY_BOWL_NORMAL_MODELS) != 1000:
+            raise RuntimeError("реальные веса обычных моделей не складываются в 1000‰")
+        if len(normal) != 50 or len(crafted) != 50:
+            raise RuntimeError("проверка наборов 50+50 не прошла")
+        backdrops, pattern = creamy_bowl_default_attributes()
+
+        if not gift_id:
+            progress("Все 100 моделей и TGS проверены. Создаю скрытую запись подарка…")
+            gift_meta = dict(cmd_meta("creamy-bowl-gift"), title=CREAMY_BOWL_TITLE,
+                             stars=CREAMY_BOWL_STARS, convert_stars=CREAMY_BOWL_STARS * 85 // 100,
+                             enabled=False, limited=True, availability_total=1, sort_order=1000,
+                             require_premium=False, file_name="CreamyBowl.tgs")
+            st, res = admin_upload("/v1/gifts/import", gift_meta, "CreamyBowl.tgs", base_data)
+            if not admin_ok(st, res):
+                return done(chat_id, "Не удалось создать скрытую запись Creamy Bowl: " + esc(admin_err(st, res)) +
+                            ". Модели и другие подарки не изменялись.", ok=False, message_id=message_id)
+            gift_id = int((res.get("details") or {}).get("gift_id") or 0)
+            if gift_id <= 0:
+                return done(chat_id, "Сервер не вернул ID созданного подарка. Проверь журнал; повторно не нажимай, "
+                            "пока не проверим каталог.", ok=False, message_id=message_id)
+            creamy_bowl_hide_zero(gift_id)
+        else:
+            # Resume only a hidden custom gift that has no NFT revision and no issued items.
+            creamy_bowl_hide_zero(gift_id)
+
+        progress("Записываю NFT-модели (50 обычных + 50 крафтовых) и общие NFT-фоны/узор…")
+        creamy_bowl_publish_pool(gift_id, normal, crafted, backdrops, pattern)
+        progress("Проверяю новую неизменяемую ревизию: 50 обычных + 50 крафтовых моделей…")
+        if not creamy_bowl_verify_models(gift_id):
+            raise RuntimeError("сервер создал ревизию, но её crafted/rarity_kind не совпали с манифестом")
+        creamy_bowl_hide_zero(gift_id)
+
+        final_rows = creamy_bowl_existing_rows()
+        final = next((x for x in final_rows if int(x.get("gift_id") or 0) == gift_id), None)
+        if not final or final.get("collectible_status") != "published" or int(final.get("model_count") or 0) != 100 or int(final.get("crafted_count") or 0) != 50:
+            raise RuntimeError("финальная проверка карточки Creamy Bowl не прошла; подарок оставлен выключенным")
+        return gift_card(chat_id, gift_id, message_id)
+    except Exception as e:  # noqa: BLE001
+        log("Creamy Bowl import", repr(e))
+        return done(chat_id, "<b>Импорт Creamy Bowl остановлен:</b> %s\nПодарок не включался. "
+                    "Другие подарки и записи владельцев не менялись." % esc(str(e)[:500]),
+                    ok=False, message_id=message_id)
+    finally:
+        CREAMY_BOWL_IMPORT_LOCK.release()
 
 
 def auction_gifts():
@@ -3638,6 +4123,19 @@ COMMIT;""" % {"g": n(0)})
     # --- подарки ---
     if a == "gl":
         return gift_list(chat_id, n(0), mid)
+    if a == "gcb":
+        screen(chat_id,
+               em("msg.gift") + "<b>Creamy Bowl</b>\nИмпорт выполняется в фоне. Админ-бот останется доступен, "
+               "можно продолжать пользоваться другими разделами.",
+               kb([back("gl:0")]), mid)
+        try:
+            threading.Thread(target=import_creamy_bowl, args=(chat_id, mid),
+                             name="creamy-bowl-import", daemon=True).start()
+        except Exception as e:  # noqa: BLE001
+            log("Creamy Bowl thread start", repr(e))
+            done(chat_id, "Не удалось запустить импорт Creamy Bowl: " + esc(str(e)[:200]),
+                 ok=False, message_id=mid)
+        return
     if a == "gstk":
         return ask(chat_id, "stock_name", "<b>Какой подарок?</b>\nНапиши название (или часть названия):", mid)
     if a == "gstall":
@@ -4048,6 +4546,8 @@ COMMIT;""" % {"n": n_, "w": where})
         return ask(chat_id, "num_unbind", "Какой <b>номер</b> отвязать?", mid)
 
     # --- бонусы, статистика ---
+    if a in ("wdg", "wdgo", "wdgs", "wdgf", "wdgy", "wdgn"):
+        return guard_callback(chat_id, mid, a, args)
     if a == "bo":
         stars = getenv("TELESRV_STARS_STARTING_GRANT") or "1000"
         gram = int(getenv("TELESRV_STARGIFT_TON_STARTING_GRANT") or 0)
@@ -5648,6 +6148,8 @@ FROM channel_boost_slots WHERE user_id=777000""" % (p["cid"], int(text)))
                     (fmt_phone(d), tid or "не привязан", esc(acc[1]) + " (ID %s)" % acc[0] if acc else "нет"))
     if kind == "num_unbind":
         return done(chat_id, c_unbind([text]))
+    if kind == "guard_find":
+        return guard_account(chat_id, text)
     if kind in ("bonus_stars", "bonus_gram"):
         return done(chat_id, c_bonus(["stars" if kind == "bonus_stars" else "gram", text]))
     if kind == "icon":
@@ -5665,6 +6167,257 @@ FROM channel_boost_slots WHERE user_id=777000""" % (p["cid"], int(text)))
             STATEDATA.setdefault("icons", {})[key] = ents[0]["custom_emoji_id"]
             save_state(STATEDATA)
         return done(chat_id, "<b>Готово:</b> %s" % esc(ICON_LABEL.get(key, key)), kb([back("sy:0")]))
+
+
+# =====================================================================================
+#        ЗАЩИТА ОТ ДЮПА: стартовый и реферальный бонус — только первому аккаунту устройства
+# =====================================================================================
+# Работает прямо в базе (триггеры), пересборка сервера и приложений не нужна.
+# Метки аккаунта: k — ключ установки приложения, d — модель + версия ОС + платформа + IP,
+# t — Telegram, получающий коды входа, i — один только IP (учитывается в строгом режиме).
+# Повторный = есть общая метка с БОЛЕЕ СТАРЫМ аккаунтом (в том числе удалённым).
+GUARD_SQL = r"""
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+CREATE TABLE IF NOT EXISTS wipo_guard_cfg(id int PRIMARY KEY CHECK (id=1), enabled boolean NOT NULL DEFAULT false,
+  strict_ip boolean NOT NULL DEFAULT false);
+INSERT INTO wipo_guard_cfg(id) VALUES (1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS wipo_guard_marks(user_id bigint NOT NULL, mark text NOT NULL, born timestamptz NOT NULL,
+  PRIMARY KEY (user_id, mark));
+CREATE INDEX IF NOT EXISTS wipo_guard_marks_mark ON wipo_guard_marks(mark);
+CREATE TABLE IF NOT EXISTS wipo_guard_allow(user_id bigint PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS wipo_guard_phones(phone text PRIMARY KEY, tg_id bigint NOT NULL);
+
+-- внешний адрес клиента; локальные/прокси-адреса не считаются (иначе все «из одного места»)
+CREATE OR REPLACE FUNCTION wipo_guard_ip(raw text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $f$
+DECLARE a inet;
+BEGIN
+  a := btrim(raw)::inet;
+  IF family(a)=6 AND host(a) LIKE '::ffff:%.%' THEN a := substr(host(a), 8)::inet; END IF;
+  IF a <<= inet '0.0.0.0/8' OR a <<= inet '127.0.0.0/8' OR a <<= inet '10.0.0.0/8' OR a <<= inet '172.16.0.0/12'
+     OR a <<= inet '192.168.0.0/16' OR a <<= inet '::1/128' OR a <<= inet '::/128' OR a <<= inet 'fc00::/7' THEN RETURN ''; END IF;
+  IF family(a)=6 THEN RETURN network(set_masklen(a, 64))::text; END IF;
+  RETURN host(a);
+EXCEPTION WHEN others THEN RETURN '';
+END $f$;
+
+CREATE OR REPLACE FUNCTION wipo_guard_add(uid bigint, m text) RETURNS void LANGUAGE sql AS $f$
+  INSERT INTO wipo_guard_marks(user_id, mark, born)
+  SELECT u.id, m, u.created_at FROM users u WHERE u.id=uid AND NOT u.is_bot ON CONFLICT DO NOTHING
+$f$;
+
+CREATE OR REPLACE FUNCTION wipo_guard_dup(uid bigint) RETURNS boolean LANGUAGE sql STABLE AS $f$
+  SELECT NOT EXISTS(SELECT 1 FROM wipo_guard_allow w WHERE w.user_id=uid) AND EXISTS(
+    SELECT 1 FROM wipo_guard_marks a
+    JOIN wipo_guard_marks b ON b.mark=a.mark AND (b.born, b.user_id) < (a.born, a.user_id)
+    WHERE a.user_id=uid AND (a.mark NOT LIKE 'i:%' OR (SELECT strict_ip FROM wipo_guard_cfg WHERE id=1)))
+$f$;
+
+CREATE OR REPLACE FUNCTION wipo_guard_blocked(uid bigint) RETURNS boolean LANGUAGE sql STABLE AS $f$
+  SELECT COALESCE((SELECT enabled FROM wipo_guard_cfg WHERE id=1), false) AND wipo_guard_dup(uid)
+$f$;
+
+-- повторному аккаунту сразу помечаем стартовый бонус «уже выдан» (баланс не трогаем)
+CREATE OR REPLACE FUNCTION wipo_guard_settle(uid bigint) RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+  IF uid <= 0 OR NOT wipo_guard_blocked(uid) THEN RETURN; END IF;
+  INSERT INTO stars_balances(user_id,balance,granted) VALUES (uid,0,true)
+    ON CONFLICT (user_id) DO UPDATE SET granted=true, updated_at=now() WHERE NOT stars_balances.granted;
+  INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES (uid,0,true)
+    ON CONFLICT (user_id) DO UPDATE SET granted=true, updated_at=now() WHERE NOT ton_balances.granted;
+END $f$;
+
+CREATE OR REPLACE FUNCTION wipo_guard_mark_session(uid bigint, key_id bigint, model text, os text, plat text, raw_ip text)
+RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE ip text := wipo_guard_ip(raw_ip);
+BEGIN
+  PERFORM wipo_guard_add(uid, 'k:' || key_id);
+  IF ip <> '' THEN
+    PERFORM wipo_guard_add(uid, 'i:' || md5(ip));
+    IF btrim(model) <> '' THEN
+      PERFORM wipo_guard_add(uid, 'd:' || md5(lower(btrim(model)) || '|' || os || '|' || plat || '|' || ip));
+    END IF;
+  END IF;
+END $f$;
+
+CREATE OR REPLACE FUNCTION wipo_guard_on_session() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  BEGIN
+    IF NEW.user_id > 0 THEN
+      PERFORM wipo_guard_mark_session(NEW.user_id, NEW.auth_key_id, NEW.device_model, NEW.system_version, NEW.platform, NEW.ip);
+      PERFORM wipo_guard_add(NEW.user_id, 't:' || p.tg_id) FROM users u
+        JOIN wipo_guard_phones p ON p.phone = regexp_replace(u.phone,'\D','','g') WHERE u.id=NEW.user_id;
+      PERFORM wipo_guard_settle(NEW.user_id);
+    END IF;
+  EXCEPTION WHEN others THEN RAISE WARNING 'wipo_guard: %', SQLERRM;   -- вход в приложение не ломаем никогда
+  END;
+  RETURN NULL;
+END $f$;
+CREATE OR REPLACE TRIGGER wipo_guard_session AFTER INSERT OR UPDATE OF user_id, device_model, ip ON authorizations
+  FOR EACH ROW EXECUTE FUNCTION wipo_guard_on_session();
+
+-- страховка: сервер всё же начислил стартовый бонус повторному аккаунту — сразу отменяем
+CREATE OR REPLACE FUNCTION wipo_guard_no_stars() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF NOT wipo_guard_blocked(NEW.user_id) THEN RETURN NEW; END IF;
+  UPDATE stars_balances SET balance=GREATEST(balance-NEW.amount,0), updated_at=now() WHERE user_id=NEW.user_id;
+  RETURN NULL;
+END $f$;
+CREATE OR REPLACE TRIGGER wipo_guard_stars BEFORE INSERT ON stars_transactions
+  FOR EACH ROW WHEN (NEW.reason='grant') EXECUTE FUNCTION wipo_guard_no_stars();
+
+CREATE OR REPLACE FUNCTION wipo_guard_no_gram() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF NOT wipo_guard_blocked(NEW.user_id) THEN RETURN NEW; END IF;
+  UPDATE ton_balances SET balance_nanoton=GREATEST(balance_nanoton-NEW.amount_nanoton,0), updated_at=now() WHERE user_id=NEW.user_id;
+  RETURN NULL;
+END $f$;
+CREATE OR REPLACE TRIGGER wipo_guard_gram BEFORE INSERT ON ton_transactions
+  FOR EACH ROW WHEN (NEW.reason='grant') EXECUTE FUNCTION wipo_guard_no_gram();
+
+-- уже созданные аккаунты
+CREATE OR REPLACE FUNCTION wipo_guard_backfill() RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+  PERFORM wipo_guard_mark_session(a.user_id, a.auth_key_id, a.device_model, a.system_version, a.platform, a.ip)
+    FROM authorizations a WHERE a.user_id > 0;
+  PERFORM wipo_guard_add(s.user_id, 'i:' || md5(wipo_guard_ip(s.ip))) FROM user_signup_ips s WHERE wipo_guard_ip(s.ip) <> '';
+  PERFORM wipo_guard_add(u.id, 't:' || p.tg_id) FROM users u
+    JOIN wipo_guard_phones p ON p.phone = regexp_replace(u.phone,'\D','','g');
+  PERFORM wipo_guard_settle(x.user_id) FROM (SELECT DISTINCT user_id FROM wipo_guard_marks) x;
+END $f$;
+COMMIT;
+"""
+GUARD = {"ready": False}
+GUARD_LOCK = threading.RLock()
+
+
+def guard_ready():
+    """ставит таблицы и триггеры (один раз за запуск бота); по умолчанию защита выключена"""
+    with GUARD_LOCK:
+        if not GUARD["ready"]:
+            sql(GUARD_SQL)
+            GUARD["ready"] = True
+
+
+def guard_cfg():
+    guard_ready()
+    on, strict = sql("SELECT enabled::int||'|'||strict_ip::int FROM wipo_guard_cfg WHERE id=1")[0].split("|")
+    return {"on": on == "1", "strict": strict == "1"}
+
+
+def guard_sync():
+    """передаём в базу, кому принадлежат номера, и проходим по уже созданным аккаунтам"""
+    guard_ready()
+    with LOCK:
+        pairs = [(p, int(t)) for p, t in STATEDATA["phones"].items() if p.isdigit() and t]
+    with GUARD_LOCK:
+        q = "BEGIN;\n"
+        if pairs:
+            q += ("INSERT INTO wipo_guard_phones(phone,tg_id) VALUES %s ON CONFLICT (phone) DO UPDATE SET tg_id=EXCLUDED.tg_id;\n"
+                  % ",".join("('%s',%d)" % x for x in pairs))
+        sql(q + "SELECT wipo_guard_backfill();\nCOMMIT;")
+
+
+def guard_blocked(uid):
+    guard_ready()
+    return sql("SELECT wipo_guard_blocked(%d)::int" % int(uid))[0] == "1"
+
+
+def guard_ref_verdict(friend, owner):
+    """'' — платить можно; 'dup' — повторный аккаунт; 'wait' — вход друга ещё не записан"""
+    if not guard_cfg()["on"]:
+        return ""
+    f, o = int(friend), int(owner)
+    seen, bad = sql(
+        "SELECT EXISTS(SELECT 1 FROM wipo_guard_marks WHERE user_id=%(f)d AND mark LIKE 'k:%%')::int||'|'||"
+        "(wipo_guard_dup(%(f)d) OR wipo_guard_dup(%(o)d) OR EXISTS(SELECT 1 FROM wipo_guard_marks a "
+        "JOIN wipo_guard_marks b ON b.mark=a.mark WHERE a.user_id=%(f)d AND b.user_id=%(o)d AND (a.mark NOT LIKE 'i:%%' "
+        "OR (SELECT strict_ip FROM wipo_guard_cfg WHERE id=1))))::int" % {"f": f, "o": o})[0].split("|")
+    if bad == "1":
+        return "dup"
+    return "" if seen == "1" else "wait"
+
+
+def guard_keeper():
+    while True:
+        try:
+            if guard_cfg()["on"]:
+                guard_sync()
+        except Exception as e:  # noqa: BLE001
+            log("guard:", repr(e))
+        time.sleep(30)
+
+
+def guard_screen(chat_id, message_id=None, note=""):
+    PENDING.pop(chat_id, None)
+    c = guard_cfg()
+    total, dup, allow = sql(
+        "SELECT count(*)||'|'||count(*) FILTER (WHERE wipo_guard_dup(id))||'|'||(SELECT count(*) FROM wipo_guard_allow) "
+        "FROM users WHERE NOT is_bot AND deleted_at IS NULL")[0].split("|")
+    screen(chat_id, "%s<b>Защита от дюпа бонусов</b>%s\n\nЗащита: <b>%s</b>\nСтрогий режим (один бонус на IP): <b>%s</b>\n\n"
+           "Аккаунтов: <b>%s</b>\nИз них повторных: <b>%s</b>\nРазрешены вручную: <b>%s</b>\n\n"
+           "Стартовые звёзды/GRAM, реферальную награду и колесо удачи получает только первый аккаунт устройства. "
+           "Уже выданное не списывается.%s" % (
+               em("msg.title"), ("\n\n" + note) if note else "", "ВКЛЮЧЕНА" if c["on"] else "выключена",
+               "включён" if c["strict"] else "выключен", total, dup, allow,
+               "" if c["on"] else "\n\nПока защита выключена, число повторных — по последней проверке."),
+           kb([btn("Выключить защиту" if c["on"] else "Включить защиту", "wdgo:%d" % (not c["on"]), "main.bonus",
+                   "danger" if c["on"] else "success")],
+              [btn("Строгий режим: выключить" if c["strict"] else "Строгий режим: включить", "wdgs:%d" % (not c["strict"]), "main.bonus")],
+              [btn("Проверить аккаунт / разрешить", "wdgf", "main.bonus")],
+              [back()]), message_id)
+
+
+def guard_set(column, value):
+    guard_ready()
+    assert column in ("enabled", "strict_ip")
+    sql("UPDATE wipo_guard_cfg SET %s=%s WHERE id=1" % (column, "true" if value else "false"))
+    guard_sync()
+
+
+def guard_account(chat_id, token):
+    u = find_user(token)
+    if not u:
+        return done(chat_id, "Не нашёл такого пользователя.", kb([back("wdg")]), ok=False)
+    guard_sync()
+    uid = int(u["id"])
+    dup, allowed, first = sql(
+        "SELECT wipo_guard_dup(%(u)d)::int||'|'||EXISTS(SELECT 1 FROM wipo_guard_allow WHERE user_id=%(u)d)::int||'|'||"
+        "COALESCE((SELECT b.user_id::text FROM wipo_guard_marks a JOIN wipo_guard_marks b ON b.mark=a.mark "
+        "AND (b.born,b.user_id)<(a.born,a.user_id) WHERE a.user_id=%(u)d AND (a.mark NOT LIKE 'i:%%' OR "
+        "(SELECT strict_ip FROM wipo_guard_cfg WHERE id=1)) ORDER BY b.born,b.user_id LIMIT 1),'')" % {"u": uid})[0].split("|")
+    if allowed == "1":
+        state, button = "разрешён вручную", btn("Убрать разрешение", "wdgn:%d" % uid, "main.bonus", "danger")
+    elif dup == "1":
+        state, button = "повторный (первый аккаунт: ID %s)" % first, btn("Разрешить бонусы", "wdgy:%d" % uid, "main.bonus", "success")
+    else:
+        state, button = "обычный — бонусы доступны", None
+    screen(chat_id, "%sАккаунт <code>%d</code>: <b>%s</b>" % (em("msg.title"), uid, state), kb([button], [back("wdg")]))
+
+
+def guard_callback(chat_id, mid, a, args):
+    if a == "wdg":
+        return guard_screen(chat_id, mid)
+    if a == "wdgo":
+        guard_set("enabled", args[0] == "1")
+        return guard_screen(chat_id, mid)
+    if a == "wdgs":
+        guard_set("strict_ip", args[0] == "1")
+        return guard_screen(chat_id, mid, "Строгий режим цепляет и разных людей за одним Wi-Fi или мобильным оператором.")
+    if a == "wdgf":
+        return ask(chat_id, "guard_find", "Отправь @юзернейм, ID или номер аккаунта:", mid)
+    uid = int(args[0])
+    if a == "wdgy":
+        # разрешить и вернуть право на стартовый бонус, если он этому аккаунту ещё не начислялся
+        sql("BEGIN;\nINSERT INTO wipo_guard_allow(user_id) VALUES (%(u)d) ON CONFLICT DO NOTHING;\n"
+            "UPDATE stars_balances b SET granted=false WHERE user_id=%(u)d AND NOT EXISTS(SELECT 1 FROM stars_transactions t "
+            "WHERE t.user_id=b.user_id AND t.reason='grant');\n"
+            "UPDATE ton_balances b SET granted=false WHERE user_id=%(u)d AND NOT EXISTS(SELECT 1 FROM ton_transactions t "
+            "WHERE t.user_id=b.user_id AND t.reason='grant');\nCOMMIT;" % {"u": uid})
+        return guard_screen(chat_id, mid, "Аккаунту <code>%d</code> разрешены бонусы." % uid)
+    if a == "wdgn":
+        sql("DELETE FROM wipo_guard_allow WHERE user_id=%d;\nSELECT wipo_guard_settle(%d);" % (uid, uid))
+        return guard_screen(chat_id, mid, "Разрешение убрано.")
 
 
 # =====================================================================================
@@ -7110,6 +7863,8 @@ def games_api(uid, path, body):
         _GAME_LAST[uid] = now
     with _game_lock(uid):
         if path == "g_wheel":
+            if guard_blocked(uid):
+                raise MAErr("Колесо доступно только первому аккаунту этого устройства")
             last = qone("SELECT extract(epoch from last_at)::bigint FROM wipo_games_daily WHERE user_id=%d" % uid)
             if last and int(last) + 86400 > time.time():
                 raise MAErr("Колесо снова будет доступно через %d ч" % max(1, (int(last) + 86400 - int(time.time())) // 3600))
@@ -13874,6 +14629,11 @@ def main():
     log("бот @%s запущен, админов: %d" % (me["result"]["username"], len(STATEDATA.get("owners", []))))
     BOT_USERNAME["v"] = me["result"].get("username") or ""
     bot_users_backfill()
+    try:
+        guard_ready()
+    except Exception as e:  # noqa: BLE001
+        log("guard install:", repr(e))
+    threading.Thread(target=guard_keeper, daemon=True).start()
     threading.Thread(target=ref_keeper, daemon=True).start()
     tg("deleteWebhook")
     start_otp_server()

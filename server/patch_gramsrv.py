@@ -816,7 +816,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-17c"
+WIPO_PATCH_VERSION = "2026-12-27a"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -3804,3 +3804,161 @@ _wipo_sub("internal/rpc/wipo_fixes.go", [(
     "    COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0) AS m",
     "    COALESCE((SELECT min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND NOT l.suspended), 0) AS m")])
 print("маркет: продажа подарков за GRAM")
+
+
+# WipoGram Creamy Bowl collectible metadata support (immutable publish path).
+# The API accepts crafted/rarity before publication. Never UPDATE published attribute rows.
+_admin_service = os.path.join(root, "internal/admin/service.go")
+_admin_src = open(_admin_service, encoding="utf-8").read()
+_old_upload_struct = '''type StarGiftCollectibleAnimationUpload struct {
+	Name           string `json:"name"`
+	RarityPermille int    `json:"rarity_permille"`
+	SortOrder      int    `json:"sort_order"`
+	FileKey        string `json:"file_key"`
+	FileName       string `json:"file_name,omitempty"`
+	ContentSHA     string `json:"content_sha256,omitempty"`
+	Data           []byte `json:"-"`
+}'''
+_new_upload_struct = '''type StarGiftCollectibleAnimationUpload struct {
+	Name           string                            `json:"name"`
+	RarityKind     domain.StarGiftAttributeRarityKind `json:"rarity_kind,omitempty"`
+	RarityPermille int                               `json:"rarity_permille"`
+	Crafted        bool                              `json:"crafted,omitempty"`
+	SortOrder      int                               `json:"sort_order"`
+	FileKey        string                            `json:"file_key"`
+	FileName       string                            `json:"file_name,omitempty"`
+	ContentSHA     string                            `json:"content_sha256,omitempty"`
+	Data           []byte                            `json:"-"`
+}'''
+if 'WipoGram: collectible crafted metadata' not in _admin_src:
+    if _admin_src.count(_old_upload_struct) != 1:
+        raise SystemExit('service.go: upload struct anchor mismatch')
+    _admin_src = _admin_src.replace(_old_upload_struct, _new_upload_struct + '\n// WipoGram: collectible crafted metadata is supplied before immutable publication.', 1)
+
+_old_mapping = '''			attributes[i] = domain.StarGiftCollectibleAttribute{
+				Kind: kind, Name: strings.TrimSpace(uploads[i].Name), RarityKind: domain.StarGiftRarityPermille,
+				RarityPermille: uploads[i].RarityPermille,
+				SortOrder:      uploads[i].SortOrder, Animation: &animation,
+			}'''
+_new_mapping = '''			rarityKind := uploads[i].RarityKind
+			if rarityKind == "" {
+				if uploads[i].Crafted {
+					return nil, fmt.Errorf("%w: crafted model %q must declare rarity_kind", domain.ErrStarGiftCollectibleInvalid, uploads[i].Name)
+				}
+				rarityKind = domain.StarGiftRarityPermille // backward-compatible default for existing admin clients
+			}
+			attributes[i] = domain.StarGiftCollectibleAttribute{
+				Kind: kind, Name: strings.TrimSpace(uploads[i].Name), RarityKind: rarityKind,
+				RarityPermille: uploads[i].RarityPermille, Crafted: uploads[i].Crafted,
+				SortOrder: uploads[i].SortOrder, Animation: &animation,
+			}'''
+if 'crafted model %q must declare rarity_kind' not in _admin_src:
+    if _admin_src.count(_old_mapping) != 1:
+        raise SystemExit('service.go: collectible mapping anchor mismatch')
+    _admin_src = _admin_src.replace(_old_mapping, _new_mapping, 1)
+
+_old_details = '''		details = append(details, map[string]any{
+			"name": strings.TrimSpace(upload.Name), "rarity_permille": upload.RarityPermille,
+			"sort_order": upload.SortOrder, "source_name": upload.FileName, "sha256": upload.ContentSHA,
+		})'''
+_new_details = '''		rarityKind := upload.RarityKind
+		if rarityKind == "" && !upload.Crafted {
+			rarityKind = domain.StarGiftRarityPermille
+		}
+		details = append(details, map[string]any{
+			"name": strings.TrimSpace(upload.Name), "rarity_kind": rarityKind,
+			"rarity_permille": upload.RarityPermille, "crafted": upload.Crafted,
+			"sort_order": upload.SortOrder, "source_name": upload.FileName, "sha256": upload.ContentSHA,
+		})'''
+if '"rarity_kind": rarityKind' not in _admin_src:
+    if _admin_src.count(_old_details) != 1:
+        raise SystemExit('service.go: collectible details anchor mismatch')
+    _admin_src = _admin_src.replace(_old_details, _new_details, 1)
+open(_admin_service, 'w', encoding='utf-8').write(_admin_src)
+
+# Add explicit service and HTTP regression tests to the WipoGram build patch.
+_test_service = os.path.join(root, "internal/admin/service_test.go")
+_test_src = open(_test_service, encoding="utf-8").read()
+if "TestPublishStarGiftCollectiblesPreservesCraftedRarity" not in _test_src:
+    _old_fake = '''type fakeGiftsService struct {
+	createCalls int
+	lastBundle  domain.StarGiftCatalogBundleWrite
+	lastWrite   domain.StarGiftCatalogWrite
+}'''
+    _new_fake = '''type fakeGiftsService struct {
+	createCalls          int
+	lastBundle           domain.StarGiftCatalogBundleWrite
+	lastWrite            domain.StarGiftCatalogWrite
+	lastCollectibleWrite domain.StarGiftCollectibleWrite
+}'''
+    if _test_src.count(_old_fake) != 1:
+        raise SystemExit("service_test.go: fakeGiftsService anchor mismatch")
+    _test_src = _test_src.replace(_old_fake, _new_fake, 1)
+    _old_fake_method = '''func (f *fakeGiftsService) CreateCollectibleRevision(_ context.Context, write domain.StarGiftCollectibleWrite) (domain.StarGiftCollectibleRevision, error) {
+	f.createCalls++
+	return domain.StarGiftCollectibleRevision{ID: 33, GiftID: write.GiftID, Revision: 2, Published: true}, nil
+}'''
+    _new_fake_method = '''func (f *fakeGiftsService) CreateCollectibleRevision(_ context.Context, write domain.StarGiftCollectibleWrite) (domain.StarGiftCollectibleRevision, error) {
+	f.createCalls++
+	f.lastCollectibleWrite = write
+	return domain.StarGiftCollectibleRevision{ID: 33, GiftID: write.GiftID, Revision: 2, Published: true}, nil
+}'''
+    if _test_src.count(_old_fake_method) != 1:
+        raise SystemExit("service_test.go: fake CreateCollectibleRevision anchor mismatch")
+    _test_src = _test_src.replace(_old_fake_method, _new_fake_method, 1)
+    _test_src += r'''
+
+func TestPublishStarGiftCollectiblesPreservesCraftedRarity(t *testing.T) {
+	gifts := &fakeGiftsService{}
+	req := PublishStarGiftCollectiblesRequest{
+		CommandMeta: CommandMeta{CommandID: "crafted-pool", Actor: "ops", Reason: "Creamy Bowl", DryRun: false},
+		GiftID: 9000000000000171, UpgradeStars: 50, SupplyTotal: 10000, SlugPrefix: "creamy-bowl",
+		Models: []StarGiftCollectibleAnimationUpload{
+			{Name: "Silver Spoon", RarityPermille: 2, FileName: "silver.tgs", Data: []byte("normal")},
+			{Name: "Sweet Elegance", RarityKind: domain.StarGiftRarityLegendary, Crafted: true, FileName: "sweet.tgs", Data: []byte("crafted")},
+		},
+		Patterns: []StarGiftCollectibleAnimationUpload{
+			{Name: "Pattern A", RarityKind: domain.StarGiftRarityPermille, RarityPermille: 500, FileName: "a.tgs", Data: []byte("pattern-a")},
+			{Name: "Pattern B", RarityKind: domain.StarGiftRarityPermille, RarityPermille: 500, FileName: "b.tgs", Data: []byte("pattern-b")},
+		},
+		Backdrops: []StarGiftCollectibleBackdropInput{
+			{Name: "Backdrop A", BackdropID: 101, RarityPermille: 500},
+			{Name: "Backdrop B", BackdropID: 102, RarityPermille: 500},
+		},
+	}
+	svc := NewService(Dependencies{Commands: newMemoryCommandRepo(), Gifts: gifts, Now: fixedNow})
+	if _, err := svc.PublishStarGiftCollectibles(context.Background(), req); err != nil {
+		t.Fatalf("publish crafted pool: %v", err)
+	}
+	if gifts.createCalls != 1 || len(gifts.lastCollectibleWrite.Models) != 2 {
+		t.Fatalf("collectible write not recorded: calls=%d write=%+v", gifts.createCalls, gifts.lastCollectibleWrite)
+	}
+	regular := gifts.lastCollectibleWrite.Models[0]
+	if regular.Crafted || regular.RarityKind != domain.StarGiftRarityPermille || regular.RarityPermille != 2 {
+		t.Fatalf("legacy regular metadata default changed: %+v", regular)
+	}
+	crafted := gifts.lastCollectibleWrite.Models[1]
+	if !crafted.Crafted || crafted.RarityKind != domain.StarGiftRarityLegendary || crafted.RarityPermille != 0 {
+		t.Fatalf("crafted metadata lost: %+v", crafted)
+	}
+}
+'''
+    open(_test_service, "w", encoding="utf-8").write(_test_src)
+
+_test_api = os.path.join(root, "internal/adminapi/server_test.go")
+_test_api_src = open(_test_api, encoding="utf-8").read()
+if '"rarity_kind":"legendary","crafted":true' not in _test_api_src:
+    _old_metadata = '''"models":[{"name":"Ruby","rarity_permille":500,"sort_order":0,"file_key":"model-0"},{"name":"Sapphire","rarity_permille":500,"sort_order":1,"file_key":"model-1"}]'''
+    _new_metadata = '''"models":[{"name":"Ruby","rarity_permille":500,"rarity_kind":"permille","sort_order":0,"file_key":"model-0"},{"name":"Sapphire","rarity_kind":"legendary","crafted":true,"sort_order":1,"file_key":"model-1"}]'''
+    if _test_api_src.count(_old_metadata) != 1:
+        raise SystemExit("server_test.go: collectible metadata JSON anchor mismatch")
+    _test_api_src = _test_api_src.replace(_old_metadata, _new_metadata, 1)
+    _old_assert = '''if svc.req.GiftID != 11 || len(svc.req.Models) != 2 || svc.req.Models[0].FileName != "ruby.lottie" ||
+		string(svc.req.Patterns[0].Data) != "pattern-0" || len(svc.req.Backdrops) != 2 || svc.req.Backdrops[1].BackdropID != 2 {'''
+    _new_assert = '''if svc.req.GiftID != 11 || len(svc.req.Models) != 2 || svc.req.Models[0].FileName != "ruby.lottie" ||
+		!svc.req.Models[1].Crafted || svc.req.Models[1].RarityKind != domain.StarGiftRarityLegendary ||
+		string(svc.req.Patterns[0].Data) != "pattern-0" || len(svc.req.Backdrops) != 2 || svc.req.Backdrops[1].BackdropID != 2 {'''
+    if _test_api_src.count(_old_assert) != 1:
+        raise SystemExit("server_test.go: collectible assertion anchor mismatch")
+    _test_api_src = _test_api_src.replace(_old_assert, _new_assert, 1)
+    open(_test_api, "w", encoding="utf-8").write(_test_api_src)
