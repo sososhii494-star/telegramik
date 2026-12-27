@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       gramsrv_ref:
-        description: "Версия gramsrv (ветка или коммит). Обычно main"
+        description: "Совместимый проверенный commit gramsrv (не меняй для Creamy Bowl)"
         required: false
-        default: "main"
+        default: "c82cd194c5dc7c4ce2d413f68d095c3626de351f"
 
 permissions:
   contents: write
@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: iamxvbaba/gramsrv
-          ref: ${{ inputs.gramsrv_ref || 'main' }}
+          ref: ${{ inputs.gramsrv_ref || 'c82cd194c5dc7c4ce2d413f68d095c3626de351f' }}
           path: gramsrv
           fetch-depth: 1
 
@@ -56,6 +56,16 @@ jobs:
         with:
           go-version-file: gramsrv/go.mod
           cache-dependency-path: gramsrv/go.sum
+
+      - name: Format patched Go files
+        run: |
+          cd gramsrv
+          gofmt -w internal/admin/service.go internal/admin/service_test.go internal/adminapi/server_test.go
+
+      - name: Test collectible crafted metadata support
+        run: |
+          cd gramsrv
+          go test ./internal/admin ./internal/adminapi
 
       - name: Build giftfetch
         run: |
@@ -90,7 +100,9 @@ jobs:
       - name: Pack image
         run: |
           docker save wipogram/server:latest | gzip -1 > wipogram-server.tar.gz
+          sha256sum wipogram-server.tar.gz | awk '{print $1}' > image_sha256.txt
           ls -lh wipogram-server.tar.gz
+          cat image_sha256.txt
 
       # Публикуем как релиз репозитория: скачивается VPS без логина и токенов.
       - name: Publish release
@@ -105,5 +117,5 @@ jobs:
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
           fi
           # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz giftfetch stickerfetch patch_version.txt --clobber
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz image_sha256.txt giftfetch stickerfetch patch_version.txt --clobber
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
