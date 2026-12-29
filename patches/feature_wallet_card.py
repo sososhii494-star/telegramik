@@ -210,6 +210,43 @@ def patch_ios_server_managed_wallet(root):
         }
         self.serverStateRetryTask?.cancel()"""
         source = replace_once(source, old_insert, new_insert, "вставка серверного режима после defersServerWalletState")
+
+        # A server-managed empty key must never be published to the native runtime.
+        identity_marker = "WipoGram: empty server-managed public key is not adopted"
+        if identity_marker not in source:
+            old_identity = """        if case let .ready(_, _, _, address, publicKey, _) = value {
+            let revision = self.serverStateMutationRevision
+            Task { [runtime = self.runtime] in
+                await runtime.updateServerWalletIdentity(address: address, publicKey: publicKey, revision: revision)
+            }
+        } else {
+            let revision = self.serverStateMutationRevision
+            Task { [runtime = self.runtime] in
+                await runtime.invalidateServerWalletIdentity(revision: revision)
+            }
+        }"""
+            new_identity = """        if case let .ready(_, _, _, address, publicKey, _) = value, !publicKey.isEmpty {
+            let revision = self.serverStateMutationRevision
+            Task { [runtime = self.runtime] in
+                await runtime.updateServerWalletIdentity(address: address, publicKey: publicKey, revision: revision)
+            }
+        } else if case let .ready(_, _, _, _, publicKey, _) = value, publicKey.isEmpty {
+            // WipoGram: empty server-managed public key is not adopted by the native runtime.
+        } else {
+            let revision = self.serverStateMutationRevision
+            Task { [runtime = self.runtime] in
+                await runtime.invalidateServerWalletIdentity(revision: revision)
+            }
+        }"""
+            source = replace_once(source, old_identity, new_identity, "запрет передачи пустого ключа локальному runtime")
+
+        # The local key-rotation cleanup also requires a real 32-byte key.
+        rotation_marker = "WipoGram: skip key-rotation cleanup for server-managed wallet"
+        if rotation_marker not in source:
+            old_rotation = "if case let .ready(backupEnabled, _, _, address, publicKey, _) = value, !backupEnabled {"
+            new_rotation = "if case let .ready(backupEnabled, _, _, address, publicKey, _) = value, !backupEnabled && !publicKey.isEmpty { // " + rotation_marker
+            source = replace_once(source, old_rotation, new_rotation, "пропуск локального key rotation для пустого ключа")
+        }
         open(path, "w", encoding="utf-8").write(source)
 
     # A getState() poll must not try to reconcile a zero-length server-managed
