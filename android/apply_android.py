@@ -244,6 +244,27 @@ def patch_icon():
     print("иконка заменена")
 
 
+def patch_new_profile_default():
+    # Telegram 13.4+: the redesigned profile exists, but is off by default.
+    # Default it on for WipoGram; users can still switch it in the existing debug setting.
+    p = "TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java"
+    s = read(p)
+    marker = "WipoGram: new profile enabled by default"
+    if marker in s:
+        print("новый профиль: уже включён по умолчанию")
+        return
+    old_initial = "    public static boolean profileNewDesign = false;"
+    old_preference = '            profileNewDesign = preferences.getBoolean("profileNewDesign", false);'
+    if s.count(old_initial) != 1:
+        die("SharedConfig: не найден единственный флаг profileNewDesign")
+    if s.count(old_preference) != 1:
+        die("SharedConfig: не найден единственный default для profileNewDesign")
+    s = s.replace(old_initial, "    public static boolean profileNewDesign = true; // " + marker)
+    s = s.replace(old_preference, '            profileNewDesign = preferences.getBoolean("profileNewDesign", true);')
+    write(p, s)
+    print("новый дизайн профиля Android: включён по умолчанию")
+
+
 def patch_verification_bar():
     # плашка «Верифицировано …» (Major, Hold) в чате показывается всегда, а не один раз
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -393,6 +414,7 @@ if __name__ == "__main__":
     patch_account_type()
     patch_names()
     patch_icon()
+    patch_new_profile_default()
     patch_verification_bar()
     patch_wallet_card()
     patch_channel_reactions()
