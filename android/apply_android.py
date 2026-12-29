@@ -553,6 +553,53 @@ def patch_wallet_server_balance():
     print("Money Android: баланс сервера и NFT инвентарь не зависят от локального TON-движка")
 
 
+
+def patch_wallet_card_refresh_and_local_reset():
+    # Clear only the address-scoped local Money card appearance cache once.
+    # This file contains sticker positions/background only; wallet keys, balance,
+    # NFT ownership and the rest of Telegram preferences live elsewhere.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
+    s = read(p)
+    reset_marker = "WipoGram: reset Money card appearance cache v2"
+    old_prefs = """        prefs = readOnly ? null : getContext().getSharedPreferences("wallet_card_stickers_" + fragment.getCurrentAccount() + "_" + GramWallet.getInstance(fragment.getCurrentAccount()).getAddress(), Context.MODE_PRIVATE);
+        styleKey = readOnly ? null : prefs.getString("style", null);"""
+    new_prefs = """        prefs = readOnly ? null : getContext().getSharedPreferences("wallet_card_stickers_" + fragment.getCurrentAccount() + "_" + GramWallet.getInstance(fragment.getCurrentAccount()).getAddress(), Context.MODE_PRIVATE);
+        if (!readOnly && !prefs.getBoolean("wipo_money_card_appearance_reset_v2", false)) {
+            // WipoGram: reset Money card appearance cache v2 (this is an address-only card layout file).
+            prefs.edit().clear().putBoolean("wipo_money_card_appearance_reset_v2", true).apply();
+        }
+        styleKey = readOnly ? null : prefs.getString("style", null);"""
+    if reset_marker not in s:
+        if s.count(old_prefs) != 1:
+            die("WalletGiftStickers: не найден блок адресного локального кэша карты")
+        s = s.replace(old_prefs, new_prefs)
+
+    # A cached UserFull is useful for immediate paint, but must never suppress
+    # a network refresh: after the server appearance reset it could be stale.
+    load_marker = "WipoGram: always refresh Money card from server"
+    if load_marker not in s:
+        old_load = """        if (full != null) {
+            cardLoadedAt = SystemClock.elapsedRealtime();
+            applyCard(full.wallet_card == null ? new TL_wallet.card() : full.wallet_card);
+            return;
+        }
+        controller.loadFullUser(controller.getUser(selfId), 0, true, loaded -> AndroidUtilities.runOnUIThread(() -> {"""
+        new_load = """        if (full != null) {
+            cardLoadedAt = SystemClock.elapsedRealtime();
+            applyCard(full.wallet_card == null ? new TL_wallet.card() : full.wallet_card);
+        }
+        // WipoGram: always refresh Money card from server, even when UserFull was cached.
+        controller.loadFullUser(controller.getUser(selfId), 0, true, loaded -> AndroidUtilities.runOnUIThread(() -> {"""
+        if s.count(old_load) != 1:
+            die("WalletGiftStickers: блок loadCard() не совпал с закреплённой версией Android")
+        s = s.replace(old_load, new_load)
+
+    if reset_marker not in s or load_marker not in s:
+        die("WalletGiftStickers: не применились сброс локального оформления/обновление UserFull")
+    write(p, s)
+    print("Money Android: локальная расцветка сброшена один раз на кошелёк; серверная карта всегда обновляется")
+
+
 def patch_profile_gift_orbit():
     # Keep pinned collectibles visible in front of the avatar and clear of the name.
     # Preserve the horizontal orbit and perspective; flatten only its vertical axis.
@@ -654,6 +701,7 @@ if __name__ == "__main__":
     patch_stats_crash()
     patch_wallet_engine_crash()
     patch_wallet_server_balance()
+    patch_wallet_card_refresh_and_local_reset()
     patch_profile_gift_orbit()
     patch_ads_close()
     import subprocess
