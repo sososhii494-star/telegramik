@@ -5,5 +5,5 @@ WipoGram — всё для GitHub (репозиторий sososhii494-star/teleg
 
 Сборки (Actions):
   Build WipoGram server  — сервер + giftfetch (потом bat пункт 1: 2-5 минут)
-  Build WipoGram         — iPhone IPA (13.3, имя WipoGram, переключатель «Старый вид профиля»)
-  Build WipoGram Android — APK com.wipogram.me
+  Build WipoGram         — iPhone IPA (13.5, новый профиль включён по умолчанию, переключатель «Старый вид профиля»)
+  Build WipoGram Android — APK 13.4.6 com.wipogram.me (новый профиль включён по умолчанию)
