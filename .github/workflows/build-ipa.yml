@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
@@ -47,11 +47,8 @@ jobs:
         run: |
           WANT=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           echo "Проект хочет Xcode $WANT"; ls -ld /Applications/Xcode*.app
-          if [ -d "/Applications/Xcode_${WANT}.app" ]; then CAND="/Applications/Xcode_${WANT}.app"
-          else
-            CAND=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|_rc|release.candidate' | sort -V | tail -1)
-            echo "::warning::Xcode $WANT нет на GitHub, беру $CAND (+ patches/xcode26_compat.py)"
-          fi
+          CAND="/Applications/Xcode_${WANT}.app"
+          [ -d "$CAND" ] || { echo "::error::Требуемый Xcode $WANT отсутствует на runner xcode-27"; ls -ld /Applications/Xcode*.app; exit 1; }
           # Часть Xcode_*.app в образе GitHub — символические ссылки. Берём НАСТОЯЩУЮ папку,
           # иначе ниже можно удалить её саму и остаться без Xcode.
           XC=$(cd "$CAND" && pwd -P)
@@ -91,11 +88,8 @@ jobs:
           python3 patches/feature_wallet_card.py
           grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
           grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
-
-      # 13.1+ рассчитан на Xcode 27: убираем 3 необязательных места с API iOS 27
-      # (демонстрация экрана ScreenCaptureKit, вырезы iPhone Duo, отладочная SIM-проверка).
-      - name: Xcode 26 compatibility
-        run: python3 patches/xcode26_compat.py
+          grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
       - name: Speed up build
