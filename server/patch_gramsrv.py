@@ -49,32 +49,21 @@ def die(msg):
     sys.exit(1)
 
 
-if "WipoGram: wallet card" not in s:
-    anchor = """	if tab, ok := r.mainTabFor(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: u.ID}); ok {
-		full.SetMainTab(tab)
-	}
-"""
-    if s.count(anchor) != 1:
-        die("users.go: не нашёл место для карты кошелька")
-    s = s.replace(anchor, anchor + """	// WipoGram: wallet card in the profile ("Balance" line and the wallet card
-	// sheet in clients that render userFull.wallet_card). Present only when the
-	// wallet is enabled and the user has opened it once (a wallet link exists).
-	if !u.Bot {
-		if card, ok := r.widgetWalletCard(ctx, u.ID); ok {
-			full.SetWalletCard(card)
-		}
-	}
-""")
-    print("карта кошелька в профиле: добавлена")
-
-if "wipoLiveUserFull" not in s:
-    old = "if full, ok := r.userFullProjectionCache.Lookup(currentUserID, u.ID); ok {"
-    if s.count(old) != 1:
-        die("users.go: не нашёл чтение кэша профиля")
-    s = s.replace(old, "if full, ok := r.userFullProjectionCache.Lookup(currentUserID, u.ID); ok && !wipoLiveUserFull {")
-    s += ("\n// wipoLiveUserFull (WipoGram): build userFull on every read so the wallet card balance\n"
-          "// and the account rating are always current.\nconst wipoLiveUserFull = true\n")
-    print("живой профиль: включён")
+# UserFull keeps its shared projection cache. The wallet card is a live overlay,
+# refreshed in both cache-hit and cache-miss responses so the balance never waits
+# for the 30-minute profile cache to expire.
+if "WipoGram: live wallet card overlay" not in s:
+    anchor = "\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
+    if s.count(anchor) != 2:
+        die("users.go: expected two UserFull response paths for live wallet-card overlay; got %d" % s.count(anchor))
+    s = s.replace(anchor, """\t// WipoGram: live wallet card overlay. Do not disable the UserFull cache.
+\tif !u.Bot {
+\t\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
+\t\t\tfull.SetWalletCard(card)
+\t\t}
+\t}
+""" + anchor)
+    print("карта Money: баланс обновляется поверх кэша UserFull")
 
 open(p, "w", encoding="utf-8").write(s)
 
@@ -541,6 +530,42 @@ ON CONFLICT (user_id) DO UPDATE SET stickers=EXCLUDED.stickers, bg_unique_id=EXC
 wp = os.path.join(root, "internal/rpc/wipo_wallet_card.go")
 if not os.path.exists(wp):
     open(wp, "w", encoding="utf-8").write(WIPO_WALLET_CARD_GO)
+
+wp = os.path.join(root, "internal/rpc/widgets.go")
+wg = open(wp, encoding="utf-8").read()
+wallet_widget_marker = "WipoGram: layout-aware Money card"
+if wallet_widget_marker not in wg:
+    old_widget = """func (r *Router) widgetWalletCard(ctx context.Context, userID int64) (tg.WalletCard, bool) {
+\tif r.deps.Wallet == nil || userID == 0 {
+\t\treturn tg.WalletCard{}, false
+\t}
+\tlink, balance, ok, err := r.deps.Wallet.State(ctx, userID)
+\tif err != nil || !ok || link.Address == "" {
+\t\treturn tg.WalletCard{}, false
+\t}
+\treturn tg.WalletCard{Address: link.Address, Balance: balance}, true
+}"""
+    new_widget = """func (r *Router) widgetWalletCard(ctx context.Context, userID int64) (tg.WalletCard, bool) {
+\tif r.deps.Wallet == nil || userID == 0 {
+\t\treturn tg.WalletCard{}, false
+\t}
+\tlink, balance, ok, err := r.deps.Wallet.State(ctx, userID)
+\tif err != nil || !ok || link.Address == "" {
+\t\treturn tg.WalletCard{}, false
+\t}
+\tbase := tg.WalletCard{Address: link.Address, Balance: balance}
+\tfilled, fillErr := r.wipoFillCard(ctx, userID, base)
+\tif fillErr != nil {
+\t\t// The layout database is optional for reading the real wallet balance.
+\t\tr.log.Warn("load WipoGram Money card layout", zap.Int64("user_id", userID), zap.Error(fillErr))
+\t\treturn base, true
+\t}
+\treturn filled, true // WipoGram: layout-aware Money card
+}"""
+    if wg.count(old_widget) != 1:
+        die("widgets.go: wallet card helper anchor not found exactly once")
+    wg = wg.replace(old_widget, new_widget)
+    open(wp, "w", encoding="utf-8").write(wg)
 
 # Apply each integration independently. This remains safe on reruns and can
 # recover from an earlier interrupted patch after the helper file was written.
