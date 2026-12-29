@@ -13,6 +13,11 @@ import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 
+def die(msg):
+    print("ОШИБКА patch_gramsrv:", msg)
+    sys.exit(1)
+
+
 # Durable schema for the user-owned Money card layout. The down migration is
 # deliberately data-preserving: rolling the application back must not delete
 # users' NFT placements/background selections.
@@ -27,6 +32,16 @@ migration_files = {
 );
 """,
     "20261229010000_wipo_wallet_cards.down.sql": """-- Intentionally retain the WipoGram Money card table and user data on rollback.
+SELECT 1;
+""",
+    "20261230010000_wipo_reset_wallet_card_appearance.up.sql": """-- Reset only Money card appearance. Wallets, balances, transactions and NFT ownership are untouched.
+UPDATE public.wipo_wallet_cards
+   SET stickers = '[]'::jsonb,
+       bg_unique_id = 0,
+       updated_at = now()
+ WHERE stickers <> '[]'::jsonb OR bg_unique_id <> 0;
+""",
+    "20261230010000_wipo_reset_wallet_card_appearance.down.sql": """-- Appearance reset is intentionally irreversible; no wallet or NFT records were deleted.
 SELECT 1;
 """,
 }
