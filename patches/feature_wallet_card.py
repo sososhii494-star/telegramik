@@ -14,6 +14,7 @@ STORED_TESTS = "submodules/WalletContext/Tests/WalletCardStickersTests.swift"
 WALLET_IMPL = "submodules/WalletContext/Sources/WalletContextImpl.swift"
 WALLET_SYNC = "submodules/WalletContext/Sources/WalletSynchronization.swift"
 WALLET_RUNTIME = "submodules/WalletContext/Sources/WalletEngineRuntime.swift"
+WALLET_STREAMING = "submodules/WalletContext/Sources/WalletStreaming.swift"
 
 def die(message):
     print("ОШИБКА wallet_card:", message)
@@ -117,6 +118,8 @@ def patch_ios_server_managed_wallet(root):
         self.deferredServerWalletState = nil
 
         if needsTransition {
+            self.activationTask?.cancel()
+            self.activationTask = nil
             let revision = self.serverStateMutationRevision
             Task { [runtime = self.runtime] in
                 await runtime.invalidateServerWalletIdentity(revision: revision)
@@ -233,6 +236,22 @@ def patch_ios_server_managed_wallet(root):
         source = replace_once(source, old, new, "пропуск локального pending resolver")
         open(path, "w", encoding="utf-8").write(source)
 
+    # Do not open the native TON WebSocket for server-managed wallets.
+    path = os.path.join(root, WALLET_STREAMING)
+    source = open(path, encoding="utf-8").read()
+    if "WipoGram: server-managed Money uses API polling, not native TON stream" not in source:
+        old = """    func evaluateStreamingDemand() {
+        let demandIsActive = WalletStreamingDemand.isActive("""
+        new = """    func evaluateStreamingDemand() {
+        if self.isServerManagedWallet {
+            // WipoGram: server-managed Money uses API polling, not native TON stream
+            self.stopStreaming()
+            return
+        }
+        let demandIsActive = WalletStreamingDemand.isActive("""
+        source = replace_once(source, old, new, "отключение TON stream для серверного кошелька")
+        open(path, "w", encoding="utf-8").write(source)
+
     # Deactivate only the in-memory FFI client, never delete descriptors,
     # keychain secrets, pending journals or other locally stored wallet data.
     path = os.path.join(root, WALLET_RUNTIME)
@@ -265,7 +284,10 @@ def patch_ios_server_managed_wallet(root):
         check = open(os.path.join(root, target), encoding="utf-8").read()
         if token not in check:
             die("не применился серверный режим iOS: " + token)
-    print("wallet_card: iOS отображает серверный баланс и NFT без native TON engine; локальные ключи и журналы сохранены")
+    stream_check = open(os.path.join(root, WALLET_STREAMING), encoding="utf-8").read()
+    if "WipoGram: server-managed Money uses API polling, not native TON stream" not in stream_check:
+        die("iOS Money: нативный TON stream остался включён")
+    print("wallet_card: iOS отображает серверный баланс/NFT без native TON engine; ключи и журналы сохранены")
 
 
 def patch_stored_state(root):
