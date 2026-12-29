@@ -99,6 +99,8 @@ jobs:
           grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
           grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'WipoGram: reset local wallet-card cache v2' submodules/WalletContext/Sources/WalletStoredState.swift
+          grep -q 'testWalletCardAppearanceMigrationClearsOnlyDecoration' submodules/WalletContext/Tests/WalletCardStickersTests.swift
           grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
