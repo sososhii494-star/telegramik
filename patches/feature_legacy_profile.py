@@ -124,7 +124,7 @@ def patch_theme():
 """
     new_item = old_item + """            case let .wipoLegacyProfile(_, title, value):
                 return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: value, sectionId: self.section, style: .blocks, updated: { value in
-                    UserDefaults.standard.set(value, forKey: "%s")
+                    UserDefaults.standard.set(!value, forKey: "%s")
                 })
             case let .wipoLegacyProfileInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
@@ -134,8 +134,8 @@ def patch_theme():
     old_entry = "    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n"
     new_entry = old_entry + """    // WipoGram: local switch back to the classic profile.
     let wipoIsRussian = strings.baseLanguageCode == "ru"
-    entries.append(.wipoLegacyProfile(presentationData.theme, wipoIsRussian ? "Старый вид профиля" : "Classic Profile", UserDefaults.standard.bool(forKey: "%s")))
-    entries.append(.wipoLegacyProfileInfo(presentationData.theme, wipoIsRussian ? "Профили людей, каналов и ботов открываются в прежнем оформлении. Действует со следующего открытия профиля." : "Profiles of people, channels and bots open in the previous design. Applies the next time a profile is opened."))
+    entries.append(.wipoLegacyProfile(presentationData.theme, wipoIsRussian ? "Новый дизайн профиля" : "New profile design", !UserDefaults.standard.bool(forKey: "%s")))
+    entries.append(.wipoLegacyProfileInfo(presentationData.theme, wipoIsRussian ? "Выключите, чтобы вернуть прежний вид профилей. Изменение действует со следующего открытия профиля." : "Turn off to use the classic profile layout. Applies the next time a profile is opened."))
 """ % KEY
     source = rep(source, old_entry, new_entry, "settings entry")
 
