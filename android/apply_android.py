@@ -354,28 +354,36 @@ def patch_wallet_card():
         die("WalletGiftStickers.java отсутствует — NFT-карта не может быть пропущена")
     s = read(p)
     marker = "WipoGram: card colour from any collectible gift"
-    if marker in s:
-        if "MAX_CARD_STICKERS = 10" not in s:
-            die("WalletGiftStickers: штатный лимит 10 NFT не найден")
-        print("карта Money: патч уже применён; лимит Telegram сохранён")
-        return
-    old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
+        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
+    if marker not in s:
+        old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         final int dash = slug.lastIndexOf('-');
         final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
         return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
     }"""
-    new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+        new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         return true; // WipoGram: card colour from any collectible gift
     }"""
-    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
-        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
-    if s.count(old_method) != 1:
-        die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
-    s = s.replace(old_method, new_method)
+        if s.count(old_method) != 1:
+            die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
+        s = s.replace(old_method, new_method)
+
+    backdrop_marker = "WipoGram: colour requires an NFT backdrop attribute"
+    if backdrop_marker not in s:
+        old_colour = """    private boolean colorAllowed(Sticker s) {
+        return allowed(s) && isCardBgGift(fragment.getCurrentAccount(), s.nft.gift.slug);
+    }"""
+        new_colour = """    private boolean colorAllowed(Sticker s) {
+        return allowed(s) && s.backdrop != null && isCardBgGift(fragment.getCurrentAccount(), s.nft.gift.slug); // WipoGram: colour requires an NFT backdrop attribute
+    }"""
+        if s.count(old_colour) != 1:
+            die("WalletGiftStickers: не найден colorAllowed()")
+        s = s.replace(old_colour, new_colour)
     write(p, s)
-    print("карта Money: цвет/узор от любого NFT; штатный лимит 10 NFT сохранён")
+    print("карта Money: цвет от любого NFT с backdrop; штатный лимит 10 NFT сохранён")
 
 
 def patch_channel_reactions():
