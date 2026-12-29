@@ -499,6 +499,7 @@ def patch_wallet_server_balance():
         }
     }"""
         new_update = """    private void update() {
+        // WipoGram: Money balance and NFT inventory use server wallet state.
         final GramWallet wallet = GramWallet.getInstance(currentAccount);
         updateWalletTopPanel();
         sendButton.setEnabled(wallet.isReady() && wallet.canSend());
