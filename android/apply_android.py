@@ -445,39 +445,31 @@ def patch_wallet_engine_crash():
 
 
 def patch_profile_gift_orbit():
-    # Keep pinned collectibles in a compact, front-facing orbit around the avatar.
-    # The upstream 3D orbit intentionally puts some items behind the avatar and
-    # lets its lower edge approach the name. WipoGram keeps the gifts visible
-    # without covering the avatar or the name on narrow screens.
+    # Keep pinned collectibles visible in front of the avatar and clear of the name.
+    # Preserve the horizontal orbit and perspective; flatten only its vertical axis.
     p = "TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java"
     s = read(p)
-    marker = "WipoGram: compact front-facing profile NFT orbit"
+    marker = "WipoGram: pinned profile NFT visibility"
     if marker in s:
-        print("закреплённые NFT профиля Android: орбита уже исправлена")
+        print("закреплённые NFT профиля Android: расположение уже исправлено")
         return
 
     edits = [
         (
-            "private static final double ORBIT_ELEVATION = Math.toRadians(22);",
-            "private static final double ORBIT_ELEVATION = Math.toRadians(16); // " + marker,
+            "final float sy = v * (float) Math.sin(ORBIT_ELEVATION) * perspective;",
+            "final float sy = v * (float) Math.sin(ORBIT_ELEVATION) * 0.82f * perspective; // " + marker,
             1,
-            "ProfileGiftsView orbit elevation"
+            "ProfileGiftsView vertical orbit"
         ),
         (
-            "private static final float ORBIT_PERSPECTIVE = 0.24f;",
-            "private static final float ORBIT_PERSPECTIVE = 0.14f;",
+            "final float eb = radius * (float) Math.sin(ORBIT_ELEVATION) * maxPerspective;",
+            "final float eb = radius * (float) Math.sin(ORBIT_ELEVATION) * 0.82f * maxPerspective;",
             1,
-            "ProfileGiftsView orbit perspective"
-        ),
-        (
-            "final float orbit = Math.min(aw / 2f * 2.5f, getWidth() / 2f - dp(BUBBLE_RADIUS) * (1f + ORBIT_PERSPECTIVE) - dp(8));",
-            "final float orbit = Math.min(aw / 2f * 1.65f, getWidth() / 2f - dp(BUBBLE_RADIUS) * (1f + ORBIT_PERSPECTIVE) - dp(8));",
-            1,
-            "ProfileGiftsView orbit radius"
+            "ProfileGiftsView orbit touch bounds"
         ),
         (
             "gift.bubbleDepth = depth;",
-            "gift.bubbleDepth = 1.0f + depth * 0.001f; // WipoGram: compact front-facing profile NFT orbit",
+            "gift.bubbleDepth = 1.0f + depth * 0.001f; // WipoGram: keep pinned NFTs in front of the avatar",
             1,
             "ProfileGiftsView front layer"
         ),
@@ -485,7 +477,7 @@ def patch_profile_gift_orbit():
             "gy = ay + ah - dp(16);",
             "gy = ay + ah - dp(30); // WipoGram: keep lower pinned gifts clear of the name",
             2,
-            "ProfileGiftsView legacy lower positions"
+            "ProfileGiftsView lower flat positions"
         )
     ]
     for old, new, expected, label in edits:
@@ -494,7 +486,7 @@ def patch_profile_gift_orbit():
             die("%s: ожидалось %d совпадений, найдено %d — исходники Telegram изменились" % (label, expected, count))
         s = s.replace(old, new)
     write(p, s)
-    print("закреплённые NFT Android: компактная видимая орбита, без скрытия за аватаром и наложения на имя")
+    print("закреплённые NFT Android: все видны перед аватаром, нижние элементы не заходят на никнейм")
 
 
 def patch_ads_close():
