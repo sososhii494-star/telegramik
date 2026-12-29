@@ -443,6 +443,60 @@ def patch_wallet_engine_crash():
     print("кошелёк: без встроенного TON-движка")
 
 
+
+def patch_profile_gift_orbit():
+    # Keep pinned collectibles in a compact, front-facing orbit around the avatar.
+    # The upstream 3D orbit intentionally puts some items behind the avatar and
+    # lets its lower edge approach the name. WipoGram keeps the gifts visible
+    # without covering the avatar or the name on narrow screens.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java"
+    s = read(p)
+    marker = "WipoGram: compact front-facing profile NFT orbit"
+    if marker in s:
+        print("закреплённые NFT профиля Android: орбита уже исправлена")
+        return
+
+    edits = [
+        (
+            "private static final double ORBIT_ELEVATION = Math.toRadians(22);",
+            "private static final double ORBIT_ELEVATION = Math.toRadians(16); // " + marker,
+            1,
+            "ProfileGiftsView orbit elevation"
+        ),
+        (
+            "private static final float ORBIT_PERSPECTIVE = 0.24f;",
+            "private static final float ORBIT_PERSPECTIVE = 0.14f;",
+            1,
+            "ProfileGiftsView orbit perspective"
+        ),
+        (
+            "final float orbit = Math.min(aw / 2f * 2.5f, getWidth() / 2f - dp(BUBBLE_RADIUS) * (1f + ORBIT_PERSPECTIVE) - dp(8));",
+            "final float orbit = Math.min(aw / 2f * 1.65f, getWidth() / 2f - dp(BUBBLE_RADIUS) * (1f + ORBIT_PERSPECTIVE) - dp(8));",
+            1,
+            "ProfileGiftsView orbit radius"
+        ),
+        (
+            "gift.bubbleDepth = depth;",
+            "gift.bubbleDepth = 1.0f + depth * 0.001f; // WipoGram: compact front-facing profile NFT orbit",
+            1,
+            "ProfileGiftsView front layer"
+        ),
+        (
+            "gy = ay + ah - dp(16);",
+            "gy = ay + ah - dp(30); // WipoGram: keep lower pinned gifts clear of the name",
+            2,
+            "ProfileGiftsView legacy lower positions"
+        )
+    ]
+    for old, new, expected, label in edits:
+        count = s.count(old)
+        if count != expected:
+            die("%s: ожидалось %d совпадений, найдено %d — исходники Telegram изменились" % (label, expected, count))
+        s = s.replace(old, new)
+    write(p, s)
+    print("закреплённые NFT Android: компактная видимая орбита, без скрытия за аватаром и наложения на имя")
+
+
 def patch_ads_close():
     # реклама MRKT: крестик прячет рекламу во всех каналах до перезапуска приложения (без Premium)
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -498,6 +552,7 @@ if __name__ == "__main__":
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
+    patch_profile_gift_orbit()
     patch_ads_close()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
