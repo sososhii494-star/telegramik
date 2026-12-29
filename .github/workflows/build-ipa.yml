@@ -83,6 +83,15 @@ jobs:
           WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
         run: python3 branding/apply.py
 
+      # Эти Python-фичи не запускаются внутри branding/apply.py (он применяет только *.patch).
+      # Явно применяем настройки нового профиля и NFT-карты до Xcode/Bazel сборки.
+      - name: Apply WipoGram profile and wallet card features
+        run: |
+          python3 patches/feature_legacy_profile.py
+          python3 patches/feature_wallet_card.py
+          grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
+          grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+
       # 13.1+ рассчитан на Xcode 27: убираем 3 необязательных места с API iOS 27
       # (демонстрация экрана ScreenCaptureKit, вырезы iPhone Duo, отладочная SIM-проверка).
       - name: Xcode 26 compatibility
