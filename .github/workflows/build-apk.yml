@@ -77,6 +77,7 @@ jobs:
           # имя пакета Android (меняется в одном месте — здесь; после смены старое приложение не обновится поверх)
           WIPO_PACKAGE="com.wipogram.me" python3 wipo-android/apply_android.py
           grep -q 'WipoGram: card colour from any collectible gift' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: colour requires an NFT backdrop attribute' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'WipoGram: server wallet state is enough for Money' TMessagesProj/src/main/java/org/telegram/ui/Wallet/GramWallet.java
           grep -q 'WipoGram: Money balance and NFT inventory use server wallet state' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletActivity.java
