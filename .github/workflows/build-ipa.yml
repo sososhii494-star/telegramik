@@ -74,6 +74,16 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive --depth 1 -j 8 || git submodule update --init --recursive -j 8
 
+      - name: Validate WipoGram Python patch scripts
+        run: |
+          python3 -m py_compile \
+            branding/apply.py \
+            branding/links_domain.py \
+            patches/feature_legacy_profile.py \
+            patches/feature_wallet_card.py \
+            patches/speedup.py \
+            patches/onone.py
+
       - name: Apply WipoGram branding
         env:
           WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
