@@ -357,8 +357,16 @@ def patch_wallet_card():
         return
     edits = [
         ("    private static final int MAX_CARD_STICKERS = 10;", "    private static final int MAX_CARD_STICKERS = 5; // WipoGram"),
-        ("        if (TextUtils.isEmpty(slug)) return false;\n        final int dash = slug.lastIndexOf('-');",
-         "        if (TextUtils.isEmpty(slug)) return false;\n        if (true) return true; // WipoGram: card colour from any collectible gift\n        final int dash = slug.lastIndexOf('-');"),
+        ("    public static boolean isCardBgGift(int currentAccount, String slug) {
+        if (TextUtils.isEmpty(slug)) return false;
+        final int dash = slug.lastIndexOf('-');
+        final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
+        return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
+    }",
+         "    public static boolean isCardBgGift(int currentAccount, String slug) {
+        if (TextUtils.isEmpty(slug)) return false;
+        return true; // WipoGram: card colour from any collectible gift
+    }"),
     ]
     for old, new in edits:
         if s.count(old) != 1:
