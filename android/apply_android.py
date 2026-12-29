@@ -265,6 +265,73 @@ def patch_new_profile_default():
     print("новый дизайн профиля Android: включён по умолчанию")
 
 
+def patch_profile_appearance():
+    # WipoGram: expose Telegram's existing profileNewDesign toggle in Settings -> Appearance.
+    # SharedConfig owns persistence; no account, message, wallet or profile data is migrated.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java"
+    s = read(p)
+    marker = "WipoGram: profile appearance toggle"
+    if marker in s:
+        print("переключатель нового профиля в Оформлении: уже добавлен")
+        return
+
+    edits = [
+        (
+            "    private int stickersSectionRow, mediaSoundSectionRow, otherSectionRow;\n",
+            "    private int stickersSectionRow, mediaSoundSectionRow, otherSectionRow;\n"
+            "    private int profileNewDesignRow; // " + marker + "\n",
+            "ThemeActivity field"
+        ),
+        (
+            "        otherSectionRow = -1;\n",
+            "        otherSectionRow = -1;\n"
+            "        profileNewDesignRow = -1;\n",
+            "ThemeActivity row reset"
+        ),
+        (
+            "            otherHeaderRow = rowCount++;\n",
+            "            otherHeaderRow = rowCount++;\n"
+            "            profileNewDesignRow = rowCount++;\n",
+            "ThemeActivity row insertion"
+        ),
+        (
+            "            } else if (position == directShareRow) {\n                SharedConfig.toggleDirectShare();",
+            "            } else if (position == profileNewDesignRow) {\n"
+            "                SharedConfig.toggleProfileNewDesign();\n"
+            "                if (view instanceof TextCheckCell) {\n"
+            "                    ((TextCheckCell) view).setChecked(SharedConfig.profileNewDesign);\n"
+            "                }\n"
+            "            } else if (position == directShareRow) {\n                SharedConfig.toggleDirectShare();",
+            "ThemeActivity click handler"
+        ),
+        (
+            "                    } else if (position == directShareRow) {\n"
+            "                        textCheckCell.setTextAndValueAndCheck(getString(\"DirectShare\", R.string.DirectShare), getString(\"DirectShareInfo\", R.string.DirectShareInfo), SharedConfig.directShare, false, true);",
+            "                    } else if (position == profileNewDesignRow) {\n"
+            "                        boolean russian = \"ru\".equals(LocaleController.getInstance().getCurrentLocale().getLanguage());\n"
+            "                        textCheckCell.setTextAndValueAndCheck(\n"
+            "                                russian ? \"Новый дизайн профиля\" : \"New profile design\",\n"
+            "                                russian ? \"Выключите, чтобы вернуть прежний вид профилей.\" : \"Turn off to use the classic profile layout.\",\n"
+            "                                SharedConfig.profileNewDesign, true, true);\n"
+            "                    } else if (position == directShareRow) {\n"
+            "                        textCheckCell.setTextAndValueAndCheck(getString(\"DirectShare\", R.string.DirectShare), getString(\"DirectShareInfo\", R.string.DirectShareInfo), SharedConfig.directShare, false, true);",
+            "ThemeActivity row binding"
+        ),
+        (
+            "                    position == directShareRow || position == pauseOnMediaRow || position == nextMediaTapRow || position == sensitiveContentRow) {\n",
+            "                    position == directShareRow || position == pauseOnMediaRow || position == nextMediaTapRow || position == sensitiveContentRow || position == profileNewDesignRow) {\n",
+            "ThemeActivity view type"
+        )
+    ]
+    for old_text, new_text, label in edits:
+        count = s.count(old_text)
+        if count != 1:
+            die("%s: шаблон найден %d раз — версия Android изменилась" % (label, count))
+        s = s.replace(old_text, new_text)
+    write(p, s)
+    print("Оформление Android: добавлен переключатель нового профиля")
+
+
 def patch_verification_bar():
     # плашка «Верифицировано …» (Major, Hold) в чате показывается всегда, а не один раз
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -415,6 +482,7 @@ if __name__ == "__main__":
     patch_names()
     patch_icon()
     patch_new_profile_default()
+    patch_profile_appearance()
     patch_verification_bar()
     patch_wallet_card()
     patch_channel_reactions()
