@@ -8,6 +8,7 @@ import os
 import sys
 
 COORDINATOR = "submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift"
+MEDIA = "submodules/TelegramUI/Components/Wallet/WalletGiftStickerMediaComponent/Sources/WalletGiftStickerMedia.swift"
 STORED_STATE = "submodules/WalletContext/Sources/WalletStoredState.swift"
 STORED_TESTS = "submodules/WalletContext/Tests/WalletCardStickersTests.swift"
 
@@ -37,6 +38,19 @@ def patch_coordinator(root):
     if "static let maxStickers = 10" not in source:
         die("не найден штатный лимит до 10 NFT")
     print("wallet_card: любой принадлежащий пользователю NFT может задавать цвет; лимит 10 сохранён")
+
+
+def patch_colour_menu(root):
+    path = os.path.join(root, COORDINATOR)
+    source = open(path, encoding="utf-8").read()
+    marker = "WipoGram: allow card colour while NFT pattern finishes loading"
+    if marker not in source:
+        old = "self.styleAvailability(pending.gift) == .allowed && self.media[pending.gift.address]?.style != nil && self.media[pending.gift.address]?.patternImage != nil"
+        new = "self.styleAvailability(pending.gift) == .allowed && self.media[pending.gift.address]?.style != nil // WipoGram: allow card colour while NFT pattern finishes loading"
+        source = replace_once(source, old, new, "доступность смены цвета до загрузки изображения узора")
+        open(path, "w", encoding="utf-8").write(source)
+    if marker not in source:
+        die("не удалось убрать зависимость меню Money от patternImage")
 
 def patch_stored_state(root):
     path = os.path.join(root, STORED_STATE)
@@ -122,6 +136,7 @@ def patch_stored_state_test(root):
 def main():
     root = os.getcwd()
     patch_coordinator(root)
+    patch_colour_menu(root)
     patch_stored_state(root)
     patch_stored_state_test(root)
 
