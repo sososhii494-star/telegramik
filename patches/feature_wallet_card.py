@@ -116,10 +116,12 @@ def patch_ios_server_managed_wallet(root):
         self.serverStateRetryTask = nil
         self.deferredServerWalletState = nil
 
-        let revision = self.serverStateMutationRevision
-        Task { [runtime = self.runtime] in
-            await runtime.invalidateServerWalletIdentity(revision: revision)
-            await runtime.deactivateClientForServerManagedWallet(revision: revision)
+        if needsTransition {
+            let revision = self.serverStateMutationRevision
+            Task { [runtime = self.runtime] in
+                await runtime.invalidateServerWalletIdentity(revision: revision)
+                await runtime.deactivateClientForServerManagedWallet(revision: revision)
+            }
         }
 
         if needsTransition {
