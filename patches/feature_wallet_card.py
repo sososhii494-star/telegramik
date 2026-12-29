@@ -77,42 +77,44 @@ def patch_stored_state(root):
     if not os.path.isfile(path):
         die("нет " + STORED_STATE)
     source = open(path, encoding="utf-8").read()
-    marker = "WipoGram: reset local wallet-card cache v2"
+    marker = "WipoGram: reset only selected Money-card background once"
+    payload_marker = "cardAppearanceVersion"
     if marker not in source:
-        source = replace_once(
-            source,
-            "static let currentSchemaVersion: Int32 = 1",
-            "static let currentSchemaVersion: Int32 = 2 // " + marker,
-            "версия локального состояния кошелька"
-        )
-        source = replace_once(
-            source,
-            "        self.schemaVersion = try container.decode(Int32.self, forKey: .schemaVersion)",
-            "        let decodedSchemaVersion = try container.decode(Int32.self, forKey: .schemaVersion)\n"
-            "        self.schemaVersion = decodedSchemaVersion",
-            "чтение старой версии локального состояния"
-        )
-        old_tail = """        self.cardStickersByWallet = (payload.cardStickersByWallet ?? [:]).mapValues(WalletContext.CardSticker.validated)
-        self.cardStickerDirtyWallets = payload.cardStickerDirtyWallets ?? Set(self.cardStickersByWallet.filter { !$0.value.isEmpty }.keys)
-        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]"""
-        new_tail = """        self.cardStickersByWallet = (payload.cardStickersByWallet ?? [:]).mapValues(WalletContext.CardSticker.validated)
-        self.cardStickerDirtyWallets = payload.cardStickerDirtyWallets ?? Set(self.cardStickersByWallet.filter { !$0.value.isEmpty }.keys)
-        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
-        self.schemaVersion = decodedSchemaVersion
-
-        // WipoGram: reset only the selected Money-card backdrop. Preserve all NFT stickers and geometry.
-        // Keep wallet address, balance, rates, transactions, pending transfers, collectibles and TON Connect.
-        if decodedSchemaVersion < Self.currentSchemaVersion {
+        old_decode = """        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]"""
+        new_decode = """        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
+        self.cardAppearanceVersion = payload.cardAppearanceVersion ?? 0
+        if self.cardAppearanceVersion < 1 {
+            // WipoGram: reset only selected Money-card background once. Keep sticker positions and NFT ownership.
             self.cardStickersByWallet = self.cardStickersByWallet.mapValues { stickers in
                 stickers.map { $0.withStyle(nil) }
             }
             self.cardStickerDirtyWallets.removeAll()
             self.serverCardsByWallet.removeAll()
-            self.schemaVersion = Self.currentSchemaVersion
+            self.cardAppearanceVersion = 1
         }"""
-        source = replace_once(source, old_tail, new_tail, "сброс только локального оформления Money-карты")
+        source = replace_once(source, old_decode, new_decode, "одноразовый сброс только фона в декодере")
+        source = replace_once(
+            source,
+            "        var serverCardsByWallet: [String: WalletCard]?\n    }",
+            "        var serverCardsByWallet: [String: WalletCard]?\n        var cardAppearanceVersion: Int32?\n    }",
+            "поле версии оформления в payload"
+        )
+        source = replace_once(
+            source,
+            "    var serverCardsByWallet: [String: WalletCard] = [:]\n",
+            "    var serverCardsByWallet: [String: WalletCard] = [:]\n    var cardAppearanceVersion: Int32 = 1 // " + marker + "\n",
+            "версия одноразового сброса фона"
+        )
+        source = replace_once(
+            source,
+            "            serverCardsByWallet: self.serverCardsByWallet\n        )",
+            "            serverCardsByWallet: self.serverCardsByWallet,\n            cardAppearanceVersion: self.cardAppearanceVersion\n        )",
+            "сохранение версии одноразового сброса"
+        )
         open(path, "w", encoding="utf-8").write(source)
-    print("wallet_card: локальный кэш оформления сбрасывается без удаления данных кошелька")
+    if marker not in source or "static let currentSchemaVersion: Int32 = 2" in source:
+        die("iOS Money: миграция не должна менять общую схему кошелька")
+    print("wallet_card: сброс выбранного фона выполняется один раз; общий кэш кошелька не инвалидируется")
 
 def patch_stored_state_test(root):
     path = os.path.join(root, STORED_TESTS)
@@ -131,7 +133,8 @@ def patch_stored_state_test(root):
         let sticker = self.sticker("still-owned").withStyle(style)
         let serverSticker = WalletCard.Sticker(coordinates: sticker.serverSticker.coordinates, nft: nft)
         var stored = WalletStoredState()
-        stored.schemaVersion = 1
+        stored.schemaVersion = WalletStoredState.currentSchemaVersion
+        stored.cardAppearanceVersion = 0
         stored.walletAddress = "wallet-a"
         stored.balance = 9988
         stored.pendingTransfers = [pending]
@@ -143,6 +146,7 @@ def patch_stored_state_test(root):
 
         let restored = try JSONDecoder().decode(WalletStoredState.self, from: JSONEncoder().encode(stored))
         XCTAssertEqual(restored.schemaVersion, WalletStoredState.currentSchemaVersion)
+        XCTAssertEqual(restored.cardAppearanceVersion, 1)
         let retained = try XCTUnwrap(restored.cardStickersByWallet["wallet-a"])
         XCTAssertEqual(retained.count, 1)
         XCTAssertEqual(retained[0].gift.address, "still-owned")
@@ -163,7 +167,7 @@ def patch_stored_state_test(root):
 """
         source = replace_once(source, anchor, test + anchor, "тест безопасного сброса")
         open(path, "w", encoding="utf-8").write(source)
-    print("wallet_card: тест проверяет, что баланс/NFT/переводы переживают сброс оформления")
+    print("wallet_card: тест проверяет сохранность раскладки NFT, баланса и переводов при сбросе фона")
 
 def main():
     root = os.getcwd()
