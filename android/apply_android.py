@@ -347,35 +347,39 @@ def patch_verification_bar():
 
 
 def patch_wallet_card():
-    # карта в Money: до 5 NFT, «Сменить цвет» (цвет + узор карты) от любого NFT-подарка
+    # WipoGram: preserve Telegram's native NFT card editor and persisted server card state.
+    # Limit new placements to five; allow any valid collectible gift to supply card style.
     p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
     if not os.path.isfile(os.path.join(ROOT, p)):
-        print("карта Money: нет в этой версии — пропускаю")
-        return
+        die("WalletGiftStickers.java отсутствует — NFT-карта не может быть пропущена")
     s = read(p)
     if "WipoGram: card colour" in s:
+        if "MAX_CARD_STICKERS = 5" not in s:
+            die("WalletGiftStickers: маркер есть, но лимит не равен 5")
+        print("карта Money: патч уже применён")
         return
-    edits = [
-        ("    private static final int MAX_CARD_STICKERS = 10;", "    private static final int MAX_CARD_STICKERS = 5; // WipoGram"),
-        ("    public static boolean isCardBgGift(int currentAccount, String slug) {
+    old_limit = "    private static final int MAX_CARD_STICKERS = 10;"
+    if s.count(old_limit) != 1:
+        die("WalletGiftStickers: лимит найден %d раз" % s.count(old_limit))
+    old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         final int dash = slug.lastIndexOf('-');
         final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
         return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
-    }",
-         "    public static boolean isCardBgGift(int currentAccount, String slug) {
+    }"""
+    new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         return true; // WipoGram: card colour from any collectible gift
-    }"),
-    ]
-    for old, new in edits:
-        if s.count(old) != 1:
-            die("WalletGiftStickers: шаблон найден %d раз: %s" % (s.count(old), old.strip()[:50]))
-        s = s.replace(old, new)
+    }"""
+    if s.count(old_method) != 1:
+        die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
+    s = s.replace(old_limit, "    private static final int MAX_CARD_STICKERS = 5; // WipoGram")
+    s = s.replace(old_method, new_method)
     write(p, s)
     print("карта Money: до 5 NFT, цвет от любого NFT")
 
 
+if __name__ == "__main__":
 def patch_channel_reactions():
     # премиум-реакции (кастомные эмодзи) на постах каналов — как в группах
     p = "TMessagesProj/src/main/java/org/telegram/ui/Components/ReactionsContainerLayout.java"
