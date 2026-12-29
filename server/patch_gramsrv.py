@@ -452,35 +452,49 @@ ON CONFLICT (user_id) DO UPDATE SET stickers=EXCLUDED.stickers, bg_unique_id=EXC
 wp = os.path.join(root, "internal/rpc/wipo_wallet_card.go")
 if not os.path.exists(wp):
     open(wp, "w", encoding="utf-8").write(WIPO_WALLET_CARD_GO)
-    gp = os.path.join(root, "internal/rpc/widgets.go")
-    g = open(gp, encoding="utf-8").read()
-    old = "	return tg.WalletCard{Address: link.Address, Balance: balance}, true"
+
+# Apply each integration independently. This remains safe on reruns and can
+# recover from an earlier interrupted patch after the helper file was written.
+gp = os.path.join(root, "internal/rpc/widgets.go")
+g = open(gp, encoding="utf-8").read()
+wallet_card_return = "return r.wipoFillCard(ctx, userID, tg.WalletCard{Address: link.Address, Balance: balance}), true"
+if wallet_card_return not in g:
+    old = "\treturn tg.WalletCard{Address: link.Address, Balance: balance}, true"
     if g.count(old) != 1:
         die("widgets.go: не нашёл карту кошелька")
-    g = g.replace(old, "	return r.wipoFillCard(ctx, userID, tg.WalletCard{Address: link.Address, Balance: balance}), true")
+    g = g.replace(old, "\t" + wallet_card_return)
     open(gp, "w", encoding="utf-8").write(g)
-    tp = os.path.join(root, "internal/rpc/wallet_longtail.go")
-    t = open(tp, encoding="utf-8").read()
-    old = "		return &tg.WalletCard{Address: link.Address, Balance: balance}, nil\n	})"
+
+tp = os.path.join(root, "internal/rpc/wallet_longtail.go")
+t = open(tp, encoding="utf-8").read()
+wallet_card_save = "return r.wipoSetCardStickers(ctx, uid, req, tg.WalletCard{Address: link.Address, Balance: balance})"
+if wallet_card_save not in t:
+    old = "\t\treturn &tg.WalletCard{Address: link.Address, Balance: balance}, nil\n\t})"
     if t.count(old) != 1:
         die("wallet_longtail.go: не нашёл setCardStickers")
-    t = t.replace(old, "		return r.wipoSetCardStickers(ctx, uid, req, tg.WalletCard{Address: link.Address, Balance: balance})\n	})")
+    t = t.replace(old, "\t\t" + wallet_card_save + "\n\t})")
     open(tp, "w", encoding="utf-8").write(t)
-    np_ = os.path.join(root, "internal/rpc/wallet_nfts.go")
-    nn = open(np_, encoding="utf-8").read()
-    old = """	nftService, ok := r.deps.Wallet.(WalletNFTService)"""
+
+np_ = os.path.join(root, "internal/rpc/wallet_nfts.go")
+nn = open(np_, encoding="utf-8").read()
+wallet_nft_marker = "r.wipoWalletNfts(ctx, uid, link.Address)"
+if wallet_nft_marker not in nn:
+    old = "\t nftService, ok := r.deps.Wallet.(WalletNFTService)"
+    if old not in nn:
+        old = "\tnftService, ok := r.deps.Wallet.(WalletNFTService)"
     if nn.count(old) != 1:
         die("wallet_nfts.go: не нашёл getNfts")
-    nn = nn.replace(old, """	if req.Offset == "" && r.deps.Wallet != nil {
-		if link, _, linked, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && linked {
-			if items := r.wipoWalletNfts(ctx, uid, link.Address); len(items) > 0 {
-				return &tg.WalletNftItems{Items: items}, nil
-			}
-		}
-	}
+    nn = nn.replace(old, """\tif req.Offset == "" && r.deps.Wallet != nil {
+\t\tif link, _, linked, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && linked {
+\t\t\tif items := r.wipoWalletNfts(ctx, uid, link.Address); len(items) > 0 {
+\t\t\t\treturn &tg.WalletNftItems{Items: items}, nil
+\t\t\t}
+\t\t}
+\t}
 """ + old)
     open(np_, "w", encoding="utf-8").write(nn)
-    print("карта Money: NFT-наклейки и цвет по NFT")
+
+print("карта Money: 10 NFT, инвентарь, сохранение и фон доступны")
 
 # 9. «Мои звёзды»: история трат, пополнений, подарков и т.д. сразу на экране (и для GRAM)
 pp = os.path.join(root, "internal/rpc/payments.go")
