@@ -18,7 +18,7 @@ jobs:
 
     steps:
       # Код Telegram берём из официального репозитория на закреплённом коммите.
-      # 13.5 рассчитан на Xcode 27.1; скрипт xcode26_compat.py адаптирует необязательные API под Xcode 26.x.
+      # Telegram-iOS 13.5 собираем штатным Xcode 27.1 из runner image xcode-27.
       - name: Checkout Telegram-iOS
         uses: actions/checkout@v4
         with:
