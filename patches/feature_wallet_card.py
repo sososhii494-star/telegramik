@@ -120,9 +120,11 @@ def patch_ios_server_managed_wallet(root):
         if needsTransition {
             self.activationTask?.cancel()
             self.activationTask = nil
-            let revision = self.serverStateMutationRevision
-            Task { [runtime = self.runtime] in
-                await runtime.invalidateServerWalletIdentity(revision: revision)
+        }
+        let revision = self.serverStateMutationRevision
+        Task { [runtime = self.runtime] in
+            await runtime.invalidateServerWalletIdentity(revision: revision)
+            if needsTransition {
                 await runtime.deactivateClientForServerManagedWallet(revision: revision)
             }
         }
@@ -260,10 +262,10 @@ def patch_ios_server_managed_wallet(root):
         anchor = """    func shutdown() async {
         do {"""
         method = """    func deactivateClientForServerManagedWallet(revision: UInt64) async {
-        guard self.serverStateRevision == revision else { return }
+        guard self.serverWalletIdentity == nil, self.serverStateRevision >= revision else { return }
         do {
             try await self.withFfi {
-                guard self.serverStateRevision == revision else { return }
+                guard self.serverWalletIdentity == nil, self.serverStateRevision >= revision else { return }
                 try await self.shutdownClient()
             }
         } catch {
