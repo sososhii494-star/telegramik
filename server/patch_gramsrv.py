@@ -503,7 +503,11 @@ if wallet_nft_marker not in nn:
         die("wallet_nfts.go: не нашёл getNfts")
     nn = nn.replace(old, """\tif req.Offset == "" && r.deps.Wallet != nil {
 \t\tif link, _, linked, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && linked {
-\t\t\tif items := r.wipoWalletNfts(ctx, uid, link.Address); len(items) > 0 {
+\t\t\titems, nftErr := r.wipoWalletNfts(ctx, uid, link.Address)
+\t\t\tif nftErr != nil {
+\t\t\t\treturn nil, internalErr()
+\t\t\t}
+\t\t\tif len(items) > 0 {
 \t\t\t\treturn &tg.WalletNftItems{Items: items}, nil
 \t\t\t}
 \t\t}
