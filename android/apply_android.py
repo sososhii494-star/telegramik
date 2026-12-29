@@ -347,20 +347,18 @@ def patch_verification_bar():
 
 
 def patch_wallet_card():
-    # WipoGram: preserve Telegram's native NFT card editor and persisted server card state.
-    # Limit new placements to five; allow any valid collectible gift to supply card style.
+    # Keep Telegram's native 10-sticker capacity and persistence; only allow
+    # every valid collectible gift to supply the card background/pattern.
     p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
     if not os.path.isfile(os.path.join(ROOT, p)):
         die("WalletGiftStickers.java отсутствует — NFT-карта не может быть пропущена")
     s = read(p)
-    if "WipoGram: card colour" in s:
-        if "MAX_CARD_STICKERS = 5" not in s:
-            die("WalletGiftStickers: маркер есть, но лимит не равен 5")
-        print("карта Money: патч уже применён")
+    marker = "WipoGram: card colour from any collectible gift"
+    if marker in s:
+        if "MAX_CARD_STICKERS = 10" not in s:
+            die("WalletGiftStickers: штатный лимит 10 NFT не найден")
+        print("карта Money: патч уже применён; лимит Telegram сохранён")
         return
-    old_limit = "    private static final int MAX_CARD_STICKERS = 10;"
-    if s.count(old_limit) != 1:
-        die("WalletGiftStickers: лимит найден %d раз" % s.count(old_limit))
     old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         final int dash = slug.lastIndexOf('-');
@@ -371,12 +369,13 @@ def patch_wallet_card():
         if (TextUtils.isEmpty(slug)) return false;
         return true; // WipoGram: card colour from any collectible gift
     }"""
+    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
+        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
     if s.count(old_method) != 1:
         die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
-    s = s.replace(old_limit, "    private static final int MAX_CARD_STICKERS = 5; // WipoGram")
     s = s.replace(old_method, new_method)
     write(p, s)
-    print("карта Money: до 5 NFT, цвет от любого NFT")
+    print("карта Money: цвет/узор от любого NFT; штатный лимит 10 NFT сохранён")
 
 
 def patch_channel_reactions():
