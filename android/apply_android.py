@@ -444,6 +444,115 @@ def patch_wallet_engine_crash():
 
 
 
+
+def patch_wallet_server_balance():
+    # The server is the authority for address/balance. A local TON engine and
+    # local seed storage are intentionally absent in WipoGram; do not make
+    # rendering of Money or loading the user's NFT inventory depend on them.
+    gp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/GramWallet.java"
+    g = read(gp)
+    ready_marker = "WipoGram: server wallet state is enough for Money"
+    if ready_marker not in g:
+        old = """    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }"""
+        new = """    // WipoGram: server wallet state is enough to display Money and load its NFT inventory.
+    public boolean hasServerState() {
+        return state instanceof TL_wallet.TL_walletState;
+    }
+
+    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }"""
+        if g.count(old) != 1:
+            die("GramWallet: не найден метод isReady() для разделения серверного состояния и TON-движка")
+        g = g.replace(old, new)
+        # Keep the marker next to the new method so re-running the patch is safe.
+        g = g.replace("public boolean hasServerState() {",
+                      "public boolean hasServerState() { // " + ready_marker)
+        write(gp, g)
+
+    wp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletActivity.java"
+    w = read(wp)
+    update_marker = "WipoGram: Money balance and NFT inventory use server wallet state"
+    if update_marker not in w:
+        old_update = """    private void update() {
+        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        updateWalletTopPanel();
+        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+        if (!wallet.isReady()) {
+            balanceView.setText(loading(0));
+            usdBalanceView.setText(loading(1));
+            return;
+        }
+
+        updateBalance(wallet.getBalance());
+        GramWalletStaking.getInstance(currentAccount).load(false);
+        updateStaking();
+        if (nftsList != null && !nftsList.isLoaded() && !nftsList.isLoading() && nftsList.getError() == null) {
+            nftsList.load();
+        }
+
+        final String address = wallet.getAddress();
+        if (!TextUtils.isEmpty(address)) {
+            card.setCardNumber(formatAddress(address.toUpperCase()));
+        }
+    }"""
+        new_update = """    private void update() {
+        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        updateWalletTopPanel();
+        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+
+        // The balance and NFT inventory come from gramsrv. They must not wait
+        // for the optional local TON engine/seed phrase, which WipoGram disables.
+        if (!wallet.hasServerState()) {
+            balanceView.setText(loading(0));
+            usdBalanceView.setText(loading(1));
+            return;
+        }
+        updateBalance(wallet.getBalance());
+        final String address = wallet.getAddress();
+        if (!TextUtils.isEmpty(address)) {
+            card.setCardNumber(formatAddress(address.toUpperCase()));
+        }
+        if (nftsList != null && !nftsList.isLoaded() && !nftsList.isLoading() && nftsList.getError() == null) {
+            nftsList.load();
+        }
+
+        // Staking/engine actions remain gated by the full local-wallet readiness.
+        if (!wallet.isReady()) {
+            return;
+        }
+        GramWalletStaking.getInstance(currentAccount).load(false);
+        updateStaking();
+    }"""
+        if w.count(old_update) != 1:
+            die("WalletActivity: блок update() не совпал с закреплённой версией Android")
+        w = w.replace(old_update, new_update)
+        write(wp, w)
+
+    cp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletCardComponent.java"
+    c = read(cp)
+    card_marker = "WipoGram: card balance follows server wallet state"
+    if card_marker not in c:
+        old = """        if (currentWallet.isReady()) {
+            setWalletBalance(currentWallet, currentWallet.getBalance());
+        }"""
+        new = """        if (currentWallet.hasServerState()) { // WipoGram: card balance follows server wallet state
+            setWalletBalance(currentWallet, currentWallet.getBalance());
+        }"""
+        if c.count(old) != 1:
+            die("WalletCardComponent: не найден вызов isReady() для баланса карты")
+        c = c.replace(old, new)
+        write(cp, c)
+
+    # Guard against accidental regression: the Money screen must keep native
+    # transaction/staking controls behind isReady(), not globally enable them.
+    if "if (!wallet.hasServerState())" not in w or "if (!wallet.isReady())" not in w:
+        die("WalletActivity: не удалось проверить серверный баланс и изолировать TON-функции")
+    print("Money Android: баланс сервера и NFT инвентарь не зависят от локального TON-движка")
+
+
 def patch_profile_gift_orbit():
     # Keep pinned collectibles visible in front of the avatar and clear of the name.
     # Preserve the horizontal orbit and perspective; flatten only its vertical axis.
@@ -544,6 +653,7 @@ if __name__ == "__main__":
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
+    patch_wallet_server_balance()
     patch_profile_gift_orbit()
     patch_ads_close()
     import subprocess
