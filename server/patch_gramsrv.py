@@ -59,11 +59,6 @@ p = os.path.join(root, "internal/rpc/users.go")
 s = open(p, encoding="utf-8").read()
 
 
-def die(msg):
-    print("ОШИБКА patch_gramsrv:", msg)
-    sys.exit(1)
-
-
 # UserFull keeps its shared projection cache. The wallet card is a live overlay,
 # refreshed in both cache-hit and cache-miss responses so the balance never waits
 # for the 30-minute profile cache to expire.
