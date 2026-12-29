@@ -52,6 +52,33 @@ def patch_colour_menu(root):
     if marker not in source:
         die("не удалось убрать зависимость меню Money от patternImage")
 
+
+def patch_colour_availability(root):
+    path = os.path.join(root, COORDINATOR)
+    source = open(path, encoding="utf-8").read()
+    marker = "WipoGram: any NFT backdrop can style Money card"
+    if marker not in source:
+        old = """        let configuration = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+        guard configuration.cardBackgroundGiftCollections != nil else { return .unavailable }
+        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted"""
+        new = """        let configuration = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+        let _ = configuration // WipoGram: any NFT backdrop can style Money card
+        guard gift.nft?.gift?.attributes.contains(where: {
+            if case .backdrop = $0 { return true }
+            return false
+        }) == true else { return .unavailable }
+        return .allowed"""
+        source = replace_once(source, old, new, "проверка атрибута NFT для цвета Money-карты")
+
+    old_menu = "canStyle: styleAvailability == .allowed && media?.style != nil && media?.patternImage != nil,"
+    new_menu = "canStyle: styleAvailability == .allowed && media?.style != nil,"
+    if old_menu in source:
+        source = replace_once(source, old_menu, new_menu, "состояние меню смены цвета")
+    open(path, "w", encoding="utf-8").write(source)
+    if marker not in source or "media?.patternImage != nil" in source:
+        die("iOS Money: ограничение по списку коллекций/картинке узора осталось")
+    print("wallet_card: пункт цвета доступен для NFT с backdrop, не ждёт patternImage")
+
 def patch_stored_state(root):
     path = os.path.join(root, STORED_STATE)
     if not os.path.isfile(path):
@@ -137,6 +164,7 @@ def main():
     root = os.getcwd()
     patch_coordinator(root)
     patch_colour_menu(root)
+    patch_colour_availability(root)
     patch_stored_state(root)
     patch_stored_state_test(root)
 
