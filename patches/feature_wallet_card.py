@@ -27,17 +27,9 @@ def patch_coordinator(root):
     if not os.path.isfile(path):
         die("нет " + COORDINATOR)
     source = open(path, encoding="utf-8").read()
-    marker = "WipoGram: card colour from any collectible gift"
-    if marker not in source:
-        old = """        guard configuration.cardBackgroundGiftCollections != nil else { return .unavailable }
-        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted"""
-        new = """        let _ = configuration
-        return .allowed // WipoGram: card colour from any collectible gift"""
-        source = replace_once(source, old, new, "доступность цвета Money-карты")
-        open(path, "w", encoding="utf-8").write(source)
     if "static let maxStickers = 10" not in source:
         die("не найден штатный лимит до 10 NFT")
-    print("wallet_card: любой принадлежащий пользователю NFT может задавать цвет; лимит 10 сохранён")
+    print("wallet_card: проверка координатора и штатного лимита 10 NFT")
 
 
 def patch_colour_menu(root):
@@ -59,17 +51,17 @@ def patch_colour_availability(root):
     source = open(path, encoding="utf-8").read()
     marker = "WipoGram: any NFT backdrop can style Money card"
     if marker not in source:
-        old = """        let configuration = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+        old = """    fileprivate func styleAvailability(_ gift: WalletContext.Collectible) -> StyleAvailability {
+        guard let context = self.context else { return .unavailable }
+        let configuration = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
         guard configuration.cardBackgroundGiftCollections != nil else { return .unavailable }
-        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted"""
-        new = """        let configuration = WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
-        let _ = configuration // WipoGram: any NFT backdrop can style Money card
-        guard gift.nft?.gift?.attributes.contains(where: {
-            if case .backdrop = $0 { return true }
-            return false
-        }) == true else { return .unavailable }
-        return .allowed"""
-        source = replace_once(source, old, new, "проверка атрибута NFT для цвета Money-карты")
+        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted
+    }"""
+        new = """    fileprivate func styleAvailability(_ gift: WalletContext.Collectible) -> StyleAvailability {
+        guard gift.kind == .gift else { return .unavailable }
+        return .allowed // WipoGram: any NFT gift may style Money when its media has backdrop attributes
+    }"""
+        source = replace_once(source, old, new, "проверка доступности цвета Money-карты")
 
     old_menu = "canStyle: styleAvailability == .allowed && media?.style != nil && media?.patternImage != nil,"
     new_menu = "canStyle: styleAvailability == .allowed && media?.style != nil,"
@@ -78,7 +70,7 @@ def patch_colour_availability(root):
     open(path, "w", encoding="utf-8").write(source)
     if marker not in source or "media?.patternImage != nil" in source:
         die("iOS Money: ограничение по списку коллекций/картинке узора осталось")
-    print("wallet_card: пункт цвета доступен для NFT с backdrop, не ждёт patternImage")
+    print("wallet_card: цвет доступен для NFT-подарков, не ждёт patternImage")
 
 def patch_stored_state(root):
     path = os.path.join(root, STORED_STATE)
