@@ -190,16 +190,26 @@ def patch_ios_server_managed_wallet(root):
         source = replace_once(source, "    func applyServerWalletState(\n", helper + "    func applyServerWalletState(\n",
             "вставка безопасного серверного режима Money")
         old_branch = """        self.serverStateMutationRevision &+= 1
-        if case let .ready(_, _, _, address, publicKey, _) = value {"""
+        self.serverStateNeedsActivation = self.serverStateNeedsActivation || forceActivation
+        if self.currentState.activeOperation?.defersServerWalletState == true {"""
+        # The base method defers server state while import/recovery operations are active.
+        # Insert the server-managed path only after that deferral has completed.
         new_branch = """        self.serverStateMutationRevision &+= 1
+        self.serverStateNeedsActivation = self.serverStateNeedsActivation || forceActivation
+        if self.currentState.activeOperation?.defersServerWalletState == true {"""
+        if old_branch not in source:
+            die("applyServerWalletState: не найден блок отложенной операции")
+        old_insert = """        self.deferredServerWalletState = nil
+        self.serverStateRetryTask?.cancel()"""
+        new_insert = """        self.deferredServerWalletState = nil
         if case let .ready(_, _, _, address, publicKey, serverBalance) = value, publicKey.isEmpty {
             // WipoGram: server-managed Money wallet without native engine
             self.applyServerManagedWalletState(value, address: address, serverBalance: serverBalance,
                 balanceOverlayRevision: balanceOverlayRevision)
             return
         }
-        if case let .ready(_, _, _, address, publicKey, _) = value {"""
-        source = replace_once(source, old_branch, new_branch, "перехват состояния кошелька без локального ключа")
+        self.serverStateRetryTask?.cancel()"""
+        source = replace_once(source, old_insert, new_insert, "вставка серверного режима после defersServerWalletState")
         open(path, "w", encoding="utf-8").write(source)
 
     # A getState() poll must not try to reconcile a zero-length server-managed
