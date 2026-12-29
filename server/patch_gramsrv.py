@@ -12,6 +12,34 @@ import os
 import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
+
+# Durable schema for the user-owned Money card layout. The down migration is
+# deliberately data-preserving: rolling the application back must not delete
+# users' NFT placements/background selections.
+migration_dir = os.path.join(root, "deploy/migrations")
+os.makedirs(migration_dir, exist_ok=True)
+migration_files = {
+    "20261229010000_wipo_wallet_cards.up.sql": """CREATE TABLE IF NOT EXISTS wipo_wallet_cards (
+    user_id bigint PRIMARY KEY,
+    stickers jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(stickers) = 'array'),
+    bg_unique_id bigint NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+""",
+    "20261229010000_wipo_wallet_cards.down.sql": """-- Intentionally retain the WipoGram Money card table and user data on rollback.
+SELECT 1;
+""",
+}
+for filename, content in migration_files.items():
+    migration_path = os.path.join(migration_dir, filename)
+    if os.path.exists(migration_path):
+        existing = open(migration_path, encoding="utf-8").read()
+        if existing != content:
+            die("migration %s уже существует с другим содержимым" % filename)
+    else:
+        with open(migration_path, "w", encoding="utf-8") as migration_file:
+            migration_file.write(content)
+
 p = os.path.join(root, "internal/rpc/users.go")
 s = open(p, encoding="utf-8").read()
 
@@ -296,13 +324,11 @@ func wipoCardDB() *pgxpool.Pool {
 	if err != nil {
 		return nil
 	}
-	initCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := pool.Exec(initCtx, `CREATE TABLE IF NOT EXISTS wipo_wallet_cards (
-user_id bigint PRIMARY KEY,
-stickers jsonb NOT NULL DEFAULT '[]'::jsonb,
-bg_unique_id bigint NOT NULL DEFAULT 0,
-updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+	// The schema is installed by the normal embedded gramsrv migration runner;
+	// the API's runtime database role does not need CREATE TABLE privileges.
+	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
 		return nil
 	}
@@ -915,7 +941,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-29c"
+WIPO_PATCH_VERSION = "2026-12-29d"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
