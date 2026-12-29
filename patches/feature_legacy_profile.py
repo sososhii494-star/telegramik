@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""WipoGram: переключатель «Старый вид профиля» в Настройки -> Оформление -> Другое.
+"""WipoGram: новый профиль включён по умолчанию; переключатель «Старый вид профиля»
+доступен в Настройки -> Оформление -> Другое.
 
-Telegram 13.3+ открывает все профили (свой, чужие, каналы, боты) новым экраном (Profile v2).
-Старый экран в коде остался: Telegram включает его с сервера ключом
-ios_killswitch_disable_profile_v2. Здесь то же самое, но выбирает каждый сам у себя:
-переключатель пишет флаг в UserDefaults, а открытие профиля его читает.
-Запускается из корня Telegram-iOS. Если в этой версии Telegram нет Profile v2 — ничего не делает.
+Совместимо с прежним маршрутом Profile v2 и с Telegram-iOS 13.5, где профиль
+переключается через profileScreenRoute(). Серверный killswitch Telegram сохраняется.
+Запускается из корня Telegram-iOS.
 """
 import os
 import sys
@@ -22,42 +21,75 @@ def die(msg):
 
 
 def rep(s, old, new, what):
-    if s.count(old) != 1:
-        die("%s: шаблон найден %d раз (исходники Telegram изменились)" % (what, s.count(old)))
+    n = s.count(old)
+    if n != 1:
+        die("%s: шаблон найден %d раз (исходники Telegram изменились)" % (what, n))
     return s.replace(old, new)
 
 
-def main():
-    shared_p = os.path.join(ROOT, SHARED)
-    theme_p = os.path.join(ROOT, THEME)
-    if not os.path.isfile(shared_p) or "func profileV2IsSwitchedOff(" not in open(shared_p, encoding="utf-8").read():
-        print("legacy_profile: в этой версии Telegram нет нового профиля — пропуск")
+def patch_shared():
+    p = os.path.join(ROOT, SHARED)
+    if not os.path.isfile(p):
+        die("нет " + SHARED)
+    s = open(p, encoding="utf-8").read()
+    if KEY in s:
+        print("legacy_profile: маршрут уже обновлён")
         return
-    s = open(shared_p, encoding="utf-8").read()
-    if KEY not in s:
-        s = rep(s, """private func profileV2IsSwitchedOff(context: AccountContext) -> Bool {
-    return ProfileV2Killswitch.isActive(""", """private func profileV2IsSwitchedOff(context: AccountContext) -> Bool {
-    // WipoGram: «Старый вид профиля» в Оформлении
+
+    modern = "private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {"
+    if modern in s:
+        old = """private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {
+    let appConfigurationValue: (String) -> Any? = { key in
+        return context.getAppConfigValue(key)
+    }
+    if ProfileV2Killswitch.opensProfileV2(debugFlag: context.sharedContext.immediateExperimentalUISettings.profileV2, botHasProfileWidget: false, appConfigurationValue: appConfigurationValue) {"""
+        new = """private func profileScreenRoute(context: AccountContext, peer: EnginePeer) -> ProfileScreenRoute {
+    // WipoGram: new Profile v2 is the default; the appearance setting opts into the classic screen.
+    if UserDefaults.standard.bool(forKey: "%s") {
+        return .today
+    }
+    let appConfigurationValue: (String) -> Any? = { key in
+        return context.getAppConfigValue(key)
+    }
+    if ProfileV2Killswitch.opensProfileV2(debugFlag: true, botHasProfileWidget: false, appConfigurationValue: appConfigurationValue) {""" % KEY
+        s = rep(s, old, new, "SharedAccountContext profileScreenRoute")
+    elif "func profileV2IsSwitchedOff(context: AccountContext) -> Bool" in s:
+        old = """private func profileV2IsSwitchedOff(context: AccountContext) -> Bool {
+    return ProfileV2Killswitch.isActive("""
+        new = """private func profileV2IsSwitchedOff(context: AccountContext) -> Bool {
+    // WipoGram: «Старый вид профиля» в Оформлении.
     if UserDefaults.standard.bool(forKey: "%s") {
         return true
     }
-    return ProfileV2Killswitch.isActive(""" % KEY, "SharedAccountContext")
-        open(shared_p, "w", encoding="utf-8").write(s)
+    return ProfileV2Killswitch.isActive(""" % KEY
+        s = rep(s, old, new, "SharedAccountContext legacy route")
+    else:
+        die("не найден известный маршрут Profile v2 — сборку останавливаю, чтобы не потерять новый профиль")
+    open(p, "w", encoding="utf-8").write(s)
+    print("legacy_profile: новый профиль включён, старый доступен переключателем")
 
-    t = open(theme_p, encoding="utf-8").read()
-    if KEY not in t:
-        t = rep(t, "    case showNextMediaOnTapInfo(PresentationTheme, String)\n",
-                "    case showNextMediaOnTapInfo(PresentationTheme, String)\n"
-                "    case wipoLegacyProfile(PresentationTheme, String, Bool)\n"
-                "    case wipoLegacyProfileInfo(PresentationTheme, String)\n", "enum")
-        t = rep(t, "case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo:",
-                "case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo, .wipoLegacyProfile, .wipoLegacyProfileInfo:",
-                "section")
-        t = rep(t, "        case .showNextMediaOnTapInfo:\n            return 18\n",
-                "        case .showNextMediaOnTapInfo:\n            return 18\n"
-                "        case .wipoLegacyProfile:\n            return 19\n"
-                "        case .wipoLegacyProfileInfo:\n            return 20\n", "stableId")
-        t = rep(t, """            case let .showNextMediaOnTapInfo(lhsTheme, lhsText):
+
+def patch_theme():
+    p = os.path.join(ROOT, THEME)
+    if not os.path.isfile(p):
+        die("нет " + THEME)
+    t = open(p, encoding="utf-8").read()
+    if KEY in t:
+        print("legacy_profile: переключатель оформления уже добавлен")
+        return
+
+    t = rep(t, "    case showNextMediaOnTapInfo(PresentationTheme, String)\\n",
+            "    case showNextMediaOnTapInfo(PresentationTheme, String)\\n"
+            "    case wipoLegacyProfile(PresentationTheme, String, Bool)\\n"
+            "    case wipoLegacyProfileInfo(PresentationTheme, String)\\n", "enum")
+    t = rep(t, "case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo:",
+            "case .otherHeader, .sendWithCmdEnter, .showNextMediaOnTap, .showNextMediaOnTapInfo, .wipoLegacyProfile, .wipoLegacyProfileInfo:",
+            "section")
+    t = rep(t, "        case .showNextMediaOnTapInfo:\\n            return 18\\n",
+            "        case .showNextMediaOnTapInfo:\\n            return 18\\n"
+            "        case .wipoLegacyProfile:\\n            return 19\\n"
+            "        case .wipoLegacyProfileInfo:\\n            return 20\\n", "stableId")
+    t = rep(t, """            case let .showNextMediaOnTapInfo(lhsTheme, lhsText):
                 if case let .showNextMediaOnTapInfo(rhsTheme, rhsText) = rhs, lhsTheme === rhsTheme, lhsText == rhsText {
                     return true
                 } else {
@@ -81,8 +113,8 @@ def main():
                 } else {
                     return false
                 }
-""", "==")
-        t = rep(t, """            case let .showNextMediaOnTapInfo(_, text):
+""", "equality")
+    t = rep(t, """            case let .showNextMediaOnTapInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
 """, """            case let .showNextMediaOnTapInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
@@ -93,15 +125,20 @@ def main():
             case let .wipoLegacyProfileInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
 """ % KEY, "item")
-        t = rep(t, "    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n",
-                "    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\n"
-                "    // WipoGram: старый вид профиля\n"
-                "    let wipoRu = strings.baseLanguageCode == \"ru\"\n"
-                "    entries.append(.wipoLegacyProfile(presentationData.theme, wipoRu ? \"Старый вид профиля\" : \"Classic Profile\", UserDefaults.standard.bool(forKey: \"%s\")))\n"
-                "    entries.append(.wipoLegacyProfileInfo(presentationData.theme, wipoRu ? \"Профили людей, каналов и ботов открываются в прежнем оформлении. Действует со следующего открытия профиля.\" : \"Profiles of people, channels and bots open in the previous design. Applies the next time a profile is opened.\"))\n" % KEY,
-                "entries")
-        open(theme_p, "w", encoding="utf-8").write(t)
-    print("legacy_profile: переключатель «Старый вид профиля» добавлен в Оформление")
+    t = rep(t, "    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\\n",
+            "    entries.append(.showNextMediaOnTapInfo(presentationData.theme, strings.Appearance_ShowNextMediaOnTapInfo))\\n"
+            "    // WipoGram: классический профиль по выбору пользователя\\n"
+            "    let wipoRu = strings.baseLanguageCode == \\"ru\\"\\n"
+            "    entries.append(.wipoLegacyProfile(presentationData.theme, wipoRu ? \\"Старый вид профиля\\" : \\"Classic Profile\\", UserDefaults.standard.bool(forKey: \\"%s\\")))\\n"
+            "    entries.append(.wipoLegacyProfileInfo(presentationData.theme, wipoRu ? \\"Профили людей, каналов и ботов открываются в прежнем оформлении. Действует со следующего открытия профиля.\\" : \\"Profiles of people, channels and bots open in the previous design. Applies the next time a profile is opened.\\"))\\n" % KEY,
+            "entries")
+    open(p, "w", encoding="utf-8").write(t)
+    print("legacy_profile: переключатель добавлен в Настройки -> Оформление")
+
+
+def main():
+    patch_shared()
+    patch_theme()
 
 
 if __name__ == "__main__":
