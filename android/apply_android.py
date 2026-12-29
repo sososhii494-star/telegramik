@@ -379,7 +379,6 @@ def patch_wallet_card():
     print("карта Money: до 5 NFT, цвет от любого NFT")
 
 
-if __name__ == "__main__":
 def patch_channel_reactions():
     # премиум-реакции (кастомные эмодзи) на постах каналов — как в группах
     p = "TMessagesProj/src/main/java/org/telegram/ui/Components/ReactionsContainerLayout.java"
