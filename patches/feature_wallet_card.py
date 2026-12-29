@@ -59,7 +59,7 @@ def patch_colour_availability(root):
     }"""
         new = """    fileprivate func styleAvailability(_ gift: WalletContext.Collectible) -> StyleAvailability {
         guard gift.kind == .gift else { return .unavailable }
-        return .allowed // WipoGram: any NFT gift may style Money when its media has backdrop attributes
+        return .allowed // WipoGram: any NFT backdrop can style Money card
     }"""
         source = replace_once(source, old, new, "проверка доступности цвета Money-карты")
 
