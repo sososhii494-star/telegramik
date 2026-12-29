@@ -4,9 +4,9 @@ on:
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
       tg_ref:
-        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.3 — протокол 234 (его поддерживает gramsrv), баланс в профиле"
+        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.5 — Layer 236, совместим с gramsrv Layer 237; новый профиль WipoGram включён"
         required: false
-        default: "d24ec1290f47ab5c993e2e95bb094b07c3862e57"
+        default: "4334a025cfdfcbf10ed5d98d5f07914797e7c19f"
 
 permissions:
   contents: write
@@ -18,12 +18,12 @@ jobs:
 
     steps:
       # Код Telegram берём из официального репозитория на закреплённом коммите.
-      # 13.3 рассчитан на Xcode 27; на GitHub максимум 26.6 — см. шаг Xcode 26 compatibility.
+      # 13.5 рассчитан на Xcode 27.1; скрипт xcode26_compat.py адаптирует необязательные API под Xcode 26.x.
       - name: Checkout Telegram-iOS
         uses: actions/checkout@v4
         with:
           repository: TelegramMessenger/Telegram-iOS
-          ref: ${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}
+          ref: ${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}
           submodules: false
           fetch-depth: 1
 
@@ -147,9 +147,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          key: bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-${{ github.run_id }}
           restore-keys: |
-            bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-
+            bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-
             bazel-ios-
 
       - name: Build
@@ -221,7 +221,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          key: bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-${{ github.run_id }}
 
       - name: Build SideloadFix.dylib
         run: |
