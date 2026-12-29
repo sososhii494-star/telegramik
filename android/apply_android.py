@@ -556,8 +556,8 @@ def patch_wallet_server_balance():
 
 
 def patch_wallet_card_refresh_and_local_reset():
-    # Clear only the address-scoped local Money card appearance cache once.
-    # This file contains sticker positions/background only; wallet keys, balance,
+    # Clear only the selected background in the address-scoped local Money card cache once.
+    # Keep each NFT's position, size and rotation; wallet keys, balance,
     # NFT ownership and the rest of Telegram preferences live elsewhere.
     p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
     s = read(p)
@@ -566,8 +566,8 @@ def patch_wallet_card_refresh_and_local_reset():
         styleKey = readOnly ? null : prefs.getString("style", null);"""
     new_prefs = """        prefs = readOnly ? null : getContext().getSharedPreferences("wallet_card_stickers_" + fragment.getCurrentAccount() + "_" + GramWallet.getInstance(fragment.getCurrentAccount()).getAddress(), Context.MODE_PRIVATE);
         if (!readOnly && !prefs.getBoolean("wipo_money_card_appearance_reset_v2", false)) {
-            // WipoGram: reset Money card appearance cache v2 (this is an address-only card layout file).
-            prefs.edit().clear().putBoolean("wipo_money_card_appearance_reset_v2", true).apply();
+            // WipoGram: reset Money card background cache v2; preserve each NFT sticker layout.
+            prefs.edit().remove("style").putBoolean("wipo_money_card_appearance_reset_v2", true).apply();
         }
         styleKey = readOnly ? null : prefs.getString("style", null);"""
     if reset_marker not in s:
