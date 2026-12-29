@@ -234,14 +234,14 @@ if "wipo: resale floor without cap" not in l:
     print("маркет: плитка перепродажи для любых цен")
 
 
-# 8. Карта в Money: NFT-подарки на карте (до 5 шт, двигать/крутить/размер), цвет карты по фону NFT,
+# 8. Карта в Money: NFT-подарки на карте (до 10 шт, двигать/крутить/размер), цвет карты по фону NFT,
 #    в кошельке видны свои NFT. Карта с наклейками видна всем в профиле.
 WIPO_WALLET_CARD_GO = r"""package rpc
 
 // WipoGram: NFT gifts on the Money wallet card (as in Telegram).
 //   - wallet.getNfts lists the user's own collectible gifts, so the wallet shows them
 //     and they can be dragged onto the card;
-//   - wallet.setCardStickers stores up to 5 placed gifts (position, size, rotation)
+//   - wallet.setCardStickers stores up to 10 placed gifts (position, size, rotation)
 //     and the gift whose backdrop colours the card;
 //   - the card in the profile (userFull.wallet_card) returns them to every viewer.
 
@@ -250,10 +250,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
@@ -262,7 +264,7 @@ import (
 	"telesrv/internal/domain"
 )
 
-const wipoCardStickerLimit = 5
+const wipoCardStickerLimit = 10
 
 type wipoCardSticker struct {
 	ID        int64   `json:"id"`
@@ -276,35 +278,40 @@ type wipoCardSticker struct {
 }
 
 var (
-	wipoCardOnce sync.Once
+	wipoCardMu   sync.Mutex
 	wipoCardPool *pgxpool.Pool
 )
 
 func wipoCardDB() *pgxpool.Pool {
-	wipoCardOnce.Do(func() {
-		dsn := os.Getenv("TELESRV_POSTGRES_DSN")
-		if dsn == "" {
-			return
-		}
-		cfg, err := pgxpool.ParseConfig(dsn)
-		if err != nil {
-			return
-		}
-		cfg.MaxConns = 2
-		pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-		if err != nil {
-			return
-		}
-		if _, err := pool.Exec(context.Background(), `CREATE TABLE IF NOT EXISTS wipo_wallet_cards (
+	wipoCardMu.Lock()
+	defer wipoCardMu.Unlock()
+	if wipoCardPool != nil {
+		return wipoCardPool
+	}
+	dsn := strings.TrimSpace(os.Getenv("TELESRV_POSTGRES_DSN"))
+	if dsn == "" {
+		return nil
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil
+	}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		return nil
+	}
+	initCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := pool.Exec(initCtx, `CREATE TABLE IF NOT EXISTS wipo_wallet_cards (
 user_id bigint PRIMARY KEY,
 stickers jsonb NOT NULL DEFAULT '[]'::jsonb,
 bg_unique_id bigint NOT NULL DEFAULT 0,
 updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-			pool.Close()
-			return
-		}
-		wipoCardPool = pool
-	})
+		pool.Close()
+		return nil
+	}
+	wipoCardPool = pool
 	return wipoCardPool
 }
 
@@ -411,10 +418,13 @@ func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.
 		}
 		seen[id] = true
 		c := s.Coordinates
-		if c.X < 0 || c.X > 100 || c.Y < 0 || c.Y > 100 || c.W <= 0 || c.W > 100 || c.H <= 0 || c.H > 100 {
+		if math.IsNaN(c.X) || math.IsInf(c.X, 0) || math.IsNaN(c.Y) || math.IsInf(c.Y, 0) || math.IsNaN(c.W) || math.IsInf(c.W, 0) || math.IsNaN(c.H) || math.IsInf(c.H, 0) || math.IsNaN(c.Rotation) || math.IsInf(c.Rotation, 0) || c.X < 0 || c.X > 100 || c.Y < 0 || c.Y > 100 || c.W <= 0 || c.W > 100 || c.H <= 0 || c.H > 100 {
 			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
 		}
 		radius, hasRadius := c.GetRadius()
+		if hasRadius && (math.IsNaN(radius) || math.IsInf(radius, 0) || radius < 0) {
+			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
+		}
 		stickers = append(stickers, wipoCardSticker{ID: id, X: c.X, Y: c.Y, W: c.W, H: c.H, Rotation: c.Rotation, Radius: radius, HasRadius: hasRadius})
 	}
 	var bg int64
@@ -816,7 +826,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-27a"
+WIPO_PATCH_VERSION = "2026-12-29b"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
