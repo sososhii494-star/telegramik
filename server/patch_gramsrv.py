@@ -34,12 +34,11 @@ migration_files = {
     "20261229010000_wipo_wallet_cards.down.sql": """-- Intentionally retain the WipoGram Money card table and user data on rollback.
 SELECT 1;
 """,
-    "20261230010000_wipo_reset_wallet_card_appearance.up.sql": """-- Reset only Money card appearance. Wallets, balances, transactions and NFT ownership are untouched.
+    "20261230010000_wipo_reset_wallet_card_appearance.up.sql": """-- Reset only the selected card background. Keep all placed NFTs, positions, rotation and sizes.
 UPDATE public.wipo_wallet_cards
-   SET stickers = '[]'::jsonb,
-       bg_unique_id = 0,
+   SET bg_unique_id = 0,
        updated_at = now()
- WHERE stickers <> '[]'::jsonb OR bg_unique_id <> 0;
+ WHERE bg_unique_id <> 0;
 """,
     "20261230010000_wipo_reset_wallet_card_appearance.down.sql": """-- Appearance reset is intentionally irreversible; no wallet or NFT records were deleted.
 SELECT 1;
@@ -962,7 +961,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30a"
+WIPO_PATCH_VERSION = "2026-12-30b"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
