@@ -64,6 +64,7 @@ def patch_stored_state(root):
         new_tail = """        self.cardStickersByWallet = (payload.cardStickersByWallet ?? [:]).mapValues(WalletContext.CardSticker.validated)
         self.cardStickerDirtyWallets = payload.cardStickerDirtyWallets ?? Set(self.cardStickersByWallet.filter { !$0.value.isEmpty }.keys)
         self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
+        self.schemaVersion = decodedSchemaVersion
 
         // WipoGram: reset local wallet-card cache v2. These are presentation caches only.
         // Keep wallet address, balance, rates, transactions, pending transfers, collectibles and TON Connect.
