@@ -4,9 +4,9 @@ on:
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram Android -> Run workflow
     inputs:
       tg_ref:
-        description: "Версия Telegram Android (коммит/ветка). По умолчанию 13.3.1 — протокол 234, его поддерживает gramsrv (13.4+ уже на 235-236)"
+        description: "Версия Telegram Android (коммит/ветка). По умолчанию 13.4.6 — Layer 236, совместим с gramsrv Layer 237"
         required: false
-        default: "5fc363df8fdccbe9bf636a4be1a958c2832f3cd5"
+        default: "4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7"
 
 permissions:
   contents: write
@@ -27,8 +27,8 @@ jobs:
       - name: Checkout Telegram Android
         uses: actions/checkout@v4
         with:
-          repository: DrKLO/Telegram
-          ref: ${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}
+          repository: TelegramMessenger/Telegram-Android
+          ref: ${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}
           submodules: false
           fetch-depth: 1
 
@@ -82,9 +82,9 @@ jobs:
           path: |
             ~/.ccache
             ~/.gradle/caches/build-cache-1
-          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+          key: android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-${{ github.run_id }}
           restore-keys: |
-            android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-
+            android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-
             android-
 
       - name: Build APK
@@ -120,7 +120,7 @@ jobs:
           path: |
             ~/.ccache
             ~/.gradle/caches/build-cache-1
-          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+          key: android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-${{ github.run_id }}
 
       - name: Collect APK
         run: |
