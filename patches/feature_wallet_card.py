@@ -280,12 +280,13 @@ def patch_stored_state(root):
         new_decode = """        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
         self.cardAppearanceVersion = payload.cardAppearanceVersion ?? 0
         if self.cardAppearanceVersion < 1 {
-            // WipoGram: reset only selected Money-card background once. Keep sticker positions and NFT ownership.
+            // WipoGram: reset only selected Money-card background once. Keep positions and pending local layout edits.
             self.cardStickersByWallet = self.cardStickersByWallet.mapValues { stickers in
                 stickers.map { $0.withStyle(nil) }
             }
-            self.cardStickerDirtyWallets.removeAll()
-            self.serverCardsByWallet.removeAll()
+            self.serverCardsByWallet = self.serverCardsByWallet.mapValues { card in
+                WalletCard(address: card.address, balance: card.balance, stickers: card.stickers, backgroundNft: nil)
+            }
             self.cardAppearanceVersion = 1
         }"""
         source = replace_once(source, old_decode, new_decode, "одноразовый сброс только фона в декодере")
@@ -352,8 +353,9 @@ def patch_stored_state_test(root):
         XCTAssertEqual(retained[0].y, sticker.y)
         XCTAssertEqual(retained[0].angle, sticker.angle)
         XCTAssertEqual(retained[0].scale, sticker.scale)
-        XCTAssertTrue(restored.cardStickerDirtyWallets.isEmpty)
-        XCTAssertTrue(restored.serverCardsByWallet.isEmpty)
+        XCTAssertEqual(restored.cardStickerDirtyWallets, ["wallet-a"])
+        XCTAssertNil(restored.serverCardsByWallet["wallet-a"]?.backgroundNft)
+        XCTAssertEqual(restored.serverCardsByWallet["wallet-a"]?.stickers.count, 1)
         XCTAssertEqual(restored.walletAddress, "wallet-a")
         XCTAssertEqual(restored.balance, 9988)
         XCTAssertEqual(restored.pendingTransfers, [pending])
@@ -363,7 +365,7 @@ def patch_stored_state_test(root):
 """
         source = replace_once(source, anchor, test + anchor, "тест безопасного сброса")
         open(path, "w", encoding="utf-8").write(source)
-    print("wallet_card: тест проверяет сохранность раскладки NFT, баланса и переводов при сбросе фона")
+    print("wallet_card: тест проверяет сохранность layout/dirty queue/balance/NFT при сбросе фона")
 
 def main():
     root = os.getcwd()
