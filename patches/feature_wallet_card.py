@@ -46,7 +46,7 @@ def patch_colour_menu(root):
     marker = "WipoGram: allow card colour while NFT pattern finishes loading"
     if marker not in source:
         old = "self.styleAvailability(pending.gift) == .allowed && self.media[pending.gift.address]?.style != nil && self.media[pending.gift.address]?.patternImage != nil"
-        new = "self.styleAvailability(pending.gift) == .allowed && self.media[pending.gift.address]?.style != nil // WipoGram: allow card colour while NFT pattern finishes loading"
+        new = "// WipoGram: allow card colour while NFT pattern finishes loading\\n            self.styleAvailability(pending.gift) == .allowed && self.media[pending.gift.address]?.style != nil"
         source = replace_once(source, old, new, "доступность смены цвета до загрузки изображения узора")
         open(path, "w", encoding="utf-8").write(source)
     if marker not in source:
