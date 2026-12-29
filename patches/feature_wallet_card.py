@@ -11,6 +11,9 @@ COORDINATOR = "submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/Wall
 MEDIA = "submodules/TelegramUI/Components/Wallet/WalletGiftStickerMediaComponent/Sources/WalletGiftStickerMedia.swift"
 STORED_STATE = "submodules/WalletContext/Sources/WalletStoredState.swift"
 STORED_TESTS = "submodules/WalletContext/Tests/WalletCardStickersTests.swift"
+WALLET_IMPL = "submodules/WalletContext/Sources/WalletContextImpl.swift"
+WALLET_SYNC = "submodules/WalletContext/Sources/WalletSynchronization.swift"
+WALLET_RUNTIME = "submodules/WalletContext/Sources/WalletEngineRuntime.swift"
 
 def die(message):
     print("ОШИБКА wallet_card:", message)
@@ -71,6 +74,197 @@ def patch_colour_availability(root):
     if marker not in source or "media?.patternImage != nil" in source:
         die("iOS Money: ограничение по списку коллекций/картинке узора осталось")
     print("wallet_card: цвет доступен для NFT-подарков, не ждёт patternImage")
+
+
+def patch_ios_server_managed_wallet(root):
+    # The WipoGram server intentionally omits public_key on iOS/Android so the
+    # native TON engine is not started. The official WalletContext treated that
+    # as a fatal local-engine activation failure, hiding the server balance.
+    path = os.path.join(root, WALLET_IMPL)
+    source = open(path, encoding="utf-8").read()
+    marker = "WipoGram: server-managed Money wallet without native engine"
+    if marker not in source:
+        helper = """    var isServerManagedWallet: Bool {
+        if case let .ready(_, _, _, _, publicKey, _)? = self.serverWalletState {
+            return publicKey.isEmpty
+        }
+        return false
+    }
+
+    private func applyServerManagedWalletState(
+        _ value: TelegramCore.WalletState,
+        address: String,
+        serverBalance: Int64,
+        balanceOverlayRevision: UInt64?
+    ) {
+        let wasServerManaged = self.isServerManagedWallet
+        let previousAddress: String?
+        if case let .wallet(info) = self.currentState.phase {
+            previousAddress = info.address
+        } else {
+            previousAddress = self.currentState.walletAddress ?? self.storedState.walletAddress
+        }
+        let sameWallet = previousAddress.map { walletEngineAddressesEqual($0, address) } ?? false
+        let needsTransition = !wasServerManaged || !sameWallet || {
+            if case .wallet = self.currentState.phase { return false }
+            return true
+        }()
+
+        self.serverWalletState = value
+        self.serverStateNeedsActivation = false
+        self.serverStateRetryTask?.cancel()
+        self.serverStateRetryTask = nil
+        self.deferredServerWalletState = nil
+
+        let revision = self.serverStateMutationRevision
+        Task { [runtime = self.runtime] in
+            await runtime.invalidateServerWalletIdentity(revision: revision)
+            await runtime.deactivateClientForServerManagedWallet(revision: revision)
+        }
+
+        if needsTransition {
+            self.activationGeneration &+= 1
+            self.observationTask?.cancel()
+            self.observationTask = nil
+            self.runtimeObservationId = UUID()
+            self.cancelSynchronization()
+            self.stopStreaming()
+            self.cancelWalletTransferResolution()
+        }
+        if !sameWallet {
+            self.walletTransferResolutions.removeAll()
+            self.walletTransferHashStates.removeAll()
+            _ = self.streamingPresentationOverlay.removeAll()
+            self.resetPendingTransferExpiration(clearSuppressedTraceIds: true)
+            self.outgoingTransactionPresentationIdentities.removeAll()
+            self.pendingTransferCollectibles.removeAll()
+            self.pendingGiftDepositIds.removeAll()
+            self.transactionHistory.reset()
+            self.deferredSynchronizationScope = []
+        }
+
+        let transactions = sameWallet ? self.currentState.transactions
+            : TransactionsState(items: [], offset: 0, canLoadMore: false, isLoadingMore: false, error: nil)
+        let collectibles = sameWallet ? self.currentState.collectibles : CollectiblesState.empty
+        let pendingTransfers = sameWallet ? self.currentState.pendingTransfers : []
+        let fiat = sameWallet ? self.currentState.fiat
+            : FiatState(selectedCurrency: self.currentState.fiat.selectedCurrency, rates: .idle)
+        let gaslessInfo = sameWallet ? self.currentState.gaslessInfo : .idle
+        let previousState = self.currentState
+
+        self.replaceState(
+            phase: .wallet(WalletInfo(
+                address: address,
+                publicKey: "",
+                backupEnabled: false,
+                canExportPhrase: false,
+                canEnableBackup: false,
+                canSign: false
+            )),
+            balance: .value(serverBalance, updatedAt: currentWalletTimestamp()),
+            transactions: transactions,
+            collectibles: collectibles,
+            pendingTransfers: pendingTransfers,
+            activeOperation: nil,
+            fiat: fiat,
+            gaslessInfo: gaslessInfo
+        )
+
+        if needsTransition {
+            self.requestSynchronization(scope: [.account, .transactions, .nfts], force: true)
+        }
+        self.evaluateRuntimeDemand(refreshIfPollingBecomesActive: true)
+        if previousState == self.currentState {
+            self.publishPresentationState()
+        }
+    }
+
+"""
+        source = replace_once(source, "    func applyServerWalletState(\n", helper + "    func applyServerWalletState(\n",
+            "вставка безопасного серверного режима Money")
+        old_branch = """        self.serverStateMutationRevision &+= 1
+        if case let .ready(_, _, _, address, publicKey, _) = value {"""
+        new_branch = """        self.serverStateMutationRevision &+= 1
+        if case let .ready(_, _, _, address, publicKey, serverBalance) = value, publicKey.isEmpty {
+            // WipoGram: server-managed Money wallet without native engine
+            self.applyServerManagedWalletState(value, address: address, serverBalance: serverBalance,
+                balanceOverlayRevision: balanceOverlayRevision)
+            return
+        }
+        if case let .ready(_, _, _, address, publicKey, _) = value {"""
+        source = replace_once(source, old_branch, new_branch, "перехват состояния кошелька без локального ключа")
+        open(path, "w", encoding="utf-8").write(source)
+
+    # A getState() poll must not try to reconcile a zero-length server-managed
+    # key against a local mnemonic/replacement candidate.
+    source = open(path, encoding="utf-8").read()
+    if "WipoGram: skip native key reconciliation for server wallet" not in source:
+        old = """            let isMutatingReplacementCandidate = self.preparedRecoveryPhraseImportRecordId != nil
+                || self.currentState.activeOperation?.defersServerWalletState == true
+            if !isMutatingReplacementCandidate {"""
+        new = """            let isMutatingReplacementCandidate = self.preparedRecoveryPhraseImportRecordId != nil
+                || self.currentState.activeOperation?.defersServerWalletState == true
+            let isServerManagedState: Bool
+            if case let .ready(_, _, _, _, publicKey, _) = value {
+                isServerManagedState = publicKey.isEmpty
+            } else {
+                isServerManagedState = false
+            }
+            // WipoGram: skip native key reconciliation for server wallet
+            if !isMutatingReplacementCandidate && !isServerManagedState {"""
+        source = replace_once(source, old, new, "отключение локального key reconciliation")
+        open(path, "w", encoding="utf-8").write(source)
+
+    # Server-managed accounts still use Telegram API for NFT/transaction/card
+    # sync; only the local TON-engine pending-resolution step is skipped.
+    path = os.path.join(root, WALLET_SYNC)
+    source = open(path, encoding="utf-8").read()
+    if "WipoGram: server wallet has no local TON pending queue" not in source:
+        old = """    private func resolveEnginePendingIfRequested(_ scope: WalletSynchronizationScope, taskId: UUID, generation: UInt64) async {
+        guard scope.contains(.account), self.isCurrentSynchronization(taskId, generation: generation) else { return }"""
+        new = """    private func resolveEnginePendingIfRequested(_ scope: WalletSynchronizationScope, taskId: UUID, generation: UInt64) async {
+        guard scope.contains(.account), self.isCurrentSynchronization(taskId, generation: generation),
+              !self.isServerManagedWallet else {
+            // WipoGram: server wallet has no local TON pending queue
+            return
+        }"""
+        source = replace_once(source, old, new, "пропуск локального pending resolver")
+        open(path, "w", encoding="utf-8").write(source)
+
+    # Deactivate only the in-memory FFI client, never delete descriptors,
+    # keychain secrets, pending journals or other locally stored wallet data.
+    path = os.path.join(root, WALLET_RUNTIME)
+    source = open(path, encoding="utf-8").read()
+    if "WipoGram: suspend local client for server-managed wallet" not in source:
+        anchor = """    func shutdown() async {
+        do {"""
+        method = """    func deactivateClientForServerManagedWallet(revision: UInt64) async {
+        guard self.serverStateRevision == revision else { return }
+        do {
+            try await self.withFfi {
+                guard self.serverStateRevision == revision else { return }
+                try await self.shutdownClient()
+            }
+        } catch {
+            self.logger.error("WipoGram: suspend local client for server-managed wallet", error)
+        }
+    }
+
+"""
+        source = replace_once(source, anchor, method + anchor, "остановка только локального TON клиента")
+        open(path, "w", encoding="utf-8").write(source)
+
+    for target, token in [
+        (WALLET_IMPL, marker),
+        (WALLET_IMPL, "WipoGram: skip native key reconciliation for server wallet"),
+        (WALLET_SYNC, "WipoGram: server wallet has no local TON pending queue"),
+        (WALLET_RUNTIME, "WipoGram: suspend local client for server-managed wallet"),
+    ]:
+        check = open(os.path.join(root, target), encoding="utf-8").read()
+        if token not in check:
+            die("не применился серверный режим iOS: " + token)
+    print("wallet_card: iOS отображает серверный баланс и NFT без native TON engine; локальные ключи и журналы сохранены")
+
 
 def patch_stored_state(root):
     path = os.path.join(root, STORED_STATE)
@@ -174,6 +368,7 @@ def main():
     patch_coordinator(root)
     patch_colour_menu(root)
     patch_colour_availability(root)
+    patch_ios_server_managed_wallet(root)
     patch_stored_state(root)
     patch_stored_state_test(root)
 
