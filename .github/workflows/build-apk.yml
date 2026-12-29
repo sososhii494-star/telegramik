@@ -65,6 +65,9 @@ jobs:
           "$SDKM" "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36" >/dev/null
           ls "$ANDROID_HOME/ndk"
 
+      - name: Validate WipoGram Python patch script
+        run: python3 -m py_compile wipo-android/apply_android.py branding/links_domain.py
+
       - name: Apply WipoGram branding
         env:
           WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
