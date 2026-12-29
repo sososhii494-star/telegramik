@@ -4,26 +4,26 @@ on:
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
       tg_ref:
-        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.3 — протокол 234 (его поддерживает gramsrv), баланс в профиле"
+        description: "Версия Telegram-iOS (коммит/ветка). По умолчанию 13.5 — Layer 236, совместим с gramsrv Layer 237; новый профиль WipoGram включён"
         required: false
-        default: "d24ec1290f47ab5c993e2e95bb094b07c3862e57"
+        default: "4334a025cfdfcbf10ed5d98d5f07914797e7c19f"
 
 permissions:
   contents: write
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 360
 
     steps:
       # Код Telegram берём из официального репозитория на закреплённом коммите.
-      # 13.3 рассчитан на Xcode 27; на GitHub максимум 26.6 — см. шаг Xcode 26 compatibility.
+      # Telegram-iOS 13.5 собираем штатным Xcode 27.1 из runner image xcode-27.
       - name: Checkout Telegram-iOS
         uses: actions/checkout@v4
         with:
           repository: TelegramMessenger/Telegram-iOS
-          ref: ${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}
+          ref: ${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}
           submodules: false
           fetch-depth: 1
 
@@ -47,11 +47,8 @@ jobs:
         run: |
           WANT=$(python3 -c 'import json;print(json.load(open("versions.json"))["xcode"])')
           echo "Проект хочет Xcode $WANT"; ls -ld /Applications/Xcode*.app
-          if [ -d "/Applications/Xcode_${WANT}.app" ]; then CAND="/Applications/Xcode_${WANT}.app"
-          else
-            CAND=$(ls -d /Applications/Xcode_*.app | grep -v -i -E 'beta|_rc|release.candidate' | sort -V | tail -1)
-            echo "::warning::Xcode $WANT нет на GitHub, беру $CAND (+ patches/xcode26_compat.py)"
-          fi
+          CAND="/Applications/Xcode_${WANT}.app"
+          [ -d "$CAND" ] || { echo "::error::Требуемый Xcode $WANT отсутствует на runner xcode-27"; ls -ld /Applications/Xcode*.app; exit 1; }
           # Часть Xcode_*.app в образе GitHub — символические ссылки. Берём НАСТОЯЩУЮ папку,
           # иначе ниже можно удалить её саму и остаться без Xcode.
           XC=$(cd "$CAND" && pwd -P)
@@ -77,16 +74,32 @@ jobs:
           git submodule sync --recursive
           git submodule update --init --recursive --depth 1 -j 8 || git submodule update --init --recursive -j 8
 
+      - name: Validate WipoGram Python patch scripts
+        run: |
+          python3 -m py_compile \
+            branding/apply.py \
+            branding/links_domain.py \
+            patches/feature_legacy_profile.py \
+            patches/feature_wallet_card.py \
+            patches/speedup.py \
+            patches/onone.py
+
       - name: Apply WipoGram branding
         env:
           WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
           WIPO_SERVER_PORT: ${{ vars.SERVER_PORT || '2398' }}
         run: python3 branding/apply.py
 
-      # 13.1+ рассчитан на Xcode 27: убираем 3 необязательных места с API iOS 27
-      # (демонстрация экрана ScreenCaptureKit, вырезы iPhone Duo, отладочная SIM-проверка).
-      - name: Xcode 26 compatibility
-        run: python3 patches/xcode26_compat.py
+      # Эти Python-фичи не запускаются внутри branding/apply.py (он применяет только *.patch).
+      # Явно применяем настройки нового профиля и NFT-карты до Xcode/Bazel сборки.
+      - name: Apply WipoGram profile and wallet card features
+        run: |
+          python3 patches/feature_legacy_profile.py
+          python3 patches/feature_wallet_card.py
+          grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
+          grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
       - name: Speed up build
@@ -147,9 +160,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          key: bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-${{ github.run_id }}
           restore-keys: |
-            bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-
+            bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-
             bazel-ios-
 
       - name: Build
@@ -221,7 +234,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/telegram-bazel-cache
-          key: bazel-ios-${{ inputs.tg_ref || 'd24ec1290f47ab5c993e2e95bb094b07c3862e57' }}-${{ github.run_id }}
+          key: bazel-ios-${{ inputs.tg_ref || '4334a025cfdfcbf10ed5d98d5f07914797e7c19f' }}-${{ github.run_id }}
 
       - name: Build SideloadFix.dylib
         run: |

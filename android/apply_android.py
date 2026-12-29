@@ -244,6 +244,94 @@ def patch_icon():
     print("иконка заменена")
 
 
+def patch_new_profile_default():
+    # Telegram 13.4+: the redesigned profile exists, but is off by default.
+    # Default it on for WipoGram; users can still switch it in the existing debug setting.
+    p = "TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java"
+    s = read(p)
+    marker = "WipoGram: new profile enabled by default"
+    if marker in s:
+        print("новый профиль: уже включён по умолчанию")
+        return
+    old_initial = "    public static boolean profileNewDesign = false;"
+    old_preference = '            profileNewDesign = preferences.getBoolean("profileNewDesign", false);'
+    if s.count(old_initial) != 1:
+        die("SharedConfig: не найден единственный флаг profileNewDesign")
+    if s.count(old_preference) != 1:
+        die("SharedConfig: не найден единственный default для profileNewDesign")
+    s = s.replace(old_initial, "    public static boolean profileNewDesign = true; // " + marker)
+    s = s.replace(old_preference, '            profileNewDesign = preferences.getBoolean("profileNewDesign", true);')
+    write(p, s)
+    print("новый дизайн профиля Android: включён по умолчанию")
+
+
+def patch_profile_appearance():
+    # WipoGram: expose Telegram's existing profileNewDesign toggle in Settings -> Appearance.
+    # SharedConfig owns persistence; no account, message, wallet or profile data is migrated.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java"
+    s = read(p)
+    marker = "WipoGram: profile appearance toggle"
+    if marker in s:
+        print("переключатель нового профиля в Оформлении: уже добавлен")
+        return
+
+    edits = [
+        (
+            "    private int stickersSectionRow, mediaSoundSectionRow, otherSectionRow;\n",
+            "    private int stickersSectionRow, mediaSoundSectionRow, otherSectionRow;\n"
+            "    private int profileNewDesignRow; // " + marker + "\n",
+            "ThemeActivity field"
+        ),
+        (
+            "        otherSectionRow = -1;\n",
+            "        otherSectionRow = -1;\n"
+            "        profileNewDesignRow = -1;\n",
+            "ThemeActivity row reset"
+        ),
+        (
+            "            otherHeaderRow = rowCount++;\n",
+            "            otherHeaderRow = rowCount++;\n"
+            "            profileNewDesignRow = rowCount++;\n",
+            "ThemeActivity row insertion"
+        ),
+        (
+            "            } else if (position == directShareRow) {\n                SharedConfig.toggleDirectShare();",
+            "            } else if (position == profileNewDesignRow) {\n"
+            "                SharedConfig.toggleProfileNewDesign();\n"
+            "                if (view instanceof TextCheckCell) {\n"
+            "                    ((TextCheckCell) view).setChecked(SharedConfig.profileNewDesign);\n"
+            "                }\n"
+            "            } else if (position == directShareRow) {\n                SharedConfig.toggleDirectShare();",
+            "ThemeActivity click handler"
+        ),
+        (
+            "                    } else if (position == directShareRow) {\n"
+            "                        textCheckCell.setTextAndValueAndCheck(getString(\"DirectShare\", R.string.DirectShare), getString(\"DirectShareInfo\", R.string.DirectShareInfo), SharedConfig.directShare, false, true);",
+            "                    } else if (position == profileNewDesignRow) {\n"
+            "                        boolean russian = \"ru\".equals(LocaleController.getInstance().getCurrentLocale().getLanguage());\n"
+            "                        textCheckCell.setTextAndValueAndCheck(\n"
+            "                                russian ? \"Новый дизайн профиля\" : \"New profile design\",\n"
+            "                                russian ? \"Выключите, чтобы вернуть прежний вид профилей.\" : \"Turn off to use the classic profile layout.\",\n"
+            "                                SharedConfig.profileNewDesign, true, true);\n"
+            "                    } else if (position == directShareRow) {\n"
+            "                        textCheckCell.setTextAndValueAndCheck(getString(\"DirectShare\", R.string.DirectShare), getString(\"DirectShareInfo\", R.string.DirectShareInfo), SharedConfig.directShare, false, true);",
+            "ThemeActivity row binding"
+        ),
+        (
+            "                    position == directShareRow || position == pauseOnMediaRow || position == nextMediaTapRow || position == sensitiveContentRow) {\n",
+            "                    position == directShareRow || position == pauseOnMediaRow || position == nextMediaTapRow || position == sensitiveContentRow || position == profileNewDesignRow) {\n",
+            "ThemeActivity view type"
+        )
+    ]
+    for old_text, new_text, label in edits:
+        count = s.count(old_text)
+        if count != 1:
+            die("%s: шаблон найден %d раз — версия Android изменилась" % (label, count))
+        s = s.replace(old_text, new_text)
+    write(p, s)
+    print("Оформление Android: добавлен переключатель нового профиля")
+
+
 def patch_verification_bar():
     # плашка «Верифицировано …» (Major, Hold) в чате показывается всегда, а не один раз
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -259,25 +347,35 @@ def patch_verification_bar():
 
 
 def patch_wallet_card():
-    # карта в Money: до 5 NFT, «Сменить цвет» (цвет + узор карты) от любого NFT-подарка
+    # Keep Telegram's native 10-sticker capacity and persistence; only allow
+    # every valid collectible gift to supply the card background/pattern.
     p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
     if not os.path.isfile(os.path.join(ROOT, p)):
-        print("карта Money: нет в этой версии — пропускаю")
-        return
+        die("WalletGiftStickers.java отсутствует — NFT-карта не может быть пропущена")
     s = read(p)
-    if "WipoGram: card colour" in s:
+    marker = "WipoGram: card colour from any collectible gift"
+    if marker in s:
+        if "MAX_CARD_STICKERS = 10" not in s:
+            die("WalletGiftStickers: штатный лимит 10 NFT не найден")
+        print("карта Money: патч уже применён; лимит Telegram сохранён")
         return
-    edits = [
-        ("    private static final int MAX_CARD_STICKERS = 10;", "    private static final int MAX_CARD_STICKERS = 5; // WipoGram"),
-        ("        if (TextUtils.isEmpty(slug)) return false;\n        final int dash = slug.lastIndexOf('-');",
-         "        if (TextUtils.isEmpty(slug)) return false;\n        if (true) return true; // WipoGram: card colour from any collectible gift\n        final int dash = slug.lastIndexOf('-');"),
-    ]
-    for old, new in edits:
-        if s.count(old) != 1:
-            die("WalletGiftStickers: шаблон найден %d раз: %s" % (s.count(old), old.strip()[:50]))
-        s = s.replace(old, new)
+    old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+        if (TextUtils.isEmpty(slug)) return false;
+        final int dash = slug.lastIndexOf('-');
+        final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
+        return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
+    }"""
+    new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+        if (TextUtils.isEmpty(slug)) return false;
+        return true; // WipoGram: card colour from any collectible gift
+    }"""
+    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
+        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
+    if s.count(old_method) != 1:
+        die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
+    s = s.replace(old_method, new_method)
     write(p, s)
-    print("карта Money: до 5 NFT, цвет от любого NFT")
+    print("карта Money: цвет/узор от любого NFT; штатный лимит 10 NFT сохранён")
 
 
 def patch_channel_reactions():
@@ -393,6 +491,8 @@ if __name__ == "__main__":
     patch_account_type()
     patch_names()
     patch_icon()
+    patch_new_profile_default()
+    patch_profile_appearance()
     patch_verification_bar()
     patch_wallet_card()
     patch_channel_reactions()

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram Android -> Run workflow
     inputs:
       tg_ref:
-        description: "Версия Telegram Android (коммит/ветка). По умолчанию 13.3.1 — протокол 234, его поддерживает gramsrv (13.4+ уже на 235-236)"
+        description: "Версия Telegram Android (коммит/ветка). По умолчанию 13.4.6 — Layer 236, совместим с gramsrv Layer 237"
         required: false
-        default: "5fc363df8fdccbe9bf636a4be1a958c2832f3cd5"
+        default: "4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7"
 
 permissions:
   contents: write
@@ -27,8 +27,8 @@ jobs:
       - name: Checkout Telegram Android
         uses: actions/checkout@v4
         with:
-          repository: DrKLO/Telegram
-          ref: ${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}
+          repository: TelegramMessenger/Telegram-Android
+          ref: ${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}
           submodules: false
           fetch-depth: 1
 
@@ -65,6 +65,9 @@ jobs:
           "$SDKM" "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36" >/dev/null
           ls "$ANDROID_HOME/ndk"
 
+      - name: Validate WipoGram Python patch script
+        run: python3 -m py_compile wipo-android/apply_android.py branding/links_domain.py
+
       - name: Apply WipoGram branding
         env:
           WIPO_SERVER_IP: ${{ secrets.SERVER_IP }}
@@ -73,6 +76,9 @@ jobs:
           python3 -m pip install --quiet pillow
           # имя пакета Android (меняется в одном месте — здесь; после смены старое приложение не обновится поверх)
           WIPO_PACKAGE="com.wipogram.me" python3 wipo-android/apply_android.py
+          grep -q 'WipoGram: card colour from any collectible gift' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: profile appearance toggle' TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
 
       # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.
       # Ключ уникален для запуска, восстанавливается самый свежий.
@@ -82,9 +88,9 @@ jobs:
           path: |
             ~/.ccache
             ~/.gradle/caches/build-cache-1
-          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+          key: android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-${{ github.run_id }}
           restore-keys: |
-            android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-
+            android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-
             android-
 
       - name: Build APK
@@ -120,7 +126,7 @@ jobs:
           path: |
             ~/.ccache
             ~/.gradle/caches/build-cache-1
-          key: android-${{ inputs.tg_ref || '5fc363df8fdccbe9bf636a4be1a958c2832f3cd5' }}-${{ github.run_id }}
+          key: android-${{ inputs.tg_ref || '4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7' }}-${{ github.run_id }}
 
       - name: Collect APK
         run: |
