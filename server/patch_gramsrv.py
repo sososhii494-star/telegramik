@@ -238,13 +238,6 @@ if "wipo: resale floor without cap" not in l:
 #    в кошельке видны свои NFT. Карта с наклейками видна всем в профиле.
 WIPO_WALLET_CARD_GO = r"""package rpc
 
-// WipoGram: NFT gifts on the Money wallet card (as in Telegram).
-//   - wallet.getNfts lists the user's own collectible gifts, so the wallet shows them
-//     and they can be dragged onto the card;
-//   - wallet.setCardStickers stores up to 10 placed gifts (position, size, rotation)
-//     and the gift whose backdrop colours the card;
-//   - the card in the profile (userFull.wallet_card) returns them to every viewer.
-
 import (
 	"context"
 	"crypto/sha256"
@@ -260,6 +253,7 @@ import (
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"telesrv/internal/domain"
@@ -268,18 +262,18 @@ import (
 const wipoCardStickerLimit = 10
 
 type wipoCardSticker struct {
-	ID        int64   `json:"id"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	W         float64 `json:"w"`
-	H         float64 `json:"h"`
-	Rotation  float64 `json:"r"`
-	Radius    float64 `json:"rad"`
-	HasRadius bool    `json:"hr"`
+	ID int64 `json:"id"`
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+	Rotation float64 `json:"r"`
+	Radius float64 `json:"rad"`
+	HasRadius bool `json:"hr"`
 }
 
 var (
-	wipoCardMu   sync.Mutex
+	wipoCardMu sync.Mutex
 	wipoCardPool *pgxpool.Pool
 )
 
@@ -316,117 +310,163 @@ updated_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 	return wipoCardPool
 }
 
-// wipoNftAddress is a stable raw TON-style address for a collectible gift.
 func wipoNftAddress(uniqueID int64) string {
 	sum := sha256.Sum256([]byte("wipogram-nft:" + strconv.FormatInt(uniqueID, 10)))
 	return "0:" + hex.EncodeToString(sum[:])
 }
 
 func (r *Router) wipoOwnedNfts(ctx context.Context, userID int64) ([]domain.UniqueStarGift, error) {
-	if r.deps.Gifts == nil {
+	if r.deps.Gifts == nil || userID <= 0 {
 		return nil, errors.New("collectible gift service is unavailable")
 	}
-	if userID <= 0 {
-		return nil, errors.New("invalid wallet owner")
-	}
-	gifts, err := r.deps.Gifts.ListUniqueByOwner(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, 200)
-	if err != nil {
-		return nil, err
-	}
-	return gifts, nil
+	return r.deps.Gifts.ListUniqueByOwner(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, domain.MaxSavedStarGiftsLimit)
 }
 
-func wipoNftItem(u domain.UniqueStarGift, ownerAddress string) tg.WalletNftItem {
+func wipoNftItem(gift domain.UniqueStarGift, ownerAddress string) tg.WalletNftItem {
 	item := tg.WalletNftItem{
-		Address:      wipoNftAddress(u.ID),
+		Address: wipoNftAddress(gift.ID),
 		OwnerAddress: ownerAddress,
-		Index:        strconv.Itoa(u.Num),
+		Index: strconv.Itoa(gift.Num),
 	}
-	item.SetName(u.Title + " #" + strconv.Itoa(u.Num))
-	item.SetGift(tgUniqueStarGift(u))
+	item.SetName(gift.Title + " #" + strconv.Itoa(gift.Num))
+	item.SetGift(tgUniqueStarGift(gift))
 	return item
 }
 
-func (r *Router) wipoWalletNfts(ctx context.Context, userID int64, ownerAddress string) ([]tg.WalletNftItem, error) {
+// handled=false means this user has no local collectibles and the chain provider may answer.
+func (r *Router) wipoWalletNfts(ctx context.Context, userID int64, ownerAddress, offset string, limit int) (*tg.WalletNftItems, bool, error) {
 	gifts, err := r.wipoOwnedNfts(ctx, userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	out := make([]tg.WalletNftItem, 0, len(gifts))
-	for _, u := range gifts {
-		out = append(out, wipoNftItem(u, ownerAddress))
+	if len(gifts) == 0 {
+		return nil, false, nil
 	}
-	return out, nil
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	start := 0
+	if offset != "" {
+		start, err = strconv.Atoi(offset)
+		if err != nil || start < 0 || start > len(gifts) {
+			return nil, true, inputRequestInvalidErr()
+		}
+	}
+	end := start + limit
+	if end > len(gifts) {
+		end = len(gifts)
+	}
+	out := &tg.WalletNftItems{Items: make([]tg.WalletNftItem, 0, end-start)}
+	for _, gift := range gifts[start:end] {
+		out.Items = append(out.Items, wipoNftItem(gift, ownerAddress))
+	}
+	if end < len(gifts) {
+		out.SetNextOffset(strconv.Itoa(end))
+	}
+	return out, true, nil
 }
 
-func (r *Router) wipoLoadCard(ctx context.Context, userID int64) ([]wipoCardSticker, int64) {
+func (r *Router) wipoLoadCard(ctx context.Context, userID int64) ([]wipoCardSticker, int64, error) {
 	db := wipoCardDB()
 	if db == nil {
-		return nil, 0
+		return nil, 0, errors.New("wallet card database unavailable")
 	}
 	var raw []byte
 	var bg int64
 	if err := db.QueryRow(ctx, `SELECT stickers, bg_unique_id FROM wipo_wallet_cards WHERE user_id=$1`, userID).Scan(&raw, &bg); err != nil {
-		return nil, 0
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
 	}
 	var stickers []wipoCardSticker
-	_ = json.Unmarshal(raw, &stickers)
-	return stickers, bg
+	if err := json.Unmarshal(raw, &stickers); err != nil {
+		return nil, 0, err
+	}
+	return stickers, bg, nil
 }
 
-// wipoFillCard adds the stored stickers (still owned) and the background gift.
-func (r *Router) wipoFillCard(ctx context.Context, userID int64, card tg.WalletCard) tg.WalletCard {
-	stickers, bg := r.wipoLoadCard(ctx, userID)
-	if len(stickers) == 0 {
-		return card
+// Fetch exactly the saved sticker IDs: old card placements must not disappear merely
+// because the user's collectible inventory has more than one page.
+func (r *Router) wipoOwnedNftsByIDs(ctx context.Context, userID int64, ids []int64) (map[int64]domain.UniqueStarGift, error) {
+	owned := make(map[int64]domain.UniqueStarGift, len(ids))
+	if len(ids) == 0 {
+		return owned, nil
 	}
-	owned := map[int64]domain.UniqueStarGift{}
-	gifts, err := r.wipoOwnedNfts(ctx, userID)
+	if r.deps.Gifts == nil || userID <= 0 {
+		return nil, errors.New("collectible gift service is unavailable")
+	}
+	items, err := r.deps.Gifts.UniqueByIDs(ctx, ids)
 	if err != nil {
-		// A temporary storage failure is not proof that the owner lost their NFTs.
-		// Preserve the base card and never rewrite or delete the saved layout here.
-		return card
+		return nil, err
 	}
-	for _, u := range gifts {
-		owned[u.ID] = u
+	for id, gift := range items {
+		if gift.Owner.Type == domain.PeerTypeUser && gift.Owner.ID == userID && !gift.Burned && gift.OwnerAddress == "" {
+			owned[id] = gift
+		}
 	}
+	return owned, nil
+}
+
+func wipoComposeCard(card tg.WalletCard, stickers []wipoCardSticker, bg int64, owned map[int64]domain.UniqueStarGift) tg.WalletCard {
 	out := make([]tg.WalletCardSticker, 0, len(stickers))
-	for _, s := range stickers {
-		u, ok := owned[s.ID]
+	for _, sticker := range stickers {
+		gift, ok := owned[sticker.ID]
 		if !ok {
 			continue
 		}
-		coords := tg.MediaAreaCoordinates{X: s.X, Y: s.Y, W: s.W, H: s.H, Rotation: s.Rotation}
-		if s.HasRadius {
-			coords.SetRadius(s.Radius)
+		coords := tg.MediaAreaCoordinates{X: sticker.X, Y: sticker.Y, W: sticker.W, H: sticker.H, Rotation: sticker.Rotation}
+		if sticker.HasRadius {
+			coords.SetRadius(sticker.Radius)
 		}
-		out = append(out, tg.WalletCardSticker{Coordinates: coords, Nft: wipoNftItem(u, card.Address)})
-		if s.ID == bg {
-			card.SetBgNftItem(wipoNftItem(u, card.Address))
+		item := wipoNftItem(gift, card.Address)
+		out = append(out, tg.WalletCardSticker{Coordinates: coords, Nft: item})
+		if sticker.ID == bg {
+			card.SetBgNftItem(item)
 		}
 	}
-	if len(out) > 0 {
-		card.SetStickers(out)
-	}
+	card.SetStickers(out)
 	return card
+}
+
+// A DB/ownership error is never reported as an empty layout or lost NFT ownership.
+func (r *Router) wipoFillCard(ctx context.Context, userID int64, card tg.WalletCard) (tg.WalletCard, error) {
+	stickers, bg, err := r.wipoLoadCard(ctx, userID)
+	if err != nil || len(stickers) == 0 {
+		return card, err
+	}
+	ids := make([]int64, 0, len(stickers))
+	for _, sticker := range stickers {
+		ids = append(ids, sticker.ID)
+	}
+	owned, err := r.wipoOwnedNftsByIDs(ctx, userID, ids)
+	if err != nil {
+		return card, err
+	}
+	return wipoComposeCard(card, stickers, bg, owned), nil
 }
 
 func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.WalletSetCardStickersRequest, card tg.WalletCard) (*tg.WalletCard, error) {
 	if len(req.Stickers) > wipoCardStickerLimit {
 		return nil, tgerr.New(400, "WALLET_STICKER_LIMIT_EXCEEDED")
 	}
-	byAddress := map[string]int64{}
-	gifts, ownerErr := r.wipoOwnedNfts(ctx, userID)
-	if ownerErr != nil {
+	gifts, err := r.wipoOwnedNfts(ctx, userID)
+	if err != nil {
 		return nil, internalErr()
 	}
-	for _, u := range gifts {
-		byAddress[wipoNftAddress(u.ID)] = u.ID
+	byAddress := make(map[string]int64, len(gifts))
+	owned := make(map[int64]domain.UniqueStarGift, len(gifts))
+	for _, gift := range gifts {
+		byAddress[wipoNftAddress(gift.ID)] = gift.ID
+		owned[gift.ID] = gift
 	}
-	seen := map[int64]bool{}
+	seen := make(map[int64]bool, len(req.Stickers))
 	stickers := make([]wipoCardSticker, 0, len(req.Stickers))
-	for _, s := range req.Stickers {
-		id, ok := byAddress[strings.ToLower(strings.TrimSpace(s.NftAddress))]
+	for _, input := range req.Stickers {
+		id, ok := byAddress[strings.ToLower(strings.TrimSpace(input.NftAddress))]
 		if !ok {
 			return nil, tgerr.New(400, "WALLET_NFT_NOT_OWNED")
 		}
@@ -434,8 +474,11 @@ func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.
 			return nil, tgerr.New(400, "WALLET_STICKER_DUPLICATE")
 		}
 		seen[id] = true
-		c := s.Coordinates
-		if math.IsNaN(c.X) || math.IsInf(c.X, 0) || math.IsNaN(c.Y) || math.IsInf(c.Y, 0) || math.IsNaN(c.W) || math.IsInf(c.W, 0) || math.IsNaN(c.H) || math.IsInf(c.H, 0) || math.IsNaN(c.Rotation) || math.IsInf(c.Rotation, 0) || c.X < 0 || c.X > 100 || c.Y < 0 || c.Y > 100 || c.W <= 0 || c.W > 100 || c.H <= 0 || c.H > 100 {
+		c := input.Coordinates
+		if math.IsNaN(c.X) || math.IsInf(c.X, 0) || math.IsNaN(c.Y) || math.IsInf(c.Y, 0) ||
+			math.IsNaN(c.W) || math.IsInf(c.W, 0) || math.IsNaN(c.H) || math.IsInf(c.H, 0) ||
+			math.IsNaN(c.Rotation) || math.IsInf(c.Rotation, 0) ||
+			c.X < 0 || c.X > 100 || c.Y < 0 || c.Y > 100 || c.W <= 0 || c.W > 100 || c.H <= 0 || c.H > 100 {
 			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
 		}
 		radius, hasRadius := c.GetRadius()
@@ -456,13 +499,16 @@ func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.
 	if db == nil {
 		return nil, internalErr()
 	}
-	raw, _ := json.Marshal(stickers)
+	raw, err := json.Marshal(stickers)
+	if err != nil {
+		return nil, internalErr()
+	}
 	if _, err := db.Exec(ctx, `INSERT INTO wipo_wallet_cards(user_id, stickers, bg_unique_id) VALUES($1,$2,$3)
 ON CONFLICT (user_id) DO UPDATE SET stickers=EXCLUDED.stickers, bg_unique_id=EXCLUDED.bg_unique_id, updated_at=now()`,
 		userID, raw, bg); err != nil {
 		return nil, internalErr()
 	}
-	out := r.wipoFillCard(ctx, userID, card)
+	out := wipoComposeCard(card, stickers, bg, owned)
 	return &out, nil
 }
 """
