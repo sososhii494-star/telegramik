@@ -520,13 +520,16 @@ if not os.path.exists(wp):
 # recover from an earlier interrupted patch after the helper file was written.
 gp = os.path.join(root, "internal/rpc/widgets.go")
 g = open(gp, encoding="utf-8").read()
-wallet_card_return = "return r.wipoFillCard(ctx, userID, tg.WalletCard{Address: link.Address, Balance: balance}), true"
+wallet_card_return = "filled, fillErr := r.wipoFillCard(ctx, userID, tg.WalletCard{Address: link.Address, Balance: balance})"
 if wallet_card_return not in g:
     old = "\treturn tg.WalletCard{Address: link.Address, Balance: balance}, true"
-    if g.count(old) != 1:
+    if g.count(old) == 1:
+        g = g.replace(old, "\t" + wallet_card_return + "\n\tif fillErr != nil {\n\t\treturn tg.WalletCard{}, false\n\t}\n\treturn filled, true")
+        open(gp, "w", encoding="utf-8").write(g)
+    elif "r.wipoFillCard(ctx, userID," in g:
+        die("widgets.go: found stale wallet-card integration; refusing to leave mismatched return signature")
+    else:
         die("widgets.go: не нашёл карту кошелька")
-    g = g.replace(old, "\t" + wallet_card_return)
-    open(gp, "w", encoding="utf-8").write(g)
 
 tp = os.path.join(root, "internal/rpc/wallet_longtail.go")
 t = open(tp, encoding="utf-8").read()
@@ -538,23 +541,27 @@ if wallet_card_save not in t:
     t = t.replace(old, "\t\t" + wallet_card_save + "\n\t})")
     open(tp, "w", encoding="utf-8").write(t)
 
+# Serve local collectible gifts through the same wallet.getNfts endpoint.
+# Preserve the chain provider as a fallback for users without local collectibles.
 np_ = os.path.join(root, "internal/rpc/wallet_nfts.go")
 nn = open(np_, encoding="utf-8").read()
-wallet_nft_marker = "r.wipoWalletNfts(ctx, uid, link.Address)"
+wallet_nft_marker = "r.wipoWalletNfts(ctx, uid, link.Address, req.Offset, req.Limit)"
 if wallet_nft_marker not in nn:
-    old = "\t nftService, ok := r.deps.Wallet.(WalletNFTService)"
-    if old not in nn:
-        old = "\tnftService, ok := r.deps.Wallet.(WalletNFTService)"
+    old = "\tnftService, ok := r.deps.Wallet.(WalletNFTService)"
     if nn.count(old) != 1:
         die("wallet_nfts.go: не нашёл getNfts")
-    nn = nn.replace(old, """\tif req.Offset == "" && r.deps.Wallet != nil {
-\t\tif link, _, linked, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && linked {
-\t\t\titems, nftErr := r.wipoWalletNfts(ctx, uid, link.Address)
+    nn = nn.replace(old, """\tif r.deps.Wallet != nil {
+\t\tlink, _, linked, stateErr := r.deps.Wallet.State(ctx, uid)
+\t\tif stateErr != nil {
+\t\t\treturn nil, walletRPCError(stateErr)
+\t\t}
+\t\tif linked {
+\t\t\titems, handled, nftErr := r.wipoWalletNfts(ctx, uid, link.Address, req.Offset, req.Limit)
 \t\t\tif nftErr != nil {
 \t\t\t\treturn nil, internalErr()
 \t\t\t}
-\t\t\tif len(items) > 0 {
-\t\t\t\treturn &tg.WalletNftItems{Items: items}, nil
+\t\t\tif handled {
+\t\t\t\treturn items, nil
 \t\t\t}
 \t\t}
 \t}
@@ -604,7 +611,8 @@ if "wipo: stars history in status" not in p_:
 lt = os.path.join(root, "internal/rpc/wallet_longtail.go")
 l_ = open(lt, encoding="utf-8").read()
 if 'r.walletCaller(ctx, "card-stickers", 5)' in l_:
-    l_ = l_.replace('r.walletCaller(ctx, "card-stickers", 5)', 'r.walletCaller(ctx, "card-stickers", 240)')
+    # Client debounces interactive moves. Keep a generous but bounded save rate.
+    l_ = l_.replace('r.walletCaller(ctx, "card-stickers", 5)', 'r.walletCaller(ctx, "card-stickers", 60)')
     open(lt, "w", encoding="utf-8").write(l_)
     print("карта Money: перетаскивание без лимита")
 
@@ -907,7 +915,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-29b"
+WIPO_PATCH_VERSION = "2026-12-29c"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
