@@ -1,0 +1,57 @@
+name: Validate WipoGram patch scripts
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "branding/**"
+      - "patches/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  python-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile patch scripts
+        run: |
+          python -m py_compile \
+            android/apply_android.py \
+            branding/apply.py \
+            branding/links_domain.py \
+            patches/feature_legacy_profile.py \
+            patches/feature_wallet_card.py \
+            patches/speedup.py \
+            patches/onone.py
+
+      - name: Check upgrade guardrails
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          android = Path("android/apply_android.py").read_text(encoding="utf-8")
+          android_workflow = Path(".github/workflows/build-apk.yml").read_text(encoding="utf-8")
+          ios_card = Path("patches/feature_wallet_card.py").read_text(encoding="utf-8")
+          ios_workflow = Path(".github/workflows/build-ipa.yml").read_text(encoding="utf-8")
+
+          assert "MAX_CARD_STICKERS = 10" in android, "Android must preserve Telegram's 10 NFT card capacity"
+          assert "isCardBgGift(int currentAccount, String slug)" in android
+          assert "static let maxStickers = 5" not in ios_card, "iOS must not lower the existing NFT card capacity"
+          assert "feature_legacy_profile.py" in ios_workflow
+          assert "feature_wallet_card.py" in ios_workflow
+          assert "WIPO_PACKAGE=\"com.wipogram.me\"" in android_workflow
+          assert "WipoGram: card colour from any collectible gift" in android
+          print("WipoGram patch syntax and upgrade guardrails: OK")
+          PY
