@@ -32,7 +32,7 @@ def main():
             sys.exit(1)
         s = s.replace(old, new)
     open(p, "w", encoding="utf-8").write(s)
-    print("wallet_card: до 5 NFT, цвет карты от любого NFT")
+    print("wallet_card: штатный лимит до 10 NFT сохранён; цвет карты от любого NFT")
 
 
 if __name__ == "__main__":
