@@ -1,39 +1,128 @@
 #!/usr/bin/env python3
-"""WipoGram: карта в Money.
-  * сохраняется штатный лимит Telegram — до 10 NFT;
-  * «Сменить цвет» у любого NFT-подарка: карта красится в цвет фона NFT и получает его узор
-    (в Telegram это разрешено только списку коллекций с сервера Telegram).
-Запускается из корня Telegram-iOS.
+"""WipoGram Money-card behaviour and one-time appearance-cache reset.
+
+The reset deliberately touches presentation caches only. It must not erase a
+wallet address, balance, transaction, pending transfer, collectible or key.
 """
 import os
 import sys
 
-PATH = "submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift"
-EDITS = [
-    ("""        guard configuration.cardBackgroundGiftCollections != nil else { return .unavailable }
-        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted""",
-     """        let _ = configuration
-        return .allowed // WipoGram: card colour from any collectible gift"""),
-]
+COORDINATOR = "submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift"
+STORED_STATE = "submodules/WalletContext/Sources/WalletStoredState.swift"
+STORED_TESTS = "submodules/WalletContext/Tests/WalletCardStickersTests.swift"
 
+def die(message):
+    print("ОШИБКА wallet_card:", message)
+    sys.exit(1)
+
+def replace_once(source, old, new, label):
+    count = source.count(old)
+    if count != 1:
+        die("%s: ожидалось 1 совпадение, найдено %d" % (label, count))
+    return source.replace(old, new)
+
+def patch_coordinator(root):
+    path = os.path.join(root, COORDINATOR)
+    if not os.path.isfile(path):
+        die("нет " + COORDINATOR)
+    source = open(path, encoding="utf-8").read()
+    marker = "WipoGram: card colour from any collectible gift"
+    if marker not in source:
+        old = """        guard configuration.cardBackgroundGiftCollections != nil else { return .unavailable }
+        return configuration.allowsCardBackground(giftSlug: gift.giftSlug) ? .allowed : .restricted"""
+        new = """        let _ = configuration
+        return .allowed // WipoGram: card colour from any collectible gift"""
+        source = replace_once(source, old, new, "доступность цвета Money-карты")
+        open(path, "w", encoding="utf-8").write(source)
+    if "static let maxStickers = 10" not in source:
+        die("не найден штатный лимит до 10 NFT")
+    print("wallet_card: любой принадлежащий пользователю NFT может задавать цвет; лимит 10 сохранён")
+
+def patch_stored_state(root):
+    path = os.path.join(root, STORED_STATE)
+    if not os.path.isfile(path):
+        die("нет " + STORED_STATE)
+    source = open(path, encoding="utf-8").read()
+    marker = "WipoGram: reset local wallet-card cache v2"
+    if marker not in source:
+        source = replace_once(
+            source,
+            "static let currentSchemaVersion: Int32 = 1",
+            "static let currentSchemaVersion: Int32 = 2 // " + marker,
+            "версия локального состояния кошелька"
+        )
+        source = replace_once(
+            source,
+            "        self.schemaVersion = try container.decode(Int32.self, forKey: .schemaVersion)",
+            "        let decodedSchemaVersion = try container.decode(Int32.self, forKey: .schemaVersion)\n"
+            "        self.schemaVersion = decodedSchemaVersion",
+            "чтение старой версии локального состояния"
+        )
+        old_tail = """        self.cardStickersByWallet = (payload.cardStickersByWallet ?? [:]).mapValues(WalletContext.CardSticker.validated)
+        self.cardStickerDirtyWallets = payload.cardStickerDirtyWallets ?? Set(self.cardStickersByWallet.filter { !$0.value.isEmpty }.keys)
+        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]"""
+        new_tail = """        self.cardStickersByWallet = (payload.cardStickersByWallet ?? [:]).mapValues(WalletContext.CardSticker.validated)
+        self.cardStickerDirtyWallets = payload.cardStickerDirtyWallets ?? Set(self.cardStickersByWallet.filter { !$0.value.isEmpty }.keys)
+        self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
+
+        // WipoGram: reset local wallet-card cache v2. These are presentation caches only.
+        // Keep wallet address, balance, rates, transactions, pending transfers, collectibles and TON Connect.
+        if decodedSchemaVersion < Self.currentSchemaVersion {
+            self.cardStickersByWallet.removeAll()
+            self.cardStickerDirtyWallets.removeAll()
+            self.serverCardsByWallet.removeAll()
+            self.schemaVersion = Self.currentSchemaVersion
+        }"""
+        source = replace_once(source, old_tail, new_tail, "сброс только локального оформления Money-карты")
+        open(path, "w", encoding="utf-8").write(source)
+    print("wallet_card: локальный кэш оформления сбрасывается без удаления данных кошелька")
+
+def patch_stored_state_test(root):
+    path = os.path.join(root, STORED_TESTS)
+    if not os.path.isfile(path):
+        die("нет " + STORED_TESTS)
+    source = open(path, encoding="utf-8").read()
+    marker = "testWalletCardAppearanceMigrationClearsOnlyDecoration"
+    if marker not in source:
+        anchor = "    func testOldPrivateLayoutsBecomeUnpublishedDrafts() throws {"
+        test = """    func testWalletCardAppearanceMigrationClearsOnlyDecoration() throws {
+        let pending = WalletContext.PendingTransfer(id: "transfer", recipient: "recipient", amount: 1_000_000_000,
+            comment: nil, createdAt: 1, status: .broadcasting, isPreparing: true)
+        let nft = self.nft("still-owned")
+        let sticker = self.sticker("still-owned")
+        let serverSticker = WalletCard.Sticker(coordinates: sticker.serverSticker.coordinates, nft: nft)
+        var stored = WalletStoredState()
+        stored.schemaVersion = 1
+        stored.walletAddress = "wallet-a"
+        stored.balance = 9988
+        stored.pendingTransfers = [pending]
+        stored.collectibles = [WalletContext.Collectible(nft: nft)]
+        stored.cardStickersByWallet = ["wallet-a": [sticker]]
+        stored.cardStickerDirtyWallets = ["wallet-a"]
+        stored.serverCardsByWallet = ["wallet-a": WalletCard(address: "wallet-a", balance: 9988,
+            stickers: [serverSticker], backgroundNft: nft)]
+
+        let restored = try JSONDecoder().decode(WalletStoredState.self, from: JSONEncoder().encode(stored))
+        XCTAssertEqual(restored.schemaVersion, WalletStoredState.currentSchemaVersion)
+        XCTAssertTrue(restored.cardStickersByWallet.isEmpty)
+        XCTAssertTrue(restored.cardStickerDirtyWallets.isEmpty)
+        XCTAssertTrue(restored.serverCardsByWallet.isEmpty)
+        XCTAssertEqual(restored.walletAddress, "wallet-a")
+        XCTAssertEqual(restored.balance, 9988)
+        XCTAssertEqual(restored.pendingTransfers, [pending])
+        XCTAssertEqual(restored.collectibles, [WalletContext.Collectible(nft: nft)])
+    }
+
+"""
+        source = replace_once(source, anchor, test + anchor, "тест безопасного сброса")
+        open(path, "w", encoding="utf-8").write(source)
+    print("wallet_card: тест проверяет, что баланс/NFT/переводы переживают сброс оформления")
 
 def main():
-    p = os.path.join(os.getcwd(), PATH)
-    if not os.path.exists(p):
-        print("wallet_card: нет %s — пропускаю" % PATH)
-        return
-    s = open(p, encoding="utf-8").read()
-    if "WipoGram: card colour" in s:
-        print("wallet_card: уже применено")
-        return
-    for old, new in EDITS:
-        if s.count(old) != 1:
-            print("ОШИБКА wallet_card: шаблон найден %d раз: %s" % (s.count(old), old.strip()[:60]))
-            sys.exit(1)
-        s = s.replace(old, new)
-    open(p, "w", encoding="utf-8").write(s)
-    print("wallet_card: штатный лимит до 10 NFT сохранён; цвет карты от любого NFT")
-
+    root = os.getcwd()
+    patch_coordinator(root)
+    patch_stored_state(root)
+    patch_stored_state_test(root)
 
 if __name__ == "__main__":
     main()
