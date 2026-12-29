@@ -107,10 +107,12 @@ def patch_stored_state(root):
         self.serverCardsByWallet = payload.serverCardsByWallet ?? [:]
         self.schemaVersion = decodedSchemaVersion
 
-        // WipoGram: reset local wallet-card cache v2. These are presentation caches only.
+        // WipoGram: reset only the selected Money-card backdrop. Preserve all NFT stickers and geometry.
         // Keep wallet address, balance, rates, transactions, pending transfers, collectibles and TON Connect.
         if decodedSchemaVersion < Self.currentSchemaVersion {
-            self.cardStickersByWallet.removeAll()
+            self.cardStickersByWallet = self.cardStickersByWallet.mapValues { stickers in
+                stickers.map { $0.withStyle(nil) }
+            }
             self.cardStickerDirtyWallets.removeAll()
             self.serverCardsByWallet.removeAll()
             self.schemaVersion = Self.currentSchemaVersion
@@ -131,7 +133,9 @@ def patch_stored_state_test(root):
         let pending = WalletContext.PendingTransfer(id: "transfer", recipient: "recipient", amount: 1_000_000_000,
             comment: nil, createdAt: 1, status: .broadcasting, isPreparing: true)
         let nft = self.nft("still-owned")
-        let sticker = self.sticker("still-owned")
+        let style = WalletContext.CardGiftStyle(innerColor: 0xffaa00, outerColor: 0x884400,
+            patternColor: 0x663300, patternFile: Data([9, 8, 7]))
+        let sticker = self.sticker("still-owned").withStyle(style)
         let serverSticker = WalletCard.Sticker(coordinates: sticker.serverSticker.coordinates, nft: nft)
         var stored = WalletStoredState()
         stored.schemaVersion = 1
@@ -146,7 +150,15 @@ def patch_stored_state_test(root):
 
         let restored = try JSONDecoder().decode(WalletStoredState.self, from: JSONEncoder().encode(stored))
         XCTAssertEqual(restored.schemaVersion, WalletStoredState.currentSchemaVersion)
-        XCTAssertTrue(restored.cardStickersByWallet.isEmpty)
+        let retained = try XCTUnwrap(restored.cardStickersByWallet["wallet-a"])
+        XCTAssertEqual(retained.count, 1)
+        XCTAssertEqual(retained[0].gift.address, "still-owned")
+        XCTAssertNil(retained[0].style)
+        XCTAssertEqual(retained[0].giftStyle, style)
+        XCTAssertEqual(retained[0].x, sticker.x)
+        XCTAssertEqual(retained[0].y, sticker.y)
+        XCTAssertEqual(retained[0].angle, sticker.angle)
+        XCTAssertEqual(retained[0].scale, sticker.scale)
         XCTAssertTrue(restored.cardStickerDirtyWallets.isEmpty)
         XCTAssertTrue(restored.serverCardsByWallet.isEmpty)
         XCTAssertEqual(restored.walletAddress, "wallet-a")
