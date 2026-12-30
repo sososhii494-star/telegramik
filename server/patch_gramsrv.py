@@ -13,6 +13,17 @@ import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 
+# Проверяем версию gramsrv ДО любых изменений. С середины декабря 2026 в gramsrv своя карта Money
+# (walletCardForUser/localWalletCard) и новые миграции с датами раньше наших 20261229…/20261230…:
+# на базе WipoGram они могут не выполниться, поэтому обновляться «на свежий код» нельзя.
+WIPO_GRAMSRV_COMMIT = "c82cd194c5dc7c4ce2d413f68d095c3626de351f"
+_wg = os.path.join(root, "internal/rpc/widgets.go")
+if not os.path.isfile(_wg):
+    sys.exit("ОШИБКА patch_gramsrv: %s — это не папка gramsrv" % root)
+if "func (r *Router) walletCardForUser(" in open(_wg, encoding="utf-8").read():
+    sys.exit("ОШИБКА patch_gramsrv: эта версия gramsrv слишком новая для правок WipoGram, файлы не изменены.\n"
+             "Нужна версия " + WIPO_GRAMSRV_COMMIT + " (номер целиком: по короткому GitHub её не отдаёт).")
+
 # Durable schema for the user-owned Money card layout. The down migration is
 # deliberately data-preserving: rolling the application back must not delete
 # users' NFT placements/background selections.
@@ -766,9 +777,11 @@ func wipoMaintenance() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if !wipoFixesReady { // один раз за запуск: CREATE INDEX даже с IF NOT EXISTS берёт блокировку таблицы
-		if _, err := db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_unique_star_gifts_gift_idx ON unique_star_gifts (gift_id) WHERE NOT burned`); err == nil {
-			wipoFixesReady = true
-		}
+		_, err1 := db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_unique_star_gifts_gift_idx ON unique_star_gifts (gift_id) WHERE NOT burned`)
+		// рейтинг каждого пользователя считается раз в 2 минуты; без индекса запрос каждый раз читал всю историю звёзд
+		_, err2 := db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_stars_tx_gift_conversion_peer_idx ON stars_transactions (peer_id)
+WHERE peer_type='user' AND amount>0 AND reason='gift' AND title='Star gift conversion'`)
+		wipoFixesReady = err1 == nil && err2 == nil
 	}
 	_, _ = db.Exec(ctx, `UPDATE unique_star_gifts u SET craft_chance_permille=$1, updated_at=now()
 WHERE u.craft_chance_permille=0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''
@@ -1001,7 +1014,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30e"
+WIPO_PATCH_VERSION = "2026-12-30f"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
