@@ -1138,6 +1138,26 @@ def _wipo_sub(rel, pairs):
             die(rel + ": не нашёл место для NFT в блокчейне: " + old[:60])
         t = t.replace(old, new, 1)
     open(fp, "w", encoding="utf-8").write(t)
+
+# The Community getFullChannel branch returns early, before the normal
+# channelFull verification overlay. Apply the same public badge projection there.
+_wipo_sub("internal/rpc/channels_core.go", [(
+    """\t\t\tout := &tg.MessagesChatFull{
+\t\t\t\tFullChat: tgCommunityFull(view),
+\t\t\t\tChats:    tgCommunityHydratedChats(userID, view),
+\t\t\t\tUsers:    tgUsers(view.Users),
+\t\t\t}
+\t\t\tr.applyPeerReadModels(ctx, userID, out.Users, out.Chats)""",
+    """\t\t\tout := &tg.MessagesChatFull{
+\t\t\t\tFullChat: tgCommunityFull(view),
+\t\t\t\tChats:    tgCommunityHydratedChats(userID, view),
+\t\t\t\tUsers:    tgUsers(view.Users),
+\t\t\t}
+\t\t\tif full, ok := out.FullChat.(*tg.ChannelFull); ok {
+\t\t\t\tr.applyBotVerificationToChannelFull(ctx, ref.ID, full)
+\t\t\t}
+\t\t\tr.applyPeerReadModels(ctx, userID, out.Users, out.Chats)""")])
+print("Community channelFull: custom verification overlay included")
 _wipo_sub("internal/store/postgres/user.go", [(
     '''gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
 			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {''',
