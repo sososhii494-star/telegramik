@@ -62,6 +62,9 @@ jobs:
           assert "feature_wallet_card.py" in ios_workflow
           assert "WIPO_PACKAGE=\"com.wipogram.me\"" in android_workflow
           assert "WipoGram: card colour from any collectible gift" in android
+          assert "patch_profile_gift_orbit" not in android, "Android pinned profile NFT placement must remain upstream"
+          assert "live public WalletCard overlay" in server, "Money balance/card should be attached for other profile viewers"
+          assert "currentUserID == u.ID" not in server, "Public Money card must not be restricted to the owner"
           assert "SET bg_unique_id = 0" in server, "Server migration must reset only selected background"
           assert "SET stickers = '[]'::jsonb" not in server, "Server migration must preserve NFT positions"
           assert "DROP TABLE wipo_wallet_cards" not in server
