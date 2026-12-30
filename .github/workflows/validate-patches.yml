@@ -8,6 +8,7 @@ on:
       - "android/**"
       - "branding/**"
       - "patches/**"
+      - "server/**"
       - ".github/workflows/**"
 
 permissions:
@@ -34,7 +35,8 @@ jobs:
             patches/feature_legacy_profile.py \
             patches/feature_wallet_card.py \
             patches/speedup.py \
-            patches/onone.py
+            patches/onone.py \
+            server/patch_gramsrv.py
 
       - name: Check upgrade guardrails
         run: |
@@ -45,13 +47,23 @@ jobs:
           android_workflow = Path(".github/workflows/build-apk.yml").read_text(encoding="utf-8")
           ios_card = Path("patches/feature_wallet_card.py").read_text(encoding="utf-8")
           ios_workflow = Path(".github/workflows/build-ipa.yml").read_text(encoding="utf-8")
+          server = Path("server/patch_gramsrv.py").read_text(encoding="utf-8")
 
           assert "MAX_CARD_STICKERS = 10" in android, "Android must preserve Telegram's 10 NFT card capacity"
-          assert "isCardBgGift(int currentAccount, String slug)" in android
+          assert "WipoGram: colour requires an NFT backdrop attribute" in android
+          assert 'prefs.edit().remove("style")' in android, "Android reset must preserve NFT sticker placements"
+          assert "prefs.edit().clear()" not in android, "Android reset must not clear the whole card layout"
+          assert "hasServerState()" in android and "wallet.hasServerState()" in android, "Money balance must not depend on the local TON engine"
           assert "static let maxStickers = 5" not in ios_card, "iOS must not lower the existing NFT card capacity"
+          assert "cardAppearanceVersion" in ios_card and "cardStickerDirtyWallets.removeAll()" not in ios_card
+          assert "WipoGram: server-managed Money wallet without native engine" in ios_card
+          assert "WipoGram: empty server-managed public key is not adopted" in ios_card
           assert "feature_legacy_profile.py" in ios_workflow
           assert "feature_wallet_card.py" in ios_workflow
           assert "WIPO_PACKAGE=\"com.wipogram.me\"" in android_workflow
           assert "WipoGram: card colour from any collectible gift" in android
-          print("WipoGram patch syntax and upgrade guardrails: OK")
+          assert "SET bg_unique_id = 0" in server, "Server migration must reset only selected background"
+          assert "SET stickers = '[]'::jsonb" not in server, "Server migration must preserve NFT positions"
+          assert "DROP TABLE wipo_wallet_cards" not in server
+          print("WipoGram patch syntax and Money-card data-preservation guardrails: OK")
           PY
