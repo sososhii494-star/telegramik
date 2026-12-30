@@ -75,8 +75,8 @@ if "WipoGram: live wallet card overlay" not in s:
     if s.count(anchor) != 2:
         die("users.go: expected two UserFull response paths for live wallet-card overlay; got %d" % s.count(anchor))
     s = s.replace(anchor, """\t// WipoGram: live wallet card overlay. Do not disable the UserFull cache.
-\t// Wallet address and balance are private; only attach them to the owner's own profile.
-\tif !u.Bot && currentUserID == u.ID {
+\t// Balance and card design are shown to everyone, as in Telegram (owner's decision, 2026-12-30).
+\tif !u.Bot {
 \t\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
 \t\t\tfull.SetWalletCard(card)
 \t\t}
@@ -1014,7 +1014,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30f"
+WIPO_PATCH_VERSION = "2026-12-30g"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
