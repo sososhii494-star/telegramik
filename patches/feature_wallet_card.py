@@ -246,7 +246,6 @@ def patch_ios_server_managed_wallet(root):
             old_rotation = "if case let .ready(backupEnabled, _, _, address, publicKey, _) = value, !backupEnabled {"
             new_rotation = "if case let .ready(backupEnabled, _, _, address, publicKey, _) = value, !backupEnabled && !publicKey.isEmpty { // " + rotation_marker
             source = replace_once(source, old_rotation, new_rotation, "пропуск локального key rotation для пустого ключа")
-        }
         open(path, "w", encoding="utf-8").write(source)
 
     # A getState() poll must not try to reconcile a zero-length server-managed
