@@ -60,6 +60,9 @@ jobs:
           assert "WipoGram: empty server-managed public key is not adopted" in ios_card
           assert "feature_legacy_profile.py" in ios_workflow
           assert "feature_wallet_card.py" in ios_workflow
+          assert "feature_status_always.py" in ios_workflow
+          status_always = open("patches/feature_status_always.py", encoding="utf-8").read()
+          assert "ProfileScreenComponent.swift" in status_always, "iOS new profile NFT backdrop must not be hidden for suspicious peers"
           assert "WIPO_PACKAGE=\"com.wipogram.me\"" in android_workflow
           assert "WipoGram: card colour from any collectible gift" in android
           assert "patch_profile_gift_orbit" not in android, "Android pinned profile NFT placement must remain upstream"
