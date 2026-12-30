@@ -59,21 +59,20 @@ s = open(p, encoding="utf-8").read()
 
 
 # UserFull keeps its shared projection cache. The wallet card is a live overlay,
-# refreshed in both cache-hit and cache-miss responses so the balance never waits
-# for the 30-minute profile cache to expire.
-if "WipoGram: live wallet card overlay" not in s:
-    anchor = "\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
+# refreshed in both cache-hit and cache-miss responses. Its balance, address and
+# NFT card layout are public by the owner's explicit WipoGram product setting.
+if "WipoGram: live public wallet card overlay" not in s:
+    anchor = "\\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
     if s.count(anchor) != 2:
         die("users.go: expected two UserFull response paths for live wallet-card overlay; got %d" % s.count(anchor))
-    s = s.replace(anchor, """\t// WipoGram: live wallet card overlay. Do not disable the UserFull cache.
-\t// Wallet address and balance are private; only attach them to the owner's own profile.
-\tif !u.Bot && currentUserID == u.ID {
-\t\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
-\t\t\tfull.SetWalletCard(card)
-\t\t}
-\t}
+    s = s.replace(anchor, """\\t// WipoGram: live public WalletCard overlay (balance, address and NFT layout).
+\\tif !u.Bot {
+\\t\\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
+\\t\\t\\tfull.SetWalletCard(card)
+\\t\\t}
+\\t}
 """ + anchor)
-    print("карта Money: баланс обновляется поверх кэша UserFull")
+    print("карта Money: баланс и оформление доступны всем в профилях")
 
 open(p, "w", encoding="utf-8").write(s)
 
