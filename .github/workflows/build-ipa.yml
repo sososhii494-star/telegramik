@@ -105,6 +105,7 @@ jobs:
           grep -q 'WipoGram: empty server-managed public key is not adopted' submodules/WalletContext/Sources/WalletContextImpl.swift
           grep -q 'WipoGram: skip key-rotation cleanup for server-managed wallet' submodules/WalletContext/Sources/WalletContextImpl.swift
           grep -q 'WipoGram: server wallet has no local TON pending queue' submodules/WalletContext/Sources/WalletSynchronization.swift
+          grep -q 'WipoGram: no native transfer hash resolution for server-managed wallet' submodules/WalletContext/Sources/WalletTransfers.swift
           grep -q 'WipoGram: server-managed Money uses API polling, not native TON stream' submodules/WalletContext/Sources/WalletStreaming.swift
           grep -q 'WipoGram: suspend local client for server-managed wallet' submodules/WalletContext/Sources/WalletEngineRuntime.swift
           grep -q 'WipoGram: reset only selected Money-card background once' submodules/WalletContext/Sources/WalletStoredState.swift
