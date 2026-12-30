@@ -29,13 +29,20 @@ migration_files = {
     "20261229010000_wipo_wallet_cards.down.sql": """-- Intentionally retain the WipoGram Money card table and user data on rollback.
 SELECT 1;
 """,
+    # NFT-номера не только +888: ещё +999, +000 и +111. Выданные номера не меняются.
+    "20261230010000_wipo_nft_number_codes.up.sql": """ALTER TABLE collectible_phones DROP CONSTRAINT IF EXISTS collectible_phones_phone_check;
+ALTER TABLE collectible_phones ADD CONSTRAINT collectible_phones_phone_check CHECK (phone ~ '^(888|999|000|111)[0-9]{4,12}$');
+""",
+    "20261230010000_wipo_nft_number_codes.down.sql": """-- Intentionally keep the wider check: numbers with the new codes may already belong to users.
+SELECT 1;
+""",
 }
 for filename, content in migration_files.items():
     migration_path = os.path.join(migration_dir, filename)
     if os.path.exists(migration_path):
         existing = open(migration_path, encoding="utf-8").read()
         if existing != content:
-            die("migration %s уже существует с другим содержимым" % filename)
+            sys.exit("ОШИБКА patch_gramsrv: migration %s уже существует с другим содержимым" % filename)
     else:
         with open(migration_path, "w", encoding="utf-8") as migration_file:
             migration_file.write(content)
@@ -331,11 +338,33 @@ func wipoNftAddress(uniqueID int64) string {
 	return "0:" + hex.EncodeToString(sum[:])
 }
 
-func (r *Router) wipoOwnedNfts(ctx context.Context, userID int64) ([]domain.UniqueStarGift, error) {
+// wipoOwnedNftIDs lists every active collectible of the user, newest first. The gift service
+// stops at MaxSavedStarGiftsLimit (100): older NFTs could not be put on the card, and the iPhone
+// app removed them from it because the "complete" inventory did not contain them.
+func (r *Router) wipoOwnedNftIDs(ctx context.Context, userID int64) ([]int64, error) {
 	if r.deps.Gifts == nil || userID <= 0 {
 		return nil, errors.New("collectible gift service is unavailable")
 	}
-	return r.deps.Gifts.ListUniqueByOwner(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, domain.MaxSavedStarGiftsLimit)
+	db := wipoCardDB()
+	if db == nil {
+		gifts, err := r.deps.Gifts.ListUniqueByOwner(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, domain.MaxSavedStarGiftsLimit)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]int64, 0, len(gifts))
+		for _, gift := range gifts {
+			ids = append(ids, gift.ID)
+		}
+		return ids, nil
+	}
+	rows, err := db.Query(ctx, `SELECT u.id FROM unique_star_gifts u
+JOIN peer_star_gifts sg ON sg.id=u.source_saved_gift_id
+WHERE u.owner_peer_type=$1 AND u.owner_peer_id=$2 AND NOT u.burned AND u.owner_address='' AND sg.lifecycle_status='active'
+ORDER BY u.id DESC`, string(domain.PeerTypeUser), userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 func wipoNftItem(gift domain.UniqueStarGift, ownerAddress string) tg.WalletNftItem {
@@ -351,11 +380,11 @@ func wipoNftItem(gift domain.UniqueStarGift, ownerAddress string) tg.WalletNftIt
 
 // handled=false means this user has no local collectibles and the chain provider may answer.
 func (r *Router) wipoWalletNfts(ctx context.Context, userID int64, ownerAddress, offset string, limit int) (*tg.WalletNftItems, bool, error) {
-	gifts, err := r.wipoOwnedNfts(ctx, userID)
+	ids, err := r.wipoOwnedNftIDs(ctx, userID)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(gifts) == 0 {
+	if len(ids) == 0 {
 		return nil, false, nil
 	}
 	if limit <= 0 {
@@ -367,19 +396,26 @@ func (r *Router) wipoWalletNfts(ctx context.Context, userID int64, ownerAddress,
 	start := 0
 	if offset != "" {
 		start, err = strconv.Atoi(offset)
-		if err != nil || start < 0 || start > len(gifts) {
+		if err != nil || start < 0 || start > len(ids) {
 			return nil, true, inputRequestInvalidErr()
 		}
 	}
 	end := start + limit
-	if end > len(gifts) {
-		end = len(gifts)
+	if end > len(ids) {
+		end = len(ids)
+	}
+	page := ids[start:end]
+	owned, err := r.wipoOwnedNftsByIDs(ctx, userID, page)
+	if err != nil {
+		return nil, false, err
 	}
 	out := &tg.WalletNftItems{Items: make([]tg.WalletNftItem, 0, end-start)}
-	for _, gift := range gifts[start:end] {
-		out.Items = append(out.Items, wipoNftItem(gift, ownerAddress))
+	for _, id := range page {
+		if gift, ok := owned[id]; ok {
+			out.Items = append(out.Items, wipoNftItem(gift, ownerAddress))
+		}
 	}
-	if end < len(gifts) {
+	if end < len(ids) {
 		out.SetNextOffset(strconv.Itoa(end))
 	}
 	return out, true, nil
@@ -469,15 +505,13 @@ func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.
 	if len(req.Stickers) > wipoCardStickerLimit {
 		return nil, tgerr.New(400, "WALLET_STICKER_LIMIT_EXCEEDED")
 	}
-	gifts, err := r.wipoOwnedNfts(ctx, userID)
+	ownedIDs, err := r.wipoOwnedNftIDs(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
 	}
-	byAddress := make(map[string]int64, len(gifts))
-	owned := make(map[int64]domain.UniqueStarGift, len(gifts))
-	for _, gift := range gifts {
-		byAddress[wipoNftAddress(gift.ID)] = gift.ID
-		owned[gift.ID] = gift
+	byAddress := make(map[string]int64, len(ownedIDs))
+	for _, id := range ownedIDs {
+		byAddress[wipoNftAddress(id)] = id
 	}
 	seen := make(map[int64]bool, len(req.Stickers))
 	stickers := make([]wipoCardSticker, 0, len(req.Stickers))
@@ -510,6 +544,14 @@ func (r *Router) wipoSetCardStickers(ctx context.Context, userID int64, req *tg.
 			return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
 		}
 		bg = id
+	}
+	placed := make([]int64, 0, len(stickers))
+	for _, sticker := range stickers {
+		placed = append(placed, sticker.ID)
+	}
+	owned, err := r.wipoOwnedNftsByIDs(ctx, userID, placed)
+	if err != nil {
+		return nil, internalErr()
 	}
 	db := wipoCardDB()
 	if db == nil {
@@ -710,6 +752,8 @@ func init() {
 	}()
 }
 
+var wipoFixesReady bool
+
 func wipoMaintenance() {
 	db := wipoCardDB()
 	if db == nil {
@@ -721,7 +765,11 @@ func wipoMaintenance() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_unique_star_gifts_gift_idx ON unique_star_gifts (gift_id) WHERE NOT burned`)
+	if !wipoFixesReady { // один раз за запуск: CREATE INDEX даже с IF NOT EXISTS берёт блокировку таблицы
+		if _, err := db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_unique_star_gifts_gift_idx ON unique_star_gifts (gift_id) WHERE NOT burned`); err == nil {
+			wipoFixesReady = true
+		}
+	}
 	_, _ = db.Exec(ctx, `UPDATE unique_star_gifts u SET craft_chance_permille=$1, updated_at=now()
 WHERE u.craft_chance_permille=0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''
   AND EXISTS (SELECT 1 FROM star_gift_collectible_models m WHERE m.collectible_revision_id=u.collectible_revision_id AND m.crafted)`, chance)
@@ -729,16 +777,17 @@ WHERE u.craft_chance_permille=0 AND NOT u.burned AND NOT u.crafted AND u.owner_a
 FROM unique_star_gifts u
 WHERE p.unique_gift_id=u.id AND p.can_craft_at=0 AND p.lifecycle_status='active' AND p.owner_peer_type='user'
   AND u.craft_chance_permille>0 AND NOT u.burned AND NOT u.crafted AND u.owner_address=''`)
-	_, _ = db.Exec(ctx, `WITH agg AS (
-  SELECT c.gift_id,
-    (SELECT count(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
-      WHERE u.gift_id=c.gift_id AND NOT l.suspended) AS n,
-    COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
-      WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0) AS m
-  FROM star_gift_catalog c)
-UPDATE star_gift_catalog c SET availability_resale=agg.n, resell_min_stars=agg.m, updated_at=now()
-FROM agg WHERE agg.gift_id=c.gift_id
-  AND (c.availability_resale::bigint, c.resell_min_stars::bigint) IS DISTINCT FROM (agg.n::bigint, agg.m::bigint)`)
+	// Считаем ровно те лоты, что отдаёт список маркета (без выведенных в блокчейн и без удалённых продавцов),
+	// иначе плитка обещает лоты, которых в списке нет. Та же формула у бота; лоты считаются одним проходом, а не отдельным запросом на каждый подарок.
+	_, _ = db.Exec(ctx, `WITH s AS (
+  SELECT u.gift_id, count(*)::bigint AS n,
+    COALESCE(min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END), 0)::bigint AS m
+  FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id
+  WHERE NOT l.suspended AND NOT u.burned AND u.owner_address=''
+    AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id=l.seller_peer_id AND l.seller_peer_type='user' AND su.deleted_at IS NOT NULL) GROUP BY u.gift_id),
+v AS (SELECT c.gift_id, COALESCE(s.n,0) AS n, COALESCE(s.m,0) AS m FROM star_gift_catalog c LEFT JOIN s ON s.gift_id=c.gift_id)
+UPDATE star_gift_catalog c SET availability_resale=v.n, resell_min_stars=v.m, updated_at=now()
+FROM v WHERE v.gift_id=c.gift_id AND (c.availability_resale<>v.n OR c.resell_min_stars<>v.m)`)
 }
 """
 fp = os.path.join(root, "internal/rpc/wipo_fixes.go")
@@ -952,7 +1001,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-29e"
+WIPO_PATCH_VERSION = "2026-12-30e"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -2766,6 +2815,8 @@ DROP TRIGGER IF EXISTS wipo_gift_value_fill ON unique_star_gifts;
 CREATE TRIGGER wipo_gift_value_fill BEFORE INSERT OR UPDATE OF last_sale_amount, last_sale_currency, gift_id, burned
   ON unique_star_gifts FOR EACH ROW EXECUTE FUNCTION wipo_gift_value_fill();`
 
+var wipoGiftValueReady bool
+
 func wipoGiftValues() {
 	db := wipoCardDB()
 	if db == nil {
@@ -2774,8 +2825,11 @@ func wipoGiftValues() {
 	rate := wipoStarRubKopecks()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	_, _ = db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_star_gift_sales_unique_idx ON star_gift_sales (unique_gift_id)`)
-	_, _ = db.Exec(ctx, fmt.Sprintf(wipoGiftValueTrigger, rate))
+	if !wipoGiftValueReady { // один раз за запуск: пересоздание триггера полностью блокирует таблицу NFT
+		_, err1 := db.Exec(ctx, `CREATE INDEX IF NOT EXISTS wipo_star_gift_sales_unique_idx ON star_gift_sales (unique_gift_id)`)
+		_, err2 := db.Exec(ctx, fmt.Sprintf(wipoGiftValueTrigger, rate))
+		wipoGiftValueReady = err1 == nil && err2 == nil
+	}
 	_, _ = db.Exec(ctx, `WITH g AS (
   SELECT x.gift_id, COALESCE(
     (SELECT AVG(sa.amount)::bigint FROM star_gift_sales sa JOIN unique_star_gifts su ON su.id=sa.unique_gift_id
@@ -3174,6 +3228,11 @@ _wipo_sub("internal/rpc/wallet_gram_transfer.go", [(
 			updates.Updates = append(updates.Updates, state)
 		}
 		// Balance pushes""")])
+# 47c. Второе место, откуда уходил настоящий ключ: перевод через блокчейн-провайдер. После него состояние
+#      кошелька в приложении менялось, и Android снова зависал на загрузке карты.
+_wipo_sub("internal/rpc/wallet_gram_transfer.go", [(
+    "Address: current.Address, PublicKey: current.PublicKey, Balance: balance}}\n",
+    "Address: current.Address, PublicKey: []byte{}, Balance: balance}} // WipoGram: chain transfer, no key\n")])
 print("кошелёк: iPhone без TON-движка")
 
 # 48. Bot API для чат-менеджера: banChatMember, unbanChatMember, restrictChatMember, leaveChat
@@ -3936,9 +3995,6 @@ _wipo_sub("internal/store/postgres/star_gift_lifecycle.go", [(
     "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON { // WipoGram: 14,399999999 → 14,4\n"
     "\t\t\t\trounded := *req.Amount\n\t\t\t\trounded.Amount = (rounded.Amount + 500000) / 1000000 * 1000000\n\t\t\t\treq.Amount = &rounded\n\t\t\t}\n"
     "\t\t\tif req.Amount.Currency == domain.StarGiftCurrencyTON && (req.Amount.Amount < 10000000 ||")])
-_wipo_sub("internal/rpc/wipo_fixes.go", [(
-    "    COALESCE((SELECT min(l.amount) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND l.currency='XTR' AND NOT l.suspended), 0) AS m",
-    "    COALESCE((SELECT min(CASE WHEN l.currency='XTR' THEN l.amount ELSE GREATEST(1, CEIL(l.amount::numeric*1.3448279670684584/0.013/1e9))::bigint END) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id\n      WHERE u.gift_id=c.gift_id AND NOT l.suspended), 0) AS m")])
 print("маркет: продажа подарков за GRAM")
 
 
@@ -4098,3 +4154,149 @@ if '"rarity_kind":"legendary","crafted":true' not in _test_api_src:
         raise SystemExit("server_test.go: collectible assertion anchor mismatch")
     _test_api_src = _test_api_src.replace(_old_assert, _new_assert, 1)
     open(_test_api, "w", encoding="utf-8").write(_test_api_src)
+
+
+# 48. NFT-номера +999, +000 и +111 наравне с +888: выпуск, вход по такому номеру, карточка номера,
+#     код в списке стран (без него приложения не дают войти и показывают номер без пробелов).
+_wipo_sub("internal/domain/collectible_phone.go", [(
+    '''func ValidCollectiblePhone(phone string) bool {
+	if len(phone) < MinCollectiblePhoneLength || len(phone) > MaxCollectiblePhoneLength || !strings.HasPrefix(phone, "888") {''',
+    '''// WipoCollectiblePhoneCodes are the codes of anonymous (NFT) numbers in WipoGram.
+var WipoCollectiblePhoneCodes = []string{"888", "999", "000", "111"}
+
+func wipoCollectiblePhoneCode(digits string) bool {
+	for _, code := range WipoCollectiblePhoneCodes {
+		if strings.HasPrefix(digits, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidCollectiblePhone(phone string) bool {
+	if len(phone) < MinCollectiblePhoneLength || len(phone) > MaxCollectiblePhoneLength || !wipoCollectiblePhoneCode(phone) {''')])
+_wipo_sub("internal/domain/account.go", [(
+    '''		len(digits) <= MaxCollectiblePhoneLength &&
+		strings.HasPrefix(digits, "888") {''',
+    '''		len(digits) <= MaxCollectiblePhoneLength &&
+		wipoCollectiblePhoneCode(digits) {''')])
+_wipo_sub("internal/compat/tdesktop/defaults.go", [(
+    '''			&tg.JSONString{Value: "888"},
+''',
+    '''			&tg.JSONString{Value: "888"}, &tg.JSONString{Value: "999"}, &tg.JSONString{Value: "000"}, &tg.JSONString{Value: "111"},
+''')])
+_wipo_sub("internal/app/help/service.go", [
+    ('"fragment_prefixes":["888"]', '"fragment_prefixes":["888","999","000","111"]'),
+    ('''	list := s.loadCountries(ctx)
+	return list, hash != 0 && hash == list.Hash, nil''',
+     '''	list := wipoNumberCodes(s.loadCountries(ctx))
+	return list, hash != 0 && hash == list.Hash, nil''')])
+open(os.path.join(root, "internal/app/help/wipo_number_codes.go"), "w", encoding="utf-8").write('''package help
+
+import "telesrv/internal/domain"
+
+// wipoNumberCodes adds the calling codes of WipoGram NFT numbers to "Anonymous Numbers" (FT).
+// The apps take the number format and the codes accepted on the login screen from this list.
+// The cached list is shared, so everything that changes is copied.
+func wipoNumberCodes(list domain.CountriesList) domain.CountriesList {
+	known := map[string]bool{}
+	ft := -1
+	for i, country := range list.Countries {
+		if country.ISO2 == "FT" {
+			ft = i
+		}
+		for _, code := range country.CountryCodes {
+			known[code.CountryCode] = true
+		}
+	}
+	added := []domain.CountryCode{}
+	for _, code := range domain.WipoCollectiblePhoneCodes {
+		if !known[code] {
+			added = append(added, domain.CountryCode{CountryCode: code, Patterns: []string{"XXXX XXXX"}})
+		}
+	}
+	if len(added) == 0 {
+		return list
+	}
+	countries := append([]domain.Country(nil), list.Countries...)
+	if ft < 0 {
+		countries = append(countries, domain.Country{ISO2: "FT", DefaultName: "Anonymous Numbers", CountryCodes: added})
+	} else {
+		country := countries[ft]
+		country.CountryCodes = append(append([]domain.CountryCode(nil), country.CountryCodes...), added...)
+		countries[ft] = country
+	}
+	// a new hash makes the apps download the list again
+	hash := (list.Hash ^ 0x5749504f) & 0x7fffffff
+	if hash == 0 {
+		hash = 1
+	}
+	return domain.CountriesList{Hash: hash, Countries: countries}
+}
+''')
+print("NFT-номера: +888, +999, +000, +111")
+
+
+# 49. Короткие NFT-юзернеймы: от 1 символа и с цифры в начале (@1, @ai, @aii). Выпустить такой может только
+#     админ через бота; обычный юзернейм, который человек ставит себе сам, проверяется по-старому.
+_wipo_sub("internal/domain/collectible_username.go", [
+    ("	MinCollectibleUsernameLength = 4\n", "	MinCollectibleUsernameLength = 1 // WipoGram: @1, @ai\n"),
+    ('''	return validUsernameChars(username, MinCollectibleUsernameLength, MaxCollectibleUsernameLength)
+}''',
+     '''	// WipoGram: a collectible name may start with a digit
+	if username != "" && username[0] >= '0' && username[0] <= '9' {
+		return validUsernameChars("a"+username, MinCollectibleUsernameLength+1, MaxCollectibleUsernameLength+1)
+	}
+	return validUsernameChars(username, MinCollectibleUsernameLength, MaxCollectibleUsernameLength)
+}''')])
+_wipo_sub("internal/rpc/internal_webpage.go", [(
+    "`^[A-Za-z][A-Za-z0-9_]{3,31}$`", "`^[A-Za-z0-9][A-Za-z0-9_]{0,31}$`")])
+# поиск: на 1–2 символа ищем только точное имя (раньше сервер отвечал ошибкой «слишком короткий запрос»)
+_wipo_sub("internal/rpc/contacts.go", [(
+    '''	if utf8.RuneCountInString(query) < 3 {
+		return nil, queryTooShortErr()
+	}
+	if utf8.RuneCountInString(query) > maxContactSearchQLen {''',
+    '''	if utf8.RuneCountInString(query) < 3 {
+		return r.wipoShortUsernameSearch(ctx, query)
+	}
+	if utf8.RuneCountInString(query) > maxContactSearchQLen {''')])
+open(os.path.join(root, "internal/rpc/wipo_short_username.go"), "w", encoding="utf-8").write('''package rpc
+
+import (
+	"context"
+
+	"github.com/iamxvbaba/td/tg"
+
+	"telesrv/internal/domain"
+)
+
+// wipoShortUsernameSearch finds the exact owner of a one or two character NFT username.
+func (r *Router) wipoShortUsernameSearch(ctx context.Context, query string) (*tg.ContactsFound, error) {
+	if !domain.ValidCollectibleUsername(query) {
+		return nil, queryTooShortErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	res := domain.UserSearchResult{}
+	if svc, ok := r.deps.Users.(UserIdentityService); ok {
+		if u, found, err := svc.ResolveUsername(ctx, userID, query); err == nil && found {
+			res.Results = []domain.User{u}
+		}
+	}
+	if len(res.Results) == 0 && r.deps.Channels != nil {
+		if ch, found, err := r.deps.Channels.ResolvePublicUsername(ctx, userID, query); err == nil && found {
+			res.ChannelResults = []domain.Channel{ch}
+		}
+	}
+	if len(res.Results) == 0 && len(res.ChannelResults) == 0 {
+		return nil, queryTooShortErr()
+	}
+	return r.tgContactsFound(ctx, userID, r.withUserSearchPresence(res)), nil
+}
+''')
+# проверка сборки ждала, что «ab» — слишком коротко; теперь неверное имя — «a-b»
+_wipo_sub("internal/admin/service_test.go", [('Username:    "ab", Currency', 'Username:    "a-b", Currency')])
+print("NFT-юзернеймы: от 1 символа и с цифры")

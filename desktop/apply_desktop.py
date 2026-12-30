@@ -3,7 +3,9 @@
   * все DC -> WIPO_SERVER_IP:WIPO_SERVER_PORT (IP — из секрета SERVER_IP в GitHub), IPv6 выключен;
   * RSA-ключ сервера из branding/server_rsa.pub;
   * не ходит за «запасными» адресами настоящего Telegram (special config);
-  * своё имя и своя папка данных («WipoGram Desktop») — не мешает обычному Telegram Desktop.
+  * своё имя, значок и своя папка данных («WipoGram Desktop») — не мешает обычному Telegram Desktop;
+  * плитка маркета подарков открывается всегда: пустой список показывается пустым, при ошибке — сообщение;
+  * GRAM не показываются дважды: «заработок» в WipoGram — это тот же баланс кошелька.
 Запуск: python apply_desktop.py <папка tdesktop> <папка branding>
 """
 import os
@@ -32,6 +34,31 @@ def edit(path, fn):
     n = fn(s)
     if n != s:
         open(path, "w", encoding="utf-8", newline="").write(n)
+
+
+def icons(root, branding):
+    """значок программы, окна и панели задач из branding/AppIcon.png"""
+    src = os.path.join(branding, "AppIcon.png")
+    if not os.path.isfile(src):
+        return print("AppIcon.png нет — значок остаётся телеграмовский")
+    from PIL import Image, ImageDraw
+    art = os.path.join(root, "Telegram", "Resources", "art")
+    logo = Image.open(src).convert("RGB").resize((1024, 1024), Image.LANCZOS)
+
+    def shaped(margin, radius):
+        """со скруглёнными углами и прозрачным полем, как у значков Windows"""
+        side = 1024 - 2 * margin
+        mask = Image.new("L", (side * 2, side * 2), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, side * 2 - 1, side * 2 - 1), radius=int(side * 2 * radius), fill=255)
+        img = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+        img.paste(logo.resize((side, side), Image.LANCZOS), (margin, margin), mask.resize((side, side), Image.LANCZOS))
+        return img
+    plain, full = shaped(40, 0.22), shaped(0, 0.22)
+    plain.save(os.path.join(art, "icon256.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (256, 256)])
+    plain.resize((256, 256), Image.LANCZOS).save(os.path.join(art, "logo_256.png"))
+    full.resize((256, 256), Image.LANCZOS).save(os.path.join(art, "logo_256_no_margin.png"))
+    plain.save(os.path.join(art, "icon_round512@2x.png"))
+    print("значок программы заменён")
 
 
 def main():
@@ -91,6 +118,49 @@ def main():
             s = s.replace(old, new)
         return s
     edit(ver, fix_ver)
+
+    def swap(path, pairs):
+        def fix(s):
+            for a, b in pairs:
+                if b in s:
+                    continue
+                if s.count(a) != 1:
+                    die("%s: место для правки найдено %d раз: %s" % (path, s.count(a), a.strip()[:60]))
+                s = s.replace(a, b)
+            return s
+        edit(os.path.join(root, path), fix)
+
+    # Telegram молча ничего не делает, если список лотов пустой или сервер ответил ошибкой: плитка «не нажимается»
+    swap("Telegram/SourceFiles/boxes/star_gift_resale_box.cpp", [(
+        "\t\tif (!ShouldShowResaleGifts(options, info)) {\n\t\t\treturn;\n\t\t}\n\t\tinfo.title = title;\n",
+        "\t\tif (!info.giftId) { // WipoGram: always answer a click on the tile\n"
+        "\t\t\tif (const auto strong = weak.get()) {\n"
+        "\t\t\t\tstrong->showToast(\n"
+        "\t\t\t\t\tu\"Маркет не ответил. Попробуйте ещё раз.\"_q);\n"
+        "\t\t\t}\n"
+        "\t\t\treturn;\n\t\t}\n\t\tinfo.title = title;\n")])
+    swap("Telegram/SourceFiles/data/data_star_gift.cpp", [(
+        "\t\t\tconsumer.put_next(std::move(info));\n\t\t\tconsumer.put_done();\n\t\t}).fail([=](const MTP::Error &error) {\n"
+        "\t\t\tconsumer.put_next({});\n\t\t\tconsumer.put_done();\n\t\t}).send();\n\n"
+        "\t\tauto lifetime = rpl::lifetime();\n"
+        "\t\tlifetime.add([=] { session->api().request(requestId).cancel(); });\n"
+        "\t\treturn lifetime;\n\t};\n}\n\nrpl::producer<CraftGiftsDescriptor> CraftGiftsSlice(",
+        "\t\t\tconsumer.put_next(std::move(info));\n\t\t\tconsumer.put_done();\n\t\t}).fail([=](const MTP::Error &error) {\n"
+        "\t\t\tLOG((\"WipoGram: gift market error %1\").arg(error.type()));\n"
+        "\t\t\tconsumer.put_next({});\n\t\t\tconsumer.put_done();\n\t\t}).send();\n\n"
+        "\t\tauto lifetime = rpl::lifetime();\n"
+        "\t\tlifetime.add([=] { session->api().request(requestId).cancel(); });\n"
+        "\t\treturn lifetime;\n\t};\n}\n\nrpl::producer<CraftGiftsDescriptor> CraftGiftsSlice(")])
+    swap("Telegram/SourceFiles/wallet/wallet_content.cpp", [(
+        "\tsession->credits().tonLoad();\n\twrap->toggleOn(session->credits().tonBalanceValue(\n"
+        "\t) | rpl::map([](CreditsAmount value) {\n\t\treturn !value.empty();\n\t}), anim::type::normal);\n",
+        "\tsession->credits().tonLoad();\n\twrap->toggleOn(session->credits().tonBalanceValue(\n"
+        "\t) | rpl::map([](CreditsAmount) {\n\t\treturn false; // WipoGram: the earnings are the wallet's own balance\n"
+        "\t}), anim::type::normal);\n")])
+    swap("Telegram/Resources/winrc/Telegram.rc", [
+        ('VALUE "FileDescription", "Telegram Desktop"', 'VALUE "FileDescription", "WipoGram Desktop"'),
+        ('VALUE "ProductName", "Telegram Desktop"', 'VALUE "ProductName", "WipoGram Desktop"')])
+    icons(root, branding)
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(branding, "links_domain.py"), root])
     print("WipoGram Desktop: сервер (IP скрыт):%d, ключ сервера, своё имя и папка данных" % SERVER_PORT)

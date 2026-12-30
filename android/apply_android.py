@@ -443,6 +443,54 @@ def patch_wallet_engine_crash():
     print("кошелёк: без встроенного TON-движка")
 
 
+def patch_wallet_server_held():
+    # Кошелёк WipoGram ведёт сервер: public_key пустой, встроенный движок не создаётся. Штатный экран ждёт
+    # движок (isReady), поэтому баланс висел на загрузке, а NFT не загружались и карту нельзя было менять.
+    # Показ баланса, NFT и карты от движка больше не зависит; отправка по-прежнему требует isReady().
+    base = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/"
+    edits = {
+        "GramWallet.java": [(
+            """    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }
+""",
+            """    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }
+
+    /** WipoGram: the balance, the NFTs and the card can be shown; a server-held wallet has no key and no engine. */
+    public boolean isViewReady() {
+        return isReady() || !TextUtils.isEmpty(getAddress());
+    }
+""")],
+        "WalletActivity.java": [(
+            """        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+        if (!wallet.isReady()) {
+""",
+            """        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+        if (!wallet.isViewReady()) { // WipoGram
+"""), (
+            "        if (nftsList != null && GramWallet.getInstance(currentAccount).isReady()) nftsList.invalidate();\n",
+            "        if (nftsList != null && GramWallet.getInstance(currentAccount).isViewReady()) nftsList.invalidate(); // WipoGram\n")],
+        "WalletCardComponent.java": [(
+            "        if (currentWallet.isReady()) {\n",
+            "        if (currentWallet.isViewReady()) { // WipoGram\n")],
+    }
+    ready = {}
+    for name, pairs in edits.items():
+        s = read(base + name)
+        for old, new in pairs:
+            if new in s:
+                continue
+            if s.count(old) != 1:
+                die("%s: кошелёк без ключа — шаблон найден %d раз" % (name, s.count(old)))
+            s = s.replace(old, new)
+        ready[name] = s
+    for name, s in ready.items():
+        write(base + name, s)
+    print("кошелёк без ключа: баланс, NFT и карта работают")
+
+
 def patch_ads_close():
     # реклама MRKT: крестик прячет рекламу во всех каналах до перезапуска приложения (без Premium)
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -481,6 +529,184 @@ def patch_ads_close():
     print("реклама: крестик прячет её до перезапуска")
 
 
+def patch_anonymous_numbers():
+    """NFT-номера +999, +000 и +111 выглядят и открываются как +888: подпись «Анонимный номер», карточка по нажатию, пробелы"""
+    p = "TMessagesProj/src/main/java/org/telegram/PhoneFormat/PhoneFormat.java"
+    s = read(p)
+    old = """    public String format(String orig) {
+        if (!initialzed) {
+            return orig;
+        }
+"""
+    new = """    // WipoGram: коды NFT-номеров
+    public static boolean isAnonymousNumber(String phone) {
+        return phone != null && phone.matches("(888|999|000|111)\\\\d{4,12}");
+    }
+
+    public String format(String orig) {
+        if (!initialzed) {
+            return orig;
+        }
+        if (orig != null && orig.startsWith("+")) {
+            final String digits = strip(orig).substring(1);
+            if (isAnonymousNumber(digits) && !digits.startsWith("888")) {
+                return "+" + digits.substring(0, 3) + " " + digits.substring(3).replaceAll("(\\\\d{4})(?=\\\\d)", "$1 ");
+            }
+        }
+"""
+    if s.count(old) != 1:
+        die("PhoneFormat: format() найден %d раз" % s.count(old))
+    write(p, s.replace(old, new))
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java"
+    s = read(p)
+    for old, new in (
+            ("""if (position == phoneRow && user.phone.startsWith("888")) {""",
+             """if (position == phoneRow && PhoneFormat.isAnonymousNumber(user.phone)) {"""),
+            ("""isFragmentPhoneNumber = phoneNumber != null && phoneNumber.matches("888\\\\d{8}");""",
+             """isFragmentPhoneNumber = PhoneFormat.isAnonymousNumber(phoneNumber);""")):
+        if s.count(old) != 1:
+            die("ProfileActivity: NFT-номер — шаблон найден %d раз" % s.count(old))
+        s = s.replace(old, new)
+    write(p, s)
+    print("NFT-номера: +999, +000, +111 как +888")
+
+
+def patch_single_gram_balance():
+    # В Telegram «кошелёк» и «заработок GRAM» — разные счета, маркет подарков показывает их сумму. В WipoGram
+    # это один и тот же счёт на сервере, поэтому 20 GRAM в маркете превращались в 40. Счёт один — и число одно:
+    # ответ сервера на любом экране сразу обновляет остальные.
+    base = "TMessagesProj/src/main/java/org/telegram/ui/"
+    edits = {
+        "Stars/StarsController.java": [(
+            """                    this.balance = r.balance;
+                    this.minus = 0;
+""",
+            """                    this.balance = r.balance;
+                    this.minus = 0;
+                    wipoSyncWallet();
+"""), (
+            """        if (!this.balance.equals(balance)) {
+            this.balance = balance;
+            this.minus = 0;
+""",
+            """        if (!this.balance.equals(balance)) {
+            this.balance = balance;
+            this.minus = 0;
+            wipoSyncWallet();
+"""), (
+            """    public boolean balanceAvailable() {
+        return balanceLoaded;
+    }
+""",
+            """    /** WipoGram: the wallet and the Grams of the gifts are one account on the server. */
+    private void wipoSyncWallet() {
+        if (ton) org.telegram.ui.Wallet.GramWallet.getInstance(currentAccount).wipoSetBalance(balance.amount);
+    }
+
+    /** WipoGram: fresh numbers when a screen with the balance opens; what is known stays shown meanwhile. */
+    public void wipoRefreshBalance() {
+        if (!balanceLoading) getBalance(true, null, true);
+    }
+
+    public boolean balanceAvailable() {
+        return balanceLoaded;
+    }
+""")],
+        "Wallet/GramWallet.java": [(
+            """        this.state = state;
+        onStateUpdate();
+        notifyUpdate();
+        if (balanceChanged && transactions != null) {
+            transactions.invalidate();
+        }
+    }
+""",
+            """        this.state = state;
+        onStateUpdate();
+        notifyUpdate();
+        if (balanceChanged && transactions != null) {
+            transactions.invalidate();
+        }
+        wipoSyncStars();
+    }
+
+    /** WipoGram: the balance came with the gifts' Grams, the same account on the server. */
+    public void wipoSetBalance(long balance) {
+        if (!(state instanceof TL_wallet.TL_walletState) || ((TL_wallet.TL_walletState) state).balance == balance) return;
+        ((TL_wallet.TL_walletState) state).balance = balance;
+        balanceFromStreaming = false;
+        notifyUpdate();
+        if (transactions != null) transactions.invalidate();
+    }
+
+    private void wipoSyncStars() {
+        if (!(state instanceof TL_wallet.TL_walletState)) return;
+        final TL_stars.TL_starsTonAmount amount = new TL_stars.TL_starsTonAmount();
+        amount.amount = ((TL_wallet.TL_walletState) state).balance;
+        org.telegram.ui.Stars.StarsController.getTonInstance(currentAccount).updateBalance(amount);
+    }
+"""), (
+            """            this.state = state;
+            onStateUpdate();
+            notifyUpdate();
+        });
+""",
+            """            this.state = state;
+            onStateUpdate();
+            notifyUpdate();
+            wipoSyncStars(); // WipoGram
+        });
+""")],
+        "Gifts/ResaleGiftsFragment.java": [(
+            """            final AmountUtils.Amount ton = withWallet() ?
+                AmountUtils.Amount.fromNano(earnings.asNano() + Math.max(0, org.telegram.ui.Wallet.GramWallet.getInstance(currentAccount).getBalance()), AmountUtils.Currency.TON) :
+                earnings;
+""",
+            """            final AmountUtils.Amount ton = earnings; // WipoGram: one account, not the earnings plus the wallet
+"""), (
+            """            lastWalletNano = withWallet() ? Math.max(0, org.telegram.ui.Wallet.GramWallet.getInstance(currentAccount).getBalance()) : 0;
+""",
+            """            lastWalletNano = 0; // WipoGram: the same Grams as above
+"""), (
+            """"⭐️" + ton.round(2).asFormatString(), 0.7f, tonRef)""",
+            """"⭐️" + formatGrams(ton.asNano()), 0.7f, tonRef)"""), (
+            """            return AmountUtils.Amount.fromNano(nano, AmountUtils.Currency.TON).round(2).asFormatString();
+        }
+
+        private static AnimatedTextView createText(""",
+            """            return org.telegram.ui.Wallet.WalletCardComponent.formatBalance(nano).toString(); // WipoGram: as on the card
+        }
+
+        private static AnimatedTextView createText("""), (
+            """            NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.walletUpdate);
+            if (withWallet() &&""",
+            """            NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.walletUpdate);
+            StarsController.getInstance(currentAccount).wipoRefreshBalance(); // WipoGram
+            StarsController.getTonInstance(currentAccount).wipoRefreshBalance();
+            if (withWallet() &&""")],
+        # «Заработок GRAM: 20 — перевести в кошелёк» — это те же деньги, переводить нечего
+        "Wallet/WalletActivity.java": [(
+            "        final boolean showEarnings = earningsBalance > 500_000_000L;\n",
+            "        final boolean showEarnings = false; // WipoGram: the earnings are the wallet's own balance\n")],
+        "Wallet/WalletCardComponent.java": [(
+            "    static SpannableStringBuilder formatBalance(long nanotons) {\n",
+            "    public static SpannableStringBuilder formatBalance(long nanotons) { // WipoGram\n")],
+    }
+    ready = {}
+    for name, pairs in edits.items():
+        s = read(base + name)
+        for old, new in pairs:
+            if new in s:
+                continue
+            if s.count(old) != 1:
+                die("%s: единый баланс GRAM — шаблон найден %d раз" % (name, s.count(old)))
+            s = s.replace(old, new)
+        ready[name] = s
+    for name, s in ready.items():
+        write(base + name, s)
+    print("баланс GRAM: одно число на карте, в маркете и в настройках")
+
+
 if __name__ == "__main__":
     if not os.path.isfile(os.path.join(ROOT, "TMessagesProj/jni/tgnet/Handshake.cpp")):
         die("запускать из корня репозитория Telegram Android")
@@ -498,7 +724,10 @@ if __name__ == "__main__":
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
+    patch_wallet_server_held()
     patch_ads_close()
+    patch_anonymous_numbers()
+    patch_single_gram_balance()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
     print("готово")
