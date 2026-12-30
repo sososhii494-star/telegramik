@@ -70,3 +70,40 @@ jobs:
           assert "DROP TABLE wipo_wallet_cards" not in server
           print("WipoGram patch syntax and Money-card data-preservation guardrails: OK")
           PY
+
+  server-patch-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout WipoGram patch
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+          fetch-depth: 1
+
+      - name: Checkout pinned compatible gramsrv
+        uses: actions/checkout@v4
+        with:
+          repository: iamxvbaba/gramsrv
+          ref: c82cd194c5dc7c4ce2d413f68d095c3626de351f
+          path: gramsrv
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gramsrv/go.mod
+          cache-dependency-path: gramsrv/go.sum
+
+      - name: Apply WipoGram server patches
+        run: |
+          python3 wipo/server/patch_gramsrv.py gramsrv
+          grep -q 'live public WalletCard overlay' gramsrv/internal/rpc/users.go
+          test "$(grep -c 'live public WalletCard overlay' gramsrv/internal/rpc/users.go)" -eq 2
+
+      - name: Compile server and admin binaries
+        working-directory: gramsrv
+        run: go build ./cmd/telesrv ./cmd/telesrv-admin
+
+      - name: Test patched verification and admin flows
+        working-directory: gramsrv
+        run: go test ./internal/admin ./internal/adminapi
