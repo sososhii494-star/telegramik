@@ -13,6 +13,11 @@ import sys
 
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 
+def die(msg):
+    print("ОШИБКА patch_gramsrv:", msg)
+    sys.exit(1)
+
+
 # Durable schema for the user-owned Money card layout. The down migration is
 # deliberately data-preserving: rolling the application back must not delete
 # users' NFT placements/background selections.
@@ -27,6 +32,15 @@ migration_files = {
 );
 """,
     "20261229010000_wipo_wallet_cards.down.sql": """-- Intentionally retain the WipoGram Money card table and user data on rollback.
+SELECT 1;
+""",
+    "20261230010000_wipo_reset_wallet_card_appearance.up.sql": """-- Reset only the selected card background. Keep all placed NFTs, positions, rotation and sizes.
+UPDATE public.wipo_wallet_cards
+   SET bg_unique_id = 0,
+       updated_at = now()
+ WHERE bg_unique_id <> 0;
+""",
+    "20261230010000_wipo_reset_wallet_card_appearance.down.sql": """-- Appearance reset is intentionally irreversible; no wallet or NFT records were deleted.
 SELECT 1;
 """,
 }
@@ -44,27 +58,21 @@ p = os.path.join(root, "internal/rpc/users.go")
 s = open(p, encoding="utf-8").read()
 
 
-def die(msg):
-    print("ОШИБКА patch_gramsrv:", msg)
-    sys.exit(1)
-
-
 # UserFull keeps its shared projection cache. The wallet card is a live overlay,
-# refreshed in both cache-hit and cache-miss responses so the balance never waits
-# for the 30-minute profile cache to expire.
-if "WipoGram: live wallet card overlay" not in s:
+# refreshed in both cache-hit and cache-miss responses. Its balance, address and
+# NFT card layout are public by the owner's explicit WipoGram product setting.
+if "WipoGram: live public wallet card overlay" not in s:
     anchor = "\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
     if s.count(anchor) != 2:
         die("users.go: expected two UserFull response paths for live wallet-card overlay; got %d" % s.count(anchor))
-    s = s.replace(anchor, """\t// WipoGram: live wallet card overlay. Do not disable the UserFull cache.
-\t// Wallet address and balance are private; only attach them to the owner's own profile.
-\tif !u.Bot && currentUserID == u.ID {
-\t\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
-\t\t\tfull.SetWalletCard(card)
-\t\t}
-\t}
+    s = s.replace(anchor, """    // WipoGram: live public WalletCard overlay (balance, address and NFT layout).
+    if !u.Bot {
+        if card, ok := r.widgetWalletCard(ctx, u.ID); ok {
+            full.SetWalletCard(card)
+        }
+    }
 """ + anchor)
-    print("карта Money: баланс обновляется поверх кэша UserFull")
+    print("карта Money: баланс и оформление доступны всем в профилях")
 
 open(p, "w", encoding="utf-8").write(s)
 
@@ -952,7 +960,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-29e"
+WIPO_PATCH_VERSION = "2026-12-30b"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1130,6 +1138,26 @@ def _wipo_sub(rel, pairs):
             die(rel + ": не нашёл место для NFT в блокчейне: " + old[:60])
         t = t.replace(old, new, 1)
     open(fp, "w", encoding="utf-8").write(t)
+
+# The Community getFullChannel branch returns early, before the normal
+# channelFull verification overlay. Apply the same public badge projection there.
+_wipo_sub("internal/rpc/channels_core.go", [(
+    """\t\t\tout := &tg.MessagesChatFull{
+\t\t\t\tFullChat: tgCommunityFull(view),
+\t\t\t\tChats:    tgCommunityHydratedChats(userID, view),
+\t\t\t\tUsers:    tgUsers(view.Users),
+\t\t\t}
+\t\t\tr.applyPeerReadModels(ctx, userID, out.Users, out.Chats)""",
+    """\t\t\tout := &tg.MessagesChatFull{
+\t\t\t\tFullChat: tgCommunityFull(view),
+\t\t\t\tChats:    tgCommunityHydratedChats(userID, view),
+\t\t\t\tUsers:    tgUsers(view.Users),
+\t\t\t}
+\t\t\tif full, ok := out.FullChat.(*tg.ChannelFull); ok {
+\t\t\t\tr.applyBotVerificationToChannelFull(ctx, ref.ID, full)
+\t\t\t}
+\t\t\tr.applyPeerReadModels(ctx, userID, out.Users, out.Chats)""")])
+print("Community channelFull: custom verification overlay included")
 _wipo_sub("internal/store/postgres/user.go", [(
     '''gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
 			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {''',

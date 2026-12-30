@@ -81,6 +81,7 @@ jobs:
             branding/links_domain.py \
             patches/feature_legacy_profile.py \
             patches/feature_wallet_card.py \
+            patches/feature_status_always.py \
             patches/speedup.py \
             patches/onone.py
 
@@ -96,9 +97,23 @@ jobs:
         run: |
           python3 patches/feature_legacy_profile.py
           python3 patches/feature_wallet_card.py
+          python3 patches/feature_status_always.py
           grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
-          grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'WipoGram: status always' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
+          grep -q 'WipoGram: allow card colour while NFT pattern finishes loading' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'WipoGram: any NFT backdrop can style Money card' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
+          grep -q 'WipoGram: server-managed Money wallet without native engine' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: skip native key reconciliation for server wallet' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: empty server-managed public key is not adopted' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: skip key-rotation cleanup for server-managed wallet' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: server wallet has no local TON pending queue' submodules/WalletContext/Sources/WalletSynchronization.swift
+          grep -q 'WipoGram: no native transfer hash resolution for server-managed wallet' submodules/WalletContext/Sources/WalletTransfers.swift
+          grep -q 'WipoGram: server-managed Money uses API polling, not native TON stream' submodules/WalletContext/Sources/WalletStreaming.swift
+          grep -q 'WipoGram: suspend local client for server-managed wallet' submodules/WalletContext/Sources/WalletEngineRuntime.swift
+          grep -q 'WipoGram: reset only selected Money-card background once' submodules/WalletContext/Sources/WalletStoredState.swift
+          grep -q 'cardAppearanceVersion' submodules/WalletContext/Sources/WalletStoredState.swift
+          grep -q 'testWalletCardAppearanceMigrationClearsOnlyDecoration' submodules/WalletContext/Tests/WalletCardStickersTests.swift
           grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш

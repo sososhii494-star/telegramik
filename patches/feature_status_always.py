@@ -22,6 +22,9 @@ EDITS = [
     ("submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift",
      "self.isSuspiciousPeer = cachedUserData?.isSuspiciousPeer ?? false",
      "self.isSuspiciousPeer = false // WipoGram: status always"),
+    ("submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift",
+     "self.core.updateHeaderPattern(peer: component.data?.peer, isSuspiciousPeer: (component.data?.cachedData as? CachedUserData)?.isSuspiciousPeer ?? false)",
+     "self.core.updateHeaderPattern(peer: component.data?.peer, isSuspiciousPeer: false) // WipoGram: status always"),
 ]
 
 

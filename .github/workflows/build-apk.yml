@@ -77,7 +77,13 @@ jobs:
           # имя пакета Android (меняется в одном месте — здесь; после смены старое приложение не обновится поверх)
           WIPO_PACKAGE="com.wipogram.me" python3 wipo-android/apply_android.py
           grep -q 'WipoGram: card colour from any collectible gift' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: colour requires an NFT backdrop attribute' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: server wallet state is enough for Money' TMessagesProj/src/main/java/org/telegram/ui/Wallet/GramWallet.java
+          grep -q 'WipoGram: Money balance and NFT inventory use server wallet state' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletActivity.java
+          grep -q 'WipoGram: reset Money card appearance cache v2' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: always refresh Money card from server' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
+          grep -q 'WipoGram: card balance follows server wallet state' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletCardComponent.java
           grep -q 'WipoGram: profile appearance toggle' TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
 
       # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.

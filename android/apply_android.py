@@ -354,28 +354,36 @@ def patch_wallet_card():
         die("WalletGiftStickers.java отсутствует — NFT-карта не может быть пропущена")
     s = read(p)
     marker = "WipoGram: card colour from any collectible gift"
-    if marker in s:
-        if "MAX_CARD_STICKERS = 10" not in s:
-            die("WalletGiftStickers: штатный лимит 10 NFT не найден")
-        print("карта Money: патч уже применён; лимит Telegram сохранён")
-        return
-    old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
+        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
+    if marker not in s:
+        old_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         final int dash = slug.lastIndexOf('-');
         final java.util.Set<String> collections = AppGlobalConfig.getInstance(currentAccount).walletCardBgGifts.get();
         return collections != null && collections.contains(dash > 0 ? slug.substring(0, dash) : slug);
     }"""
-    new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
+        new_method = """    public static boolean isCardBgGift(int currentAccount, String slug) {
         if (TextUtils.isEmpty(slug)) return false;
         return true; // WipoGram: card colour from any collectible gift
     }"""
-    if "    private static final int MAX_CARD_STICKERS = 10;" not in s:
-        die("WalletGiftStickers: не найден штатный лимит Telegram MAX_CARD_STICKERS = 10")
-    if s.count(old_method) != 1:
-        die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
-    s = s.replace(old_method, new_method)
+        if s.count(old_method) != 1:
+            die("WalletGiftStickers: метод разрешения цвета найден %d раз" % s.count(old_method))
+        s = s.replace(old_method, new_method)
+
+    backdrop_marker = "WipoGram: colour requires an NFT backdrop attribute"
+    if backdrop_marker not in s:
+        old_colour = """    private boolean colorAllowed(Sticker s) {
+        return allowed(s) && isCardBgGift(fragment.getCurrentAccount(), s.nft.gift.slug);
+    }"""
+        new_colour = """    private boolean colorAllowed(Sticker s) {
+        return allowed(s) && s.backdrop != null && isCardBgGift(fragment.getCurrentAccount(), s.nft.gift.slug); // WipoGram: colour requires an NFT backdrop attribute
+    }"""
+        if s.count(old_colour) != 1:
+            die("WalletGiftStickers: не найден colorAllowed()")
+        s = s.replace(old_colour, new_colour)
     write(p, s)
-    print("карта Money: цвет/узор от любого NFT; штатный лимит 10 NFT сохранён")
+    print("карта Money: цвет от любого NFT с backdrop; штатный лимит 10 NFT сохранён")
 
 
 def patch_channel_reactions():
@@ -443,6 +451,164 @@ def patch_wallet_engine_crash():
     print("кошелёк: без встроенного TON-движка")
 
 
+
+
+def patch_wallet_server_balance():
+    # The server is the authority for address/balance. A local TON engine and
+    # local seed storage are intentionally absent in WipoGram; do not make
+    # rendering of Money or loading the user's NFT inventory depend on them.
+    gp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/GramWallet.java"
+    g = read(gp)
+    ready_marker = "WipoGram: server wallet state is enough for Money"
+    if ready_marker not in g:
+        old = """    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }"""
+        new = """    // WipoGram: server wallet state is enough to display Money and load its NFT inventory.
+    public boolean hasServerState() {
+        return state instanceof TL_wallet.TL_walletState;
+    }
+
+    public boolean isReady() {
+        return state instanceof TL_wallet.TL_walletState && engine != null && storage != null;
+    }"""
+        if g.count(old) != 1:
+            die("GramWallet: не найден метод isReady() для разделения серверного состояния и TON-движка")
+        g = g.replace(old, new)
+        # Keep the marker next to the new method so re-running the patch is safe.
+        g = g.replace("public boolean hasServerState() {",
+                      "public boolean hasServerState() { // " + ready_marker)
+        write(gp, g)
+
+    wp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletActivity.java"
+    w = read(wp)
+    update_marker = "WipoGram: Money balance and NFT inventory use server wallet state"
+    if update_marker not in w:
+        old_update = """    private void update() {
+        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        updateWalletTopPanel();
+        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+        if (!wallet.isReady()) {
+            balanceView.setText(loading(0));
+            usdBalanceView.setText(loading(1));
+            return;
+        }
+
+        updateBalance(wallet.getBalance());
+        GramWalletStaking.getInstance(currentAccount).load(false);
+        updateStaking();
+        if (nftsList != null && !nftsList.isLoaded() && !nftsList.isLoading() && nftsList.getError() == null) {
+            nftsList.load();
+        }
+
+        final String address = wallet.getAddress();
+        if (!TextUtils.isEmpty(address)) {
+            card.setCardNumber(formatAddress(address.toUpperCase()));
+        }
+    }"""
+        new_update = """    private void update() {
+        // WipoGram: Money balance and NFT inventory use server wallet state.
+        final GramWallet wallet = GramWallet.getInstance(currentAccount);
+        updateWalletTopPanel();
+        sendButton.setEnabled(wallet.isReady() && wallet.canSend());
+
+        // The balance and NFT inventory come from gramsrv. They must not wait
+        // for the optional local TON engine/seed phrase, which WipoGram disables.
+        if (!wallet.hasServerState()) {
+            balanceView.setText(loading(0));
+            usdBalanceView.setText(loading(1));
+            return;
+        }
+        updateBalance(wallet.getBalance());
+        final String address = wallet.getAddress();
+        if (!TextUtils.isEmpty(address)) {
+            card.setCardNumber(formatAddress(address.toUpperCase()));
+        }
+        if (nftsList != null && !nftsList.isLoaded() && !nftsList.isLoading() && nftsList.getError() == null) {
+            nftsList.load();
+        }
+
+        // Staking/engine actions remain gated by the full local-wallet readiness.
+        if (!wallet.isReady()) {
+            return;
+        }
+        GramWalletStaking.getInstance(currentAccount).load(false);
+        updateStaking();
+    }"""
+        if w.count(old_update) != 1:
+            die("WalletActivity: блок update() не совпал с закреплённой версией Android")
+        w = w.replace(old_update, new_update)
+        write(wp, w)
+
+    cp = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletCardComponent.java"
+    c = read(cp)
+    card_marker = "WipoGram: card balance follows server wallet state"
+    if card_marker not in c:
+        old = """        if (currentWallet.isReady()) {
+            setWalletBalance(currentWallet, currentWallet.getBalance());
+        }"""
+        new = """        if (currentWallet.hasServerState()) { // WipoGram: card balance follows server wallet state
+            setWalletBalance(currentWallet, currentWallet.getBalance());
+        }"""
+        if c.count(old) != 1:
+            die("WalletCardComponent: не найден вызов isReady() для баланса карты")
+        c = c.replace(old, new)
+        write(cp, c)
+
+    # Guard against accidental regression: the Money screen must keep native
+    # transaction/staking controls behind isReady(), not globally enable them.
+    if "if (!wallet.hasServerState())" not in w or "if (!wallet.isReady())" not in w:
+        die("WalletActivity: не удалось проверить серверный баланс и изолировать TON-функции")
+    print("Money Android: баланс сервера и NFT инвентарь не зависят от локального TON-движка")
+
+
+
+def patch_wallet_card_refresh_and_local_reset():
+    # Clear only the selected background in the address-scoped local Money card cache once.
+    # Keep each NFT's position, size and rotation; wallet keys, balance,
+    # NFT ownership and the rest of Telegram preferences live elsewhere.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java"
+    s = read(p)
+    reset_marker = "WipoGram: reset Money card appearance cache v2"
+    old_prefs = """        prefs = readOnly ? null : getContext().getSharedPreferences("wallet_card_stickers_" + fragment.getCurrentAccount() + "_" + GramWallet.getInstance(fragment.getCurrentAccount()).getAddress(), Context.MODE_PRIVATE);
+        styleKey = readOnly ? null : prefs.getString("style", null);"""
+    new_prefs = """        prefs = readOnly ? null : getContext().getSharedPreferences("wallet_card_stickers_" + fragment.getCurrentAccount() + "_" + GramWallet.getInstance(fragment.getCurrentAccount()).getAddress(), Context.MODE_PRIVATE);
+        if (!readOnly && !prefs.getBoolean("wipo_money_card_appearance_reset_v2", false)) {
+            // WipoGram: reset Money card background cache v2; preserve each NFT sticker layout.
+            prefs.edit().remove("style").putBoolean("wipo_money_card_appearance_reset_v2", true).apply();
+        }
+        styleKey = readOnly ? null : prefs.getString("style", null);"""
+    if reset_marker not in s:
+        if s.count(old_prefs) != 1:
+            die("WalletGiftStickers: не найден блок адресного локального кэша карты")
+        s = s.replace(old_prefs, new_prefs)
+
+    # A cached UserFull is useful for immediate paint, but must never suppress
+    # a network refresh: after the server appearance reset it could be stale.
+    load_marker = "WipoGram: always refresh Money card from server"
+    if load_marker not in s:
+        old_load = """        if (full != null) {
+            cardLoadedAt = SystemClock.elapsedRealtime();
+            applyCard(full.wallet_card == null ? new TL_wallet.card() : full.wallet_card);
+            return;
+        }
+        controller.loadFullUser(controller.getUser(selfId), 0, true, loaded -> AndroidUtilities.runOnUIThread(() -> {"""
+        new_load = """        if (full != null) {
+            cardLoadedAt = SystemClock.elapsedRealtime();
+            applyCard(full.wallet_card == null ? new TL_wallet.card() : full.wallet_card);
+        }
+        // WipoGram: always refresh Money card from server, even when UserFull was cached.
+        controller.loadFullUser(controller.getUser(selfId), 0, true, loaded -> AndroidUtilities.runOnUIThread(() -> {"""
+        if s.count(old_load) != 1:
+            die("WalletGiftStickers: блок loadCard() не совпал с закреплённой версией Android")
+        s = s.replace(old_load, new_load)
+
+    if reset_marker not in s or load_marker not in s:
+        die("WalletGiftStickers: не применились сброс локального оформления/обновление UserFull")
+    write(p, s)
+    print("Money Android: локальная расцветка сброшена один раз на кошелёк; серверная карта всегда обновляется")
+
+
 def patch_ads_close():
     # реклама MRKT: крестик прячет рекламу во всех каналах до перезапуска приложения (без Premium)
     p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
@@ -498,6 +664,9 @@ if __name__ == "__main__":
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
+    patch_wallet_server_balance()
+    patch_wallet_card_refresh_and_local_reset()
+    # Android pinned profile NFTs: keep upstream layout unchanged (user confirmed it is correct).
     patch_ads_close()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
