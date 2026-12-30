@@ -62,15 +62,15 @@ s = open(p, encoding="utf-8").read()
 # refreshed in both cache-hit and cache-miss responses. Its balance, address and
 # NFT card layout are public by the owner's explicit WipoGram product setting.
 if "WipoGram: live public wallet card overlay" not in s:
-    anchor = "\\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
+    anchor = "\tchats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)"
     if s.count(anchor) != 2:
         die("users.go: expected two UserFull response paths for live wallet-card overlay; got %d" % s.count(anchor))
-    s = s.replace(anchor, """\\t// WipoGram: live public WalletCard overlay (balance, address and NFT layout).
-\\tif !u.Bot {
-\\t\\tif card, ok := r.widgetWalletCard(ctx, u.ID); ok {
-\\t\\t\\tfull.SetWalletCard(card)
-\\t\\t}
-\\t}
+    s = s.replace(anchor, """    // WipoGram: live public WalletCard overlay (balance, address and NFT layout).
+    if !u.Bot {
+        if card, ok := r.widgetWalletCard(ctx, u.ID); ok {
+            full.SetWalletCard(card)
+        }
+    }
 """ + anchor)
     print("карта Money: баланс и оформление доступны всем в профилях")
 
