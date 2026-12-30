@@ -157,7 +157,7 @@ func wipoUTF16Len(s string) int {
 """)
     print("рассылка: жирный шрифт включён")
 
-# 4. NFT-статус у пользователей с галочкой виден и без Premium (и надеть его можно)
+# 4. Надетый NFT виден у всех и без Premium (надеть его могут владельцы Premium или галочки)
 up = os.path.join(root, "internal/domain/user.go")
 u = open(up, encoding="utf-8").read()
 if "wipoVerifiedCollectible" not in u:
@@ -166,10 +166,10 @@ if "wipoVerifiedCollectible" not in u:
         die("domain/user.go: не нашёл EmojiStatusActiveAt")
     u = u.replace(old, "	if !(u.PremiumActiveAt(now) || u.wipoVerifiedCollectible()) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {")
     u += """
-// wipoVerifiedCollectible (WipoGram): a verified account shows its worn collectible
-// gift as an emoji status even without Premium.
+// wipoVerifiedCollectible (WipoGram): a worn collectible gift is shown as an emoji
+// status to everyone, even after Premium has expired.
 func (u User) wipoVerifiedCollectible() bool {
-	return u.Verified && !u.EmojiStatusCollectible.Empty()
+	return !u.EmojiStatusCollectible.Empty()
 }
 """
     open(up, "w", encoding="utf-8").write(u)
@@ -1014,7 +1014,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30g"
+WIPO_PATCH_VERSION = "2026-12-30h"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
