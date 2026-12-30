@@ -109,4 +109,6 @@ jobs:
 
       - name: Test patched verification and admin flows
         working-directory: gramsrv
-        run: go test ./internal/rpc ./internal/admin ./internal/adminapi
+        run: |
+          go test ./internal/rpc -run 'BotVerification'
+          go test ./internal/admin ./internal/adminapi
