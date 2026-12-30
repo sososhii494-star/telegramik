@@ -102,6 +102,8 @@ jobs:
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'WipoGram: server-managed Money wallet without native engine' submodules/WalletContext/Sources/WalletContextImpl.swift
           grep -q 'WipoGram: skip native key reconciliation for server wallet' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: empty server-managed public key is not adopted' submodules/WalletContext/Sources/WalletContextImpl.swift
+          grep -q 'WipoGram: skip key-rotation cleanup for server-managed wallet' submodules/WalletContext/Sources/WalletContextImpl.swift
           grep -q 'WipoGram: server wallet has no local TON pending queue' submodules/WalletContext/Sources/WalletSynchronization.swift
           grep -q 'WipoGram: server-managed Money uses API polling, not native TON stream' submodules/WalletContext/Sources/WalletStreaming.swift
           grep -q 'WipoGram: suspend local client for server-managed wallet' submodules/WalletContext/Sources/WalletEngineRuntime.swift
