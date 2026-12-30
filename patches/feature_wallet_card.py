@@ -15,6 +15,7 @@ WALLET_IMPL = "submodules/WalletContext/Sources/WalletContextImpl.swift"
 WALLET_SYNC = "submodules/WalletContext/Sources/WalletSynchronization.swift"
 WALLET_RUNTIME = "submodules/WalletContext/Sources/WalletEngineRuntime.swift"
 WALLET_STREAMING = "submodules/WalletContext/Sources/WalletStreaming.swift"
+WALLET_TRANSFERS = "submodules/WalletContext/Sources/WalletTransfers.swift"
 
 def die(message):
     print("ОШИБКА wallet_card:", message)
@@ -327,6 +328,7 @@ def patch_ios_server_managed_wallet(root):
         (WALLET_IMPL, marker),
         (WALLET_IMPL, "WipoGram: skip native key reconciliation for server wallet"),
         (WALLET_SYNC, "WipoGram: server wallet has no local TON pending queue"),
+        (WALLET_TRANSFERS, "WipoGram: no native transfer hash resolution for server-managed wallet"),
         (WALLET_RUNTIME, "WipoGram: suspend local client for server-managed wallet"),
     ]:
         check = open(os.path.join(root, target), encoding="utf-8").read()
