@@ -175,7 +175,7 @@ if method_marker not in u:
 // wipoHasCollectibleEmojiStatus (WipoGram): a worn collectible gift is shown as an emoji
 // status to every profile viewer, even after Premium has expired.
 func (u User) wipoHasCollectibleEmojiStatus() bool {
-\treturn !u.EmojiStatusCollectible.Empty()
+\treturn !u.Bot && !u.EmojiStatusCollectible.Empty()
 }
 """
 open(up, "w", encoding="utf-8").write(u)
@@ -256,6 +256,14 @@ func TestTgUserCollectibleEmojiStatusVisibleWithoutPremium(t *testing.T) {
     }
     if until, ok := got.GetUntil(); !ok || until != int(now+600) {
         t.Fatalf("collectible status until = %d ok=%v", until, ok)
+    }
+
+    // Bots never expose user emoji status, including collectible snapshots.
+    bot := user
+    bot.ID = 101
+    bot.Bot = true
+    if _, ok := tgUser(bot).GetEmojiStatus(); ok {
+        t.Fatal("bot must not expose collectible emoji status")
     }
 
     // A regular custom emoji status remains Premium-only.
