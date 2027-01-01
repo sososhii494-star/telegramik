@@ -157,52 +157,131 @@ func wipoUTF16Len(s string) int {
 """)
     print("рассылка: жирный шрифт включён")
 
-# 4. Надетый NFT виден у всех и без Premium (надеть его могут владельцы Premium или галочки)
+# 4. Надетый NFT виден в чужих профилях и без Premium (надеть его могут Premium/верифицированные аккаунты).
+#    Каждый файл патчится независимо: повторный запуск безопасно завершает частично применённое обновление.
 up = os.path.join(root, "internal/domain/user.go")
 u = open(up, encoding="utf-8").read()
-if "wipoVerifiedCollectible" not in u:
-    old = "	if !u.PremiumActiveAt(now) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
-    if u.count(old) != 1:
-        die("domain/user.go: не нашёл EmojiStatusActiveAt")
-    u = u.replace(old, "	if !(u.PremiumActiveAt(now) || u.wipoVerifiedCollectible()) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {")
+old_gate = "\tif !u.PremiumActiveAt(now) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
+new_gate = "\tif !(u.PremiumActiveAt(now) || u.wipoVerifiedCollectible()) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
+if old_gate in u:
+    if u.count(old_gate) != 1:
+        die("domain/user.go: EmojiStatusActiveAt найден неоднозначно")
+    u = u.replace(old_gate, new_gate)
+elif new_gate not in u:
+    die("domain/user.go: не найден безопасный шаблон EmojiStatusActiveAt")
+method_marker = "func (u User) wipoVerifiedCollectible() bool {"
+if method_marker not in u:
     u += """
 // wipoVerifiedCollectible (WipoGram): a worn collectible gift is shown as an emoji
-// status to everyone, even after Premium has expired.
+// status to every profile viewer, even after Premium has expired.
 func (u User) wipoVerifiedCollectible() bool {
-	return !u.EmojiStatusCollectible.Empty()
+\treturn !u.EmojiStatusCollectible.Empty()
 }
 """
-    open(up, "w", encoding="utf-8").write(u)
-    cp = os.path.join(root, "internal/rpc/convert_users.go")
-    c = open(cp, encoding="utf-8").read()
-    old = """	now := time.Now().Unix()
-	if !u.PremiumActiveAt(now) {
-		return
-	}
-	out.Premium = true
-	if u.EmojiStatusActiveAt(now) {"""
+open(up, "w", encoding="utf-8").write(u)
+
+cp = os.path.join(root, "internal/rpc/convert_users.go")
+c = open(cp, encoding="utf-8").read()
+old = """
+\tnow := time.Now().Unix()
+\tif !u.PremiumActiveAt(now) {
+\t\treturn
+\t}
+\tout.Premium = true
+\tif u.EmojiStatusActiveAt(now) {"""
+new = """
+\tnow := time.Now().Unix()
+\tif u.PremiumActiveAt(now) {
+\t\tout.Premium = true
+\t}
+\t// WipoGram: a valid collectible emoji status is independent of Premium.
+\tif u.EmojiStatusActiveAt(now) {"""
+if old in c:
     if c.count(old) != 1:
-        die("convert_users.go: не нашёл applyTgUserPremiumFields")
-    c = c.replace(old, """	now := time.Now().Unix()
-	if u.PremiumActiveAt(now) {
-		out.Premium = true
-	}
-	if u.EmojiStatusActiveAt(now) {""")
-    open(cp, "w", encoding="utf-8").write(c)
-    sp = os.path.join(root, "internal/app/users/service.go")
-    v = open(sp, encoding="utf-8").read()
-    old = """	if !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) {
-		return domain.User{}, domain.ErrPremiumRequired
-	}
-	return self, nil"""
+        die("convert_users.go: applyTgUserPremiumFields найден неоднозначно")
+    c = c.replace(old, new)
+elif "WipoGram: a valid collectible emoji status is independent of Premium." not in c:
+    die("convert_users.go: не найден безопасный шаблон applyTgUserPremiumFields")
+open(cp, "w", encoding="utf-8").write(c)
+
+sp = os.path.join(root, "internal/app/users/service.go")
+v = open(sp, encoding="utf-8").read()
+old = """
+\tif !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) {
+\t\treturn domain.User{}, domain.ErrPremiumRequired
+\t}
+\treturn self, nil"""
+new = """
+\t// WipoGram: verified accounts may keep a collectible status without Premium.
+\tif !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) && !(self.Verified && !status.Collectible.Empty()) {
+\t\treturn domain.User{}, domain.ErrPremiumRequired
+\t}
+\treturn self, nil"""
+if old in v:
     if v.count(old) != 1:
-        die("users/service.go: не нашёл проверку Premium для статуса")
-    v = v.replace(old, """	if !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) && !(self.Verified && !status.Collectible.Empty()) {
-		return domain.User{}, domain.ErrPremiumRequired
-	}
-	return self, nil""")
-    open(sp, "w", encoding="utf-8").write(v)
-    print("NFT-статус у галочки: включён")
+        die("users/service.go: проверка Premium для статуса найдена неоднозначно")
+    v = v.replace(old, new)
+elif "WipoGram: verified accounts may keep a collectible status without Premium." not in v:
+    die("users/service.go: не найден безопасный шаблон проверки Premium")
+open(sp, "w", encoding="utf-8").write(v)
+print("NFT-статус: проекция и разрешение обновления работают независимо от Premium")
+
+# Регрессионный тест: чужой профиль получает полный NFT-статус, но НЕ флаг Premium.
+tp = os.path.join(root, "internal/rpc/convert_users_premium_test.go")
+t = open(tp, encoding="utf-8").read()
+test_marker = "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium"
+if test_marker not in t:
+    t += """
+func TestTgUserCollectibleEmojiStatusVisibleWithoutPremium(t *testing.T) {
+    now := time.Now().Unix()
+    collectible := domain.EmojiStatusCollectible{
+        CollectibleID: 99,
+        DocumentID: 777,
+        PatternDocumentID: 778,
+        Title: "WipoGram test gift",
+        Slug: "wipogram-test-gift-1",
+        CenterColor: 0x102030,
+        EdgeColor: 0x405060,
+        PatternColor: 0x708090,
+        TextColor: 0xffffff,
+    }
+    user := domain.User{
+        ID: 99,
+        AccessHash: 2,
+        FirstName: "NFT",
+        EmojiStatusDocumentID: collectible.DocumentID,
+        EmojiStatusUntil: int(now + 600),
+        EmojiStatusCollectible: collectible,
+    }
+
+    out := tgUser(user)
+    if out.Premium {
+        t.Fatal("a collectible status must not grant Premium")
+    }
+    status, ok := out.GetEmojiStatus()
+    if !ok {
+        t.Fatal("collectible emoji_status missing from a non-Premium user's public projection")
+    }
+    got, ok := status.(*tg.EmojiStatusCollectible)
+    if !ok {
+        t.Fatalf("emoji status = %#v, want collectible metadata", status)
+    }
+    if got.CollectibleID != collectible.CollectibleID ||
+        got.DocumentID != collectible.DocumentID ||
+        got.PatternDocumentID != collectible.PatternDocumentID ||
+        got.Slug != collectible.Slug ||
+        got.CenterColor != collectible.CenterColor ||
+        got.EdgeColor != collectible.EdgeColor ||
+        got.PatternColor != collectible.PatternColor ||
+        got.TextColor != collectible.TextColor {
+        t.Fatalf("collectible status lost metadata: %#v", got)
+    }
+    if until, ok := got.GetUntil(); !ok || until != int(now+600) {
+        t.Fatalf("collectible status until = %d ok=%v", until, ok)
+    }
+}
+"""
+    open(tp, "w", encoding="utf-8").write(t)
 
 # 5. Рейтинг как в Telegram: растёт от потраченных звёзд, падает от возвратов и обмена подарков
 #    на звёзды; стартовый бонус и любые полученные звёзды рейтинг не дают.
@@ -1014,7 +1093,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30h"
+WIPO_PATCH_VERSION = "2027-01-01a"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
