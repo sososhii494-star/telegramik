@@ -224,7 +224,61 @@ if old in v:
 elif "WipoGram: verified accounts may keep a collectible status without Premium." not in v:
     die("users/service.go: не найден безопасный шаблон проверки Premium")
 open(sp, "w", encoding="utf-8").write(v)
-print("NFT-статус: проекция и разрешение обновления работают независимо от Premium")
+
+# Regression test: only verified users may set a collectible status without Premium.
+# Ownership itself is independently enforced under lock by the PostgreSQL store.
+premium_test_path = os.path.join(root, "internal/app/users/premium_test.go")
+premium_test = open(premium_test_path, encoding="utf-8").read()
+premium_test_marker = "TestVerifiedNonPremiumCanSetCollectibleEmojiStatus"
+if premium_test_marker not in premium_test:
+    premium_test += """
+func TestVerifiedNonPremiumCanSetCollectibleEmojiStatus(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewUserStore()
+	verified, err := store.Create(ctx, domain.User{
+		AccessHash: 11, Phone: "15550000991", FirstName: "Verified", Verified: true,
+	})
+	if err != nil {
+		t.Fatalf("create verified user: %v", err)
+	}
+	ordinary, err := store.Create(ctx, domain.User{
+		AccessHash: 12, Phone: "15550000992", FirstName: "Ordinary",
+	})
+	if err != nil {
+		t.Fatalf("create ordinary user: %v", err)
+	}
+
+	svc := NewService(store)
+	now := int(time.Now().Unix())
+	collectible := domain.UserEmojiStatus{
+		DocumentID: 777,
+		Until: now + 3600,
+		Collectible: domain.EmojiStatusCollectible{
+			CollectibleID: 99, DocumentID: 777, PatternDocumentID: 778,
+			Title: "WipoGram test gift", Slug: "wipogram-test-gift",
+			CenterColor: 0x102030, EdgeColor: 0x405060,
+			PatternColor: 0x708090, TextColor: 0xffffff,
+		},
+	}
+
+	if _, err := svc.UpdateEmojiStatus(ctx, ordinary.ID, collectible); !errors.Is(err, domain.ErrPremiumRequired) {
+		t.Fatalf("unverified non-Premium collectible set err = %v, want ErrPremiumRequired", err)
+	}
+	if _, err := svc.UpdateEmojiStatus(ctx, verified.ID, domain.UserEmojiStatus{DocumentID: 888}); !errors.Is(err, domain.ErrPremiumRequired) {
+		t.Fatalf("verified non-Premium ordinary emoji set err = %v, want ErrPremiumRequired", err)
+	}
+	set, err := svc.UpdateEmojiStatus(ctx, verified.ID, collectible)
+	if err != nil || set.EmojiStatus() != collectible {
+		t.Fatalf("verified non-Premium collectible set = %+v err=%v", set.EmojiStatus(), err)
+	}
+	cleared, err := svc.UpdateEmojiStatus(ctx, verified.ID, domain.UserEmojiStatus{})
+	if err != nil || !cleared.EmojiStatus().Empty() {
+		t.Fatalf("verified user clear = %+v err=%v", cleared.EmojiStatus(), err)
+	}
+}
+"""
+    open(premium_test_path, "w", encoding="utf-8").write(premium_test)
+print("NFT-статус: проекция, Premium-ограничение и верифицированный collectible проверяются")
 
 # Регрессионный тест: чужой профиль получает полный NFT-статус, но НЕ флаг Premium.
 tp = os.path.join(root, "internal/rpc/convert_users_premium_test.go")
