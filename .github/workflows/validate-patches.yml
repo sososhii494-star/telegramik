@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "android/**"
+      - "server/**"
       - "branding/**"
       - "patches/**"
       - ".github/workflows/**"
@@ -29,6 +30,8 @@ jobs:
         run: |
           python -m py_compile \
             android/apply_android.py \
+            server/patch_gramsrv.py \
+            server/patch_giftfetch.py \
             branding/apply.py \
             branding/links_domain.py \
             patches/feature_legacy_profile.py \
@@ -43,6 +46,8 @@ jobs:
 
           android = Path("android/apply_android.py").read_text(encoding="utf-8")
           android_workflow = Path(".github/workflows/build-apk.yml").read_text(encoding="utf-8")
+          server = Path("server/patch_gramsrv.py").read_text(encoding="utf-8")
+          server_workflow = Path(".github/workflows/build-server.yml").read_text(encoding="utf-8")
           ios_card = Path("patches/feature_wallet_card.py").read_text(encoding="utf-8")
           ios_workflow = Path(".github/workflows/build-ipa.yml").read_text(encoding="utf-8")
 
@@ -51,7 +56,84 @@ jobs:
           assert "static let maxStickers = 5" not in ios_card, "iOS must not lower the existing NFT card capacity"
           assert "feature_legacy_profile.py" in ios_workflow
           assert "feature_wallet_card.py" in ios_workflow
-          assert "WIPO_PACKAGE=\"com.wipogram.me\"" in android_workflow
+          assert 'WIPO_PACKAGE="com.wipogram.me"' in android_workflow
           assert "WipoGram: card colour from any collectible gift" in android
-          print("WipoGram patch syntax and upgrade guardrails: OK")
+          assert "WipoGram: channel join legacy response" in android
+          assert "WipoGram: invite join legacy response" in android
+          assert "return !u.Bot && !u.EmojiStatusCollectible.Empty()" in server
+          assert "bot must not expose collectible emoji status" in server
+          for constructor in (
+              "TL_updates.constructor",
+              "TL_updatesCombined.constructor",
+              "TL_updatesTooLong.constructor",
+              "TL_updateShort.constructor",
+              "TL_updateShortMessage.constructor",
+              "TL_updateShortChatMessage.constructor",
+              "TL_updateShortSentMessage.constructor",
+          ):
+              assert constructor in android, f"Legacy join adapter misses {constructor}"
+          assert "wipoRewriteJoinChannel(body)" not in server, "Do not rewrite layer-specific joinChannel wire IDs globally"
+          assert "TestWipoJoinChannelUsesNegotiatedLayer" in server
+          assert "wipoRewriteJoinChannel(body)" not in server
+          assert "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium" in server
+          assert "if: github.ref == 'refs/heads/main'" in server_workflow
+          assert "if: github.ref == 'refs/heads/main'" in android_workflow
+          assert "if: github.ref == 'refs/heads/main'" in ios_workflow
+          print("WipoGram patch syntax, protocol compatibility and release guardrails: OK")
           PY
+
+  server-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout WipoGram
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+
+      - name: Checkout compatible gramsrv
+        uses: actions/checkout@v4
+        with:
+          repository: iamxvbaba/gramsrv
+          ref: c82cd194c5dc7c4ce2d413f68d095c3626de351f
+          path: gramsrv
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: gramsrv/go.mod
+          cache-dependency-path: gramsrv/go.sum
+
+      - name: Apply WipoGram server patch
+        run: |
+          python -m py_compile wipo/server/patch_gramsrv.py wipo/server/patch_giftfetch.py
+          python wipo/server/patch_gramsrv.py gramsrv
+
+      - name: Format patched Go files
+        run: |
+          cd gramsrv
+          gofmt -w \
+            internal/admin/service.go \
+            internal/admin/service_test.go \
+            internal/adminapi/server_test.go \
+            internal/domain/user.go \
+            internal/app/users/service.go \
+            internal/app/users/service_test.go \
+            internal/app/users/premium_test.go \
+            internal/rpc/convert_users.go \
+            internal/rpc/convert_users_premium_test.go \
+            internal/mtprotoedge/wipo_join_profile_test.go
+
+      - name: Run server regression tests
+        run: |
+          cd gramsrv
+          go test ./internal/admin ./internal/adminapi
+          go test ./internal/app/users
+          go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
+          go test ./internal/mtprotoedge -run '^TestWipoJoinChannelUsesNegotiatedLayer$' -count=1

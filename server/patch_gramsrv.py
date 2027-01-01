@@ -157,52 +157,136 @@ func wipoUTF16Len(s string) int {
 """)
     print("рассылка: жирный шрифт включён")
 
-# 4. Надетый NFT виден у всех и без Premium (надеть его могут владельцы Premium или галочки)
+# 4. Надетый NFT виден в чужих профилях и без Premium (надеть его могут Premium/верифицированные аккаунты).
+#    Каждый файл патчится независимо: повторный запуск безопасно завершает частично применённое обновление.
 up = os.path.join(root, "internal/domain/user.go")
 u = open(up, encoding="utf-8").read()
-if "wipoVerifiedCollectible" not in u:
-    old = "	if !u.PremiumActiveAt(now) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
-    if u.count(old) != 1:
-        die("domain/user.go: не нашёл EmojiStatusActiveAt")
-    u = u.replace(old, "	if !(u.PremiumActiveAt(now) || u.wipoVerifiedCollectible()) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {")
+old_gate = "\tif !u.PremiumActiveAt(now) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
+new_gate = "\tif !(u.PremiumActiveAt(now) || u.wipoHasCollectibleEmojiStatus()) || !u.EmojiStatus().Valid() || u.EmojiStatusDocumentID == 0 {"
+if old_gate in u:
+    if u.count(old_gate) != 1:
+        die("domain/user.go: EmojiStatusActiveAt найден неоднозначно")
+    u = u.replace(old_gate, new_gate)
+elif new_gate not in u:
+    die("domain/user.go: не найден безопасный шаблон EmojiStatusActiveAt")
+method_marker = "func (u User) wipoHasCollectibleEmojiStatus() bool {"
+if method_marker not in u:
     u += """
-// wipoVerifiedCollectible (WipoGram): a worn collectible gift is shown as an emoji
-// status to everyone, even after Premium has expired.
-func (u User) wipoVerifiedCollectible() bool {
-	return !u.EmojiStatusCollectible.Empty()
+// wipoHasCollectibleEmojiStatus (WipoGram): a worn collectible gift is shown as an emoji
+// status to every profile viewer, even after Premium has expired.
+func (u User) wipoHasCollectibleEmojiStatus() bool {
+\treturn !u.Bot && !u.EmojiStatusCollectible.Empty()
 }
 """
-    open(up, "w", encoding="utf-8").write(u)
-    cp = os.path.join(root, "internal/rpc/convert_users.go")
-    c = open(cp, encoding="utf-8").read()
-    old = """	now := time.Now().Unix()
-	if !u.PremiumActiveAt(now) {
-		return
-	}
-	out.Premium = true
-	if u.EmojiStatusActiveAt(now) {"""
+open(up, "w", encoding="utf-8").write(u)
+
+cp = os.path.join(root, "internal/rpc/convert_users.go")
+c = open(cp, encoding="utf-8").read()
+old = """
+\tnow := time.Now().Unix()
+\tif !u.PremiumActiveAt(now) {
+\t\treturn
+\t}
+\tout.Premium = true
+\tif u.EmojiStatusActiveAt(now) {"""
+new = """
+\tnow := time.Now().Unix()
+\tif u.PremiumActiveAt(now) {
+\t\tout.Premium = true
+\t}
+\t// WipoGram: a valid collectible emoji status is independent of Premium.
+\tif u.EmojiStatusActiveAt(now) {"""
+if old in c:
     if c.count(old) != 1:
-        die("convert_users.go: не нашёл applyTgUserPremiumFields")
-    c = c.replace(old, """	now := time.Now().Unix()
-	if u.PremiumActiveAt(now) {
-		out.Premium = true
-	}
-	if u.EmojiStatusActiveAt(now) {""")
-    open(cp, "w", encoding="utf-8").write(c)
-    sp = os.path.join(root, "internal/app/users/service.go")
-    v = open(sp, encoding="utf-8").read()
-    old = """	if !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) {
-		return domain.User{}, domain.ErrPremiumRequired
-	}
-	return self, nil"""
-    if v.count(old) != 1:
-        die("users/service.go: не нашёл проверку Premium для статуса")
-    v = v.replace(old, """	if !status.Empty() && !self.PremiumActiveAt(time.Now().Unix()) && !(self.Verified && !status.Collectible.Empty()) {
-		return domain.User{}, domain.ErrPremiumRequired
-	}
-	return self, nil""")
-    open(sp, "w", encoding="utf-8").write(v)
-    print("NFT-статус у галочки: включён")
+        die("convert_users.go: applyTgUserPremiumFields найден неоднозначно")
+    c = c.replace(old, new)
+elif "WipoGram: a valid collectible emoji status is independent of Premium." not in c:
+    die("convert_users.go: не найден безопасный шаблон applyTgUserPremiumFields")
+open(cp, "w", encoding="utf-8").write(c)
+
+# Регрессионный тест: чужой профиль получает полный NFT-статус, но НЕ флаг Premium.
+tp = os.path.join(root, "internal/rpc/convert_users_premium_test.go")
+t = open(tp, encoding="utf-8").read()
+test_marker = "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium"
+if test_marker not in t:
+    t += """
+func TestTgUserCollectibleEmojiStatusVisibleWithoutPremium(t *testing.T) {
+    now := time.Now().Unix()
+    collectible := domain.EmojiStatusCollectible{
+        CollectibleID: 99,
+        DocumentID: 777,
+        PatternDocumentID: 778,
+        Title: "WipoGram test gift",
+        Slug: "wipogram-test-gift-1",
+        CenterColor: 0x102030,
+        EdgeColor: 0x405060,
+        PatternColor: 0x708090,
+        TextColor: 0xffffff,
+    }
+    user := domain.User{
+        ID: 99,
+        AccessHash: 2,
+        FirstName: "NFT",
+        EmojiStatusDocumentID: collectible.DocumentID,
+        EmojiStatusUntil: int(now + 600),
+        EmojiStatusCollectible: collectible,
+    }
+
+    out := tgUser(user)
+    if out.Premium {
+        t.Fatal("a collectible status must not grant Premium")
+    }
+    status, ok := out.GetEmojiStatus()
+    if !ok {
+        t.Fatal("collectible emoji_status missing from a non-Premium user's public projection")
+    }
+    got, ok := status.(*tg.EmojiStatusCollectible)
+    if !ok {
+        t.Fatalf("emoji status = %#v, want collectible metadata", status)
+    }
+    if got.CollectibleID != collectible.CollectibleID ||
+        got.DocumentID != collectible.DocumentID ||
+        got.PatternDocumentID != collectible.PatternDocumentID ||
+        got.Slug != collectible.Slug ||
+        got.CenterColor != collectible.CenterColor ||
+        got.EdgeColor != collectible.EdgeColor ||
+        got.PatternColor != collectible.PatternColor ||
+        got.TextColor != collectible.TextColor {
+        t.Fatalf("collectible status lost metadata: %#v", got)
+    }
+    if until, ok := got.GetUntil(); !ok || until != int(now+600) {
+        t.Fatalf("collectible status until = %d ok=%v", until, ok)
+    }
+
+    // Bots never expose user emoji status, including collectible snapshots.
+    bot := user
+    bot.ID = 101
+    bot.Bot = true
+    if _, ok := tgUser(bot).GetEmojiStatus(); ok {
+        t.Fatal("bot must not expose collectible emoji status")
+    }
+
+    // A regular custom emoji status remains Premium-only.
+    plain := domain.User{
+        ID: 100,
+        AccessHash: 3,
+        FirstName: "Plain",
+        EmojiStatusDocumentID: 888,
+        EmojiStatusUntil: int(now + 600),
+    }
+    if _, ok := tgUser(plain).GetEmojiStatus(); ok {
+        t.Fatal("non-collectible emoji status must remain hidden without Premium")
+    }
+
+    // An expired collectible status must also be omitted from public user projections.
+    expired := user
+    expired.EmojiStatusUntil = int(now - 1)
+    if _, ok := tgUser(expired).GetEmojiStatus(); ok {
+        t.Fatal("expired collectible emoji status must not be shown")
+    }
+}
+"""
+    open(tp, "w", encoding="utf-8").write(t)
 
 # 5. Рейтинг как в Telegram: растёт от потраченных звёзд, падает от возвратов и обмена подарков
 #    на звёзды; стартовый бонус и любые полученные звёзды рейтинг не дают.
@@ -1014,7 +1098,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2026-12-30h"
+WIPO_PATCH_VERSION = "2027-01-01e"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
@@ -1553,44 +1637,65 @@ _wipo_sub("internal/rpc/bot_verification_projection.go", [(
     """	// WipoGram: без плашки верификации в каналах — закреп виден всем""")])
 print("каналы: плашка верификации убрана")
 
-# 30. iOS 13.3 подписывается на канал новым запросом channels.joinChannel#416cb50c (flags + channel),
-#     сервер его не знал -> «канал недоступен». Переводим в обычный channels.joinChannel#7f6a1e22.
-_wipo_sub("internal/mtprotoedge/inbound_layer_rpc.go", [(
-    """	b := &bin.Buffer{Buf: body}
-	var (
-		request tlprofile.Admission
-		err     error
-	)
-	if state.Origin != LayerProfileUnknown {""",
-    """	body = wipoRewriteJoinChannel(body)
-	b := &bin.Buffer{Buf: body}
-	var (
-		request tlprofile.Admission
-		err     error
-	)
-	if state.Origin != LayerProfileUnknown {""")])
-open(os.path.join(root, "internal/mtprotoedge/wipo_join_channel.go"), "w", encoding="utf-8").write('''package mtprotoedge
+# 30. Подписка на канал использует штатную layer-aware схему td: до Layer 235 старый wire ID,
+#     начиная с Layer 235 новый ID 0x416cb50c с flags. Никакого ручного переписывания байтов не делаем.
 
-import "encoding/binary"
+# Regression test against the pinned td layer-aware encoder: old clients keep the old
+# Updates-returning constructor, while Layer 235+ carries the new for_news flag.
+join_profile_test = r'''package mtprotoedge
 
-// channels.joinChannel#416cb50c flags:# for_news:flags.0?true channel:InputChannel (iOS 13.3)
-// -> channels.joinChannel#7f6a1e22 channel:InputChannel. Обёртки (invokeWithLayer и т.п.) длину не хранят.
-func wipoRewriteJoinChannel(body []byte) []byte {
-	for off := 0; off+12 <= len(body); off += 4 {
-		if binary.LittleEndian.Uint32(body[off:]) != 0x416cb50c {
-			continue
-		}
-		out := make([]byte, 0, len(body)-4)
-		out = append(out, body[:off]...)
-		out = binary.LittleEndian.AppendUint32(out, 0x7f6a1e22)
-		out = append(out, body[off+8:]...)
-		return out
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/iamxvbaba/td/bin"
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tlprofile"
+)
+
+func TestWipoJoinChannelUsesNegotiatedLayer(t *testing.T) {
+	request := &tg.ChannelsJoinChannelRequest{Channel: &tg.InputChannelEmpty{}}
+	request.SetForNews(true)
+
+	tests := []struct {
+		name string
+		profile tlprofile.Profile
+		wantConstructor uint32
+		wantChannelOffset int
+		wantFlags uint32
+	}{
+		{name: "Layer234 legacy", profile: tlprofile.Profile234, wantConstructor: 0x7f6a1e22, wantChannelOffset: 4},
+		{name: "Layer235 current", profile: tlprofile.Profile235, wantConstructor: 0x416cb50c, wantChannelOffset: 8, wantFlags: 1},
 	}
-	return body
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var encoded bin.Buffer
+			if err := tlprofile.EncodeObject(tt.profile, request, &encoded); err != nil {
+				t.Fatalf("encode joinChannel: %v", err)
+			}
+			if len(encoded.Buf) < tt.wantChannelOffset+4 {
+				t.Fatalf("encoded request too short: %d bytes", len(encoded.Buf))
+			}
+			if got := binary.LittleEndian.Uint32(encoded.Buf[:4]); got != tt.wantConstructor {
+				t.Fatalf("constructor = %#08x, want %#08x", got, tt.wantConstructor)
+			}
+			if tt.wantFlags != 0 {
+				if got := binary.LittleEndian.Uint32(encoded.Buf[4:8]); got != tt.wantFlags {
+					t.Fatalf("flags = %#08x, want %#08x", got, tt.wantFlags)
+				}
+			}
+			if got := binary.LittleEndian.Uint32(encoded.Buf[tt.wantChannelOffset:]); got != 0xee8c1e86 {
+				t.Fatalf("channel constructor = %#08x, want inputChannelEmpty", got)
+			}
+		})
+	}
 }
-''')
-print("iOS: подписка на канал работает")
-
+'''
+join_profile_test_path = os.path.join(root, "internal/mtprotoedge/wipo_join_profile_test.go")
+if not os.path.exists(join_profile_test_path) or "TestWipoJoinChannelUsesNegotiatedLayer" not in open(join_profile_test_path, encoding="utf-8").read():
+    with open(join_profile_test_path, "w", encoding="utf-8") as file:
+        file.write(join_profile_test)
+print("подписка: добавлен тест Layer 234/235 с проверкой ID и for_news")
 # 31. Передача канала/группы: приложения сначала спрашивают «можно ли» (пустой пароль, на iPhone ещё и
 #     пустой peer). Сервер отвечал PEER_ID_INVALID / неверный пароль -> передача не начиналась.
 #     Теперь как в Telegram: нет 2FA -> PASSWORD_MISSING (приложение предложит включить), есть -> спросит пароль.

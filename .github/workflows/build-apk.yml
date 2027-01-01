@@ -1,6 +1,13 @@
 name: Build WipoGram Android
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "branding/**"
+      - ".github/workflows/build-apk.yml"
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram Android -> Run workflow
     inputs:
       tg_ref:
@@ -79,6 +86,12 @@ jobs:
           grep -q 'WipoGram: card colour from any collectible gift' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'WipoGram: profile appearance toggle' TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+          grep -q 'WipoGram: channel join legacy response' TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
+          grep -q 'WipoGram: invite join legacy response' TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
+          # Guard the real foreign-profile NFT backdrop path, not just protocol compilation.
+          grep -q 'pattern_document_id' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+          grep -q 'setBackgroundEmojiId(emojiStatus instanceof TLRPC.TL_emojiStatusCollectible' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+          grep -q 'setCollectibleGiftStatus(emojiStatus instanceof TLRPC.TL_emojiStatusCollectible' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
 
       # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.
       # Ключ уникален для запуска, восстанавливается самый свежий.
@@ -145,7 +158,11 @@ jobs:
           KS_PASS: ${{ secrets.WIPO_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "::error::Нет секретов WIPO_KEYSTORE_B64 / WIPO_KEYSTORE_PASSWORD — APK будет подписан чужим ключом и Play Защита его заблокирует. Добавь секреты (Settings → Secrets and variables → Actions)."
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+              echo "::warning::PR validation APK is unsigned because signing secrets are unavailable; it verifies compilation only."
+              exit 0
+            fi
+            echo "::error::Нет секретов WIPO_KEYSTORE_B64 / WIPO_KEYSTORE_PASSWORD — release APK нельзя публиковать без подписи WipoGram."
             exit 1
           fi
           BT="$ANDROID_HOME/build-tools/36.0.0"
@@ -156,15 +173,17 @@ jobs:
           rm -f out/aligned.apk out/WipoGram.apk.idsig "$RUNNER_TEMP/wipo.jks"
           "$BT/apksigner" verify --print-certs out/WipoGram.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
 
-      - name: Upload
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WipoGram-Android
+          name: WipoGram-Android-${{ github.run_number }}
           path: out/WipoGram.apk
+          if-no-files-found: error
           retention-days: 14
 
-      # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
+      # Test/PR builds must never replace the stable APK release.
       - name: Publish download link
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

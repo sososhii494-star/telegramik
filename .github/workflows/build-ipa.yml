@@ -1,6 +1,13 @@
 name: Build WipoGram
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "patches/**"
+      - "branding/**"
+      - ".github/workflows/build-ipa.yml"
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
       tg_ref:
@@ -100,6 +107,10 @@ jobs:
           grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
+          # Guard collectible pattern rendering for someone else's profile.
+          grep -q 'case let .starGift' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
+          grep -q 'patternFileId' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
+          grep -q 'hidesEmojiStatus' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
       - name: Speed up build
@@ -276,16 +287,17 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           ls -lh out
 
-      - name: Upload
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WipoGram
-          path: |
-            out/WipoGram.ipa
+          name: WipoGram-iOS-${{ github.run_number }}
+          path: out/WipoGram.ipa
+          if-no-files-found: error
           retention-days: 14
 
-      # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
+      # Test/PR builds must never replace the stable iPhone IPA release.
       - name: Publish download link
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
