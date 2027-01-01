@@ -402,7 +402,13 @@ def patch_channel_join_response_compat():
         }"""
     new = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
             // WipoGram: channel join legacy response
-            if (constructor == TL_updates.constructor || constructor == TL_updatesCombined.constructor) {
+            if (constructor == TL_updates.constructor
+                    || constructor == TL_updatesCombined.constructor
+                    || constructor == TL_updatesTooLong.constructor
+                    || constructor == TL_updateShort.constructor
+                    || constructor == TL_updateShortMessage.constructor
+                    || constructor == TL_updateShortChatMessage.constructor
+                    || constructor == TL_updateShortSentMessage.constructor) {
                 TL_chatInviteJoinResultOk result = new TL_chatInviteJoinResultOk();
                 result.updates = Updates.TLdeserialize(stream, constructor, exception);
                 return result.updates == null ? null : result;
