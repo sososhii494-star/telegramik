@@ -64,6 +64,7 @@ jobs:
             internal/domain/user.go \
             internal/app/users/service.go \
             internal/app/users/service_test.go \
+            internal/app/users/premium_test.go \
             internal/rpc/convert_users.go \
             internal/rpc/convert_users_premium_test.go \
             internal/mtprotoedge/wipo_join_profile_test.go
