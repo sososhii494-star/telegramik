@@ -74,6 +74,7 @@ jobs:
           assert "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium" in server
           assert "if: github.ref == 'refs/heads/main'" in server_workflow
           assert "if: github.ref == 'refs/heads/main'" in android_workflow
+          assert "if: github.ref == 'refs/heads/main'" in ios_workflow
           print("WipoGram patch syntax, protocol compatibility and release guardrails: OK")
           PY
 
