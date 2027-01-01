@@ -69,8 +69,8 @@ jobs:
               "TL_updateShortSentMessage.constructor",
           ):
               assert constructor in android, f"Legacy join adapter misses {constructor}"
-          assert "wipoRewriteJoinChannel(body)" in server
-          assert "TestWipoRewriteJoinChannel" in server
+          assert "wipoRewriteJoinChannel(body)" not in server, "Do not rewrite layer-specific joinChannel wire IDs globally"
+          assert "channels.joinChannel" in server
           assert "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium" in server
           assert "if: github.ref == 'refs/heads/main'" in server_workflow
           assert "if: github.ref == 'refs/heads/main'" in android_workflow
@@ -128,4 +128,4 @@ jobs:
           go test ./internal/admin ./internal/adminapi
           go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
-          go test ./internal/mtprotoedge -run '^TestWipoRewriteJoinChannel$' -count=1
+          go test ./tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically -count=1
