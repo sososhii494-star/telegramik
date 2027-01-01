@@ -78,7 +78,7 @@ jobs:
           go test ./internal/admin ./internal/adminapi
           go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
-          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically
+          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically$' -count=1
       - name: Build giftfetch
         run: |
           cp -r gramsrv /tmp/gf-src
@@ -216,7 +216,7 @@ jobs:
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz image_sha256.txt giftfetch stickerfetch patch_version.txt --clobber
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
  -count=1
-          go test ./internal/mtprotoedge -run '^TestWipoJoinChannelUsesNegotiatedLayer
+          go test ./internal/mtprotoedge -run '^TestWipoJoinChannelUsesNegotiatedLayer$' -count=1
       - name: Build giftfetch
         run: |
           cp -r gramsrv /tmp/gf-src
