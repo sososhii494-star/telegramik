@@ -1,6 +1,13 @@
 name: Build WipoGram Android
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "branding/**"
+      - ".github/workflows/build-apk.yml"
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram Android -> Run workflow
     inputs:
       tg_ref:
@@ -146,7 +153,11 @@ jobs:
           KS_PASS: ${{ secrets.WIPO_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "::error::Нет секретов WIPO_KEYSTORE_B64 / WIPO_KEYSTORE_PASSWORD — APK будет подписан чужим ключом и Play Защита его заблокирует. Добавь секреты (Settings → Secrets and variables → Actions)."
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+              echo "::warning::PR validation APK is unsigned because signing secrets are unavailable; it verifies compilation only."
+              exit 0
+            fi
+            echo "::error::Нет секретов WIPO_KEYSTORE_B64 / WIPO_KEYSTORE_PASSWORD — release APK нельзя публиковать без подписи WipoGram."
             exit 1
           fi
           BT="$ANDROID_HOME/build-tools/36.0.0"
