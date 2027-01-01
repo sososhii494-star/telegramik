@@ -70,7 +70,8 @@ jobs:
           ):
               assert constructor in android, f"Legacy join adapter misses {constructor}"
           assert "wipoRewriteJoinChannel(body)" not in server, "Do not rewrite layer-specific joinChannel wire IDs globally"
-          assert "channels.joinChannel" in server
+          assert "TestWipoJoinChannelUsesNegotiatedLayer" in server
+          assert "wipoRewriteJoinChannel(body)" not in server
           assert "TestTgUserCollectibleEmojiStatusVisibleWithoutPremium" in server
           assert "if: github.ref == 'refs/heads/main'" in server_workflow
           assert "if: github.ref == 'refs/heads/main'" in android_workflow
@@ -118,7 +119,8 @@ jobs:
             internal/admin/service.go \
             internal/admin/service_test.go \
             internal/adminapi/server_test.go \
-            internal/rpc/convert_users_premium_test.go
+            internal/rpc/convert_users_premium_test.go \
+            internal/mtprotoedge/wipo_join_profile_test.go
 
       - name: Run server regression tests
         run: |
@@ -126,5 +128,5 @@ jobs:
           go test ./internal/admin ./internal/adminapi
           go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
-          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically
- -count=1
+          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically -count=1
+          go test ./internal/mtprotoedge -run '^TestWipoJoinChannelUsesNegotiatedLayer -count=1
