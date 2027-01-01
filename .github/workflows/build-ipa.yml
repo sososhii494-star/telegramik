@@ -87,6 +87,7 @@ jobs:
             branding/apply.py \
             branding/links_domain.py \
             patches/feature_legacy_profile.py \
+            patches/feature_status_always.py \
             patches/feature_wallet_card.py \
             patches/speedup.py \
             patches/onone.py
@@ -103,6 +104,10 @@ jobs:
         run: |
           python3 patches/feature_legacy_profile.py
           python3 patches/feature_wallet_card.py
+          # Show collectible emoji statuses even while the stranger block/add banner is present.
+          python3 patches/feature_status_always.py
+          grep -q 'WipoGram: status always' submodules/TelegramUI/Sources/ChatControllerContentData.swift
+          grep -q 'WipoGram: status always' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
           grep -q 'wipogram.legacyProfile' submodules/TelegramUI/Sources/SharedAccountContext.swift
           grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
