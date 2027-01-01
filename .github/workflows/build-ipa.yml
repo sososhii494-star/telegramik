@@ -1,6 +1,13 @@
 name: Build WipoGram
 
 on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "patches/**"
+      - "branding/**"
+      - ".github/workflows/build-ipa.yml"
   workflow_dispatch:      # запуск вручную: Actions -> Build WipoGram -> Run workflow
     inputs:
       tg_ref:
