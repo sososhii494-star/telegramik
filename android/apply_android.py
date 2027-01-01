@@ -379,47 +379,68 @@ def patch_wallet_card():
 
 
 def patch_channel_join_response_compat():
-    # Older server builds may return raw Updates for the newer channel join constructor.
-    # Wrap only those legacy results; the current gramsrv already returns ChatInviteJoinResultOk.
+    # A previous server may answer either modern join method with raw Updates.
+    # Wrap only the old response constructors. Current ChatInviteJoinResult responses pass through.
     p = "TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java"
     s = read(p)
-    marker = "WipoGram: channel join legacy response"
-    if marker in s:
-        print("Android: legacy joinChannel response adapter already added")
-        return
 
-    class_marker = "public static class TL_channels_joinChannel extends TLMethod<ChatInviteJoinResult> {"
-    start = s.find(class_marker)
-    if start < 0:
-        die("TLRPC.java: не найден TL_channels_joinChannel")
-    end = s.find("\n    public static class ", start + len(class_marker))
-    if end < 0:
-        die("TLRPC.java: не найден конец TL_channels_joinChannel")
-    block = s[start:end]
-
-    old = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
-            return ChatInviteJoinResult.TLdeserialize(stream, constructor, exception);
-        }"""
-    new = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
-            // WipoGram: channel join legacy response
-            if (constructor == TL_updates.constructor
+    legacy_updates = """constructor == TL_updates.constructor
                     || constructor == TL_updatesCombined.constructor
                     || constructor == TL_updatesTooLong.constructor
                     || constructor == TL_updateShort.constructor
                     || constructor == TL_updateShortMessage.constructor
                     || constructor == TL_updateShortChatMessage.constructor
-                    || constructor == TL_updateShortSentMessage.constructor) {
+                    || constructor == TL_updateShortSentMessage.constructor"""
+
+    adapters = [
+        (
+            "TL_channels_joinChannel",
+            "WipoGram: channel join legacy response",
+            "channels.joinChannel",
+        ),
+        (
+            "TL_messages_importChatInvite",
+            "WipoGram: invite join legacy response",
+            "messages.importChatInvite",
+        ),
+    ]
+
+    changed = False
+    for class_name, marker, label in adapters:
+        if marker in s:
+            print(label + ": legacy response adapter already added")
+            continue
+
+        class_marker = "public static class " + class_name + " extends TLMethod<ChatInviteJoinResult> {"
+        start = s.find(class_marker)
+        if start < 0:
+            die("TLRPC.java: не найден " + class_name)
+        end = s.find("\\n    public static class ", start + len(class_marker))
+        if end < 0:
+            die("TLRPC.java: не найден конец " + class_name)
+        block = s[start:end]
+
+        old = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return ChatInviteJoinResult.TLdeserialize(stream, constructor, exception);
+        }"""
+        new = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            // %s
+            if (%s) {
                 TL_chatInviteJoinResultOk result = new TL_chatInviteJoinResultOk();
                 result.updates = Updates.TLdeserialize(stream, constructor, exception);
                 return result.updates == null ? null : result;
             }
             return ChatInviteJoinResult.TLdeserialize(stream, constructor, exception);
-        }"""
-    if block.count(old) != 1:
-        die("TLRPC.java: десериализатор TL_channels_joinChannel найден %d раз" % block.count(old))
-    block = block.replace(old, new)
-    write(p, s[:start] + block + s[end:])
-    print("Android: добавлена обратная совместимость для старого Updates-ответа joinChannel")
+        }""" % (marker, legacy_updates)
+        if block.count(old) != 1:
+            die("TLRPC.java: десериализатор %s найден %d раз" % (class_name, block.count(old)))
+        s = s[:start] + block.replace(old, new) + s[end:]
+        changed = True
+        print(label + ": добавлена обратная совместимость для старого Updates-ответа")
+
+    if changed:
+        write(p, s)
+
 
 
 def patch_channel_reactions():
