@@ -379,9 +379,8 @@ def patch_wallet_card():
 
 
 def patch_channel_join_response_compat():
-    # The server's legacy joinChannel handler returns Updates; Telegram Android 13.4.6
-    # expects ChatInviteJoinResult for the newer constructor. Adapt only this RPC response,
-    # leaving messages.importChatInvite and all other result decoders unchanged.
+    # Older server builds may return raw Updates for the newer channel join constructor.
+    # Wrap only those legacy results; the current gramsrv already returns ChatInviteJoinResultOk.
     p = "TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java"
     s = read(p)
     marker = "WipoGram: channel join legacy response"
@@ -414,7 +413,7 @@ def patch_channel_join_response_compat():
         die("TLRPC.java: десериализатор TL_channels_joinChannel найден %d раз" % block.count(old))
     block = block.replace(old, new)
     write(p, s[:start] + block + s[end:])
-    print("Android: старый Updates-ответ подписки преобразуется в ChatInviteJoinResultOk")
+    print("Android: добавлена обратная совместимость для старого Updates-ответа joinChannel")
 
 
 def patch_channel_reactions():
