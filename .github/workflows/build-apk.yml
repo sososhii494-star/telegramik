@@ -87,6 +87,10 @@ jobs:
           grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'WipoGram: profile appearance toggle' TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
           grep -q 'WipoGram: channel join legacy response' TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
+          # Guard the real foreign-profile NFT backdrop path, not just protocol compilation.
+          grep -q 'pattern_document_id' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+          grep -q 'setBackgroundEmojiId(emojiStatus instanceof TLRPC.TL_emojiStatusCollectible' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+          grep -q 'setCollectibleGiftStatus(emojiStatus instanceof TLRPC.TL_emojiStatusCollectible' TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
 
       # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.
       # Ключ уникален для запуска, восстанавливается самый свежий.
