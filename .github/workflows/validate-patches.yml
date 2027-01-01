@@ -118,8 +118,6 @@ jobs:
             internal/admin/service.go \
             internal/admin/service_test.go \
             internal/adminapi/server_test.go \
-            internal/mtprotoedge/wipo_join_channel.go \
-            internal/mtprotoedge/wipo_join_channel_test.go \
             internal/rpc/convert_users_premium_test.go
 
       - name: Run server regression tests
@@ -128,4 +126,5 @@ jobs:
           go test ./internal/admin ./internal/adminapi
           go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
-          go test ./tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically -count=1
+          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically
+ -count=1
