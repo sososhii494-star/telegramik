@@ -1671,6 +1671,7 @@ _wipo_sub("internal/mtprotoedge/inbound_layer_rpc.go", [(
 join_go_source = '''package mtprotoedge
 
 import (
+	"bytes"
 	"encoding/binary"
 
 	"github.com/iamxvbaba/td/bin"
@@ -1762,13 +1763,17 @@ func wipoRewriteJoinChannelDepth(body []byte, baseDepth int) []byte {
 			if !ok || len(inner.data) < bin.Word {
 				return body
 			}
-			inner.data = wipoRewriteJoinChannelDepth(inner.data, depth+1)
-			var encoded bin.Buffer
-			if err := request.Encode(&encoded); err != nil {
+			rewritten := wipoRewriteJoinChannelDepth(inner.data, depth+1)
+			if bytes.Equal(rewritten, inner.data) {
 				return body
 			}
-			out := append([]byte(nil), body[:prefixLen]...)
-			out = append(out, encoded.Buf...)
+			// Keep the original initConnection bytes verbatim. Only replace its opaque Query tail.
+			queryOffset := len(body) - len(inner.data)
+			if queryOffset < prefixLen {
+				return body
+			}
+			out := append([]byte(nil), body[:queryOffset]...)
+			out = append(out, rewritten...)
 			return out
 		default:
 			if id != wipoJoinChannelNewID {
