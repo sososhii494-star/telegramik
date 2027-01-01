@@ -1682,6 +1682,8 @@ const (
 	wipoJoinChannelNewID          uint32 = 0x416cb50c
 	wipoJoinChannelOldID          uint32 = 0x7f6a1e22
 	wipoJoinChannelInputChannelID uint32 = 0xf35aec28
+	wipoJoinChannelInputChannelEmptyID uint32 = 0xee8c1e86
+	wipoJoinChannelInputChannelFromMessageID uint32 = 0x5b934f9d
 	wipoJoinMaxWrapperDepth              = 32
 	wipoJoinMaxAfterMsgIDs               = 128
 )
@@ -1783,7 +1785,10 @@ func wipoRewriteJoinChannelDepth(body []byte, baseDepth int) []byte {
 			if len(b.Buf) < 12 || binary.LittleEndian.Uint32(b.Buf[4:]) != 0 {
 				return body
 			}
-			if binary.LittleEndian.Uint32(b.Buf[8:]) != wipoJoinChannelInputChannelID {
+			switch binary.LittleEndian.Uint32(b.Buf[8:]) {
+			case wipoJoinChannelInputChannelID, wipoJoinChannelInputChannelEmptyID, wipoJoinChannelInputChannelFromMessageID:
+				// These are the three TL InputChannel variants.
+			default:
 				return body
 			}
 			offset := len(body) - len(b.Buf)
@@ -1851,6 +1856,29 @@ func TestWipoRewriteJoinChannel(t *testing.T) {
 		body := wipoJoinRequest(1)
 		if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, body) {
 			t.Fatalf("flagged request changed: got %x want %x", got, body)
+		}
+	})
+
+	t.Run("inputChannelFromMessage is supported", func(t *testing.T) {
+		body := wipoJoinAppendInt32(nil, wipoJoinChannelNewID)
+		body = wipoJoinAppendInt32(body, 0)
+		body = wipoJoinAppendInt32(body, wipoJoinChannelInputChannelFromMessageID)
+		body = append(body, make([]byte, 24)...)
+		want := wipoJoinAppendInt32(nil, wipoJoinChannelOldID)
+		want = append(want, body[8:]...)
+		if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, want) {
+			t.Fatalf("got %x want %x", got, want)
+		}
+	})
+
+	t.Run("inputChannelEmpty is decoded as a valid union variant", func(t *testing.T) {
+		body := wipoJoinAppendInt32(nil, wipoJoinChannelNewID)
+		body = wipoJoinAppendInt32(body, 0)
+		body = wipoJoinAppendInt32(body, wipoJoinChannelInputChannelEmptyID)
+		want := wipoJoinAppendInt32(nil, wipoJoinChannelOldID)
+		want = append(want, body[8:]...)
+		if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, want) {
+			t.Fatalf("got %x want %x", got, want)
 		}
 	})
 
