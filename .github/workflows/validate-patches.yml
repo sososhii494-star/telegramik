@@ -59,6 +59,9 @@ jobs:
           assert 'WIPO_PACKAGE="com.wipogram.me"' in android_workflow
           assert "WipoGram: card colour from any collectible gift" in android
           assert "WipoGram: channel join legacy response" in android
+          assert "WipoGram: invite join legacy response" in android
+          assert "return !u.Bot && !u.EmojiStatusCollectible.Empty()" in server
+          assert "bot must not expose collectible emoji status" in server
           for constructor in (
               "TL_updates.constructor",
               "TL_updatesCombined.constructor",
