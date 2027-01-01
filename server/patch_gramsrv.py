@@ -279,6 +279,25 @@ func TestTgUserCollectibleEmojiStatusVisibleWithoutPremium(t *testing.T) {
     if until, ok := got.GetUntil(); !ok || until != int(now+600) {
         t.Fatalf("collectible status until = %d ok=%v", until, ok)
     }
+
+    // A regular custom emoji status remains Premium-only.
+    plain := domain.User{
+        ID: 100,
+        AccessHash: 3,
+        FirstName: "Plain",
+        EmojiStatusDocumentID: 888,
+        EmojiStatusUntil: int(now + 600),
+    }
+    if _, ok := tgUser(plain).GetEmojiStatus(); ok {
+        t.Fatal("non-collectible emoji status must remain hidden without Premium")
+    }
+
+    // An expired collectible status must also be omitted from public user projections.
+    expired := user
+    expired.EmojiStatusUntil = int(now - 1)
+    if _, ok := tgUser(expired).GetEmojiStatus(); ok {
+        t.Fatal("expired collectible emoji status must not be shown")
+    }
 }
 """
     open(tp, "w", encoding="utf-8").write(t)
@@ -1093,7 +1112,7 @@ print("автовступление в @wipochat и @wipodev: новые сра�
 
 # 15. «Разблокировать» без блокировки: признак «заблокирован» в профиле берётся прямо из списка
 #     блокировок, а не из флагов плашки. Плюс метка версии патча в логах (видна в боте → Сервер).
-WIPO_PATCH_VERSION = "2027-01-01c"
+WIPO_PATCH_VERSION = "2027-01-01d"
 up = os.path.join(root, "internal/rpc/users.go")
 u_ = open(up, encoding="utf-8").read()
 if "wipo: blocked from blocklist" not in u_:
