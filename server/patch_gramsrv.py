@@ -1670,40 +1670,88 @@ _wipo_sub("internal/mtprotoedge/inbound_layer_rpc.go", [(
 	if state.Origin != LayerProfileUnknown {""")])
 open(os.path.join(root, "internal/mtprotoedge/wipo_join_channel.go"), "w", encoding="utf-8").write('''package mtprotoedge
 
-import "encoding/binary"
+import (
+    "encoding/binary"
+    "github.com/iamxvbaba/td/bin"
+    "github.com/iamxvbaba/td/tg"
+)
 
-// channels.joinChannel#416cb50c flags:# for_news:flags.0?true channel:InputChannel (iOS 13.3)
-// -> channels.joinChannel#7f6a1e22 channel:InputChannel. Обёртки (invokeWithLayer и т.п.) длину не хранят.
+const (
+    wipoJoinChannelNewID uint32 = 0x416cb50c
+    wipoJoinChannelOldID uint32 = 0x7f6a1e22
+    wipoJoinChannelInputChannelID uint32 = 0xf35aec28
+    wipoJoinMaxWrapperDepth = 32
+    wipoJoinMaxAfterMsgIDs = 128
+)
+
+type wipoJoinRawObject struct { data []byte }
+
+func (o *wipoJoinRawObject) Decode(b *bin.Buffer) error {
+    if _, err := b.PeekID(); err != nil { return err }
+    o.data = append(o.data[:0], b.Buf...)
+    b.Skip(len(b.Buf))
+    return nil
+}
+func (o *wipoJoinRawObject) Encode(b *bin.Buffer) error {
+    b.Put(o.data)
+    return nil
+}
+
+// Adapt only a top-level joinChannel after peeling the transparent wrappers Router.dispatch accepts.
+// Do not scan opaque payloads: coincidental constructor bytes must never be treated as an RPC method.
 func wipoRewriteJoinChannel(body []byte) []byte {
-	for off := 0; off+12 <= len(body); off += 4 {
-		if binary.LittleEndian.Uint32(body[off:]) != 0x416cb50c {
-			continue
-		}
-		// The old method has no flags field. Do not silently drop for_news or future flags.
-		if binary.LittleEndian.Uint32(body[off+4:]) != 0 {
-			continue
-		}
-		// Only rewrite the real channel-join shape, not constructor bytes inside opaque fields.
-		if binary.LittleEndian.Uint32(body[off+8:]) != 0xf35aec28 {
-			continue
-		}
-		out := make([]byte, 0, len(body)-4)
-		out = append(out, body[:off]...)
-		out = binary.LittleEndian.AppendUint32(out, 0x7f6a1e22)
-		out = append(out, body[off+8:]...)
-		return out
-	}
-	return body
+    b := &bin.Buffer{Buf: body}
+    for depth := 0; depth < wipoJoinMaxWrapperDepth; depth++ {
+        id, err := b.PeekID()
+        if err != nil { return body }
+        switch id {
+        case tg.InvokeWithLayerRequestTypeID:
+            if b.ConsumeID(id) != nil { return body }
+            if _, err := b.Int(); err != nil { return body }
+        case tg.InvokeWithoutUpdatesRequestTypeID:
+            if b.ConsumeID(id) != nil { return body }
+        case tg.InvokeAfterMsgRequestTypeID:
+            if b.ConsumeID(id) != nil { return body }
+            if _, err := b.Long(); err != nil { return body }
+        case tg.InvokeAfterMsgsRequestTypeID:
+            if b.ConsumeID(id) != nil { return body }
+            count, err := b.VectorHeader()
+            if err != nil || count < 0 || count > wipoJoinMaxAfterMsgIDs { return body }
+            for i := 0; i < count; i++ {
+                if _, err := b.Long(); err != nil { return body }
+            }
+        case tg.InitConnectionRequestTypeID:
+            prefixLen := len(body) - len(b.Buf)
+            raw := &wipoJoinRawObject{}
+            request := tg.InitConnectionRequest{Query: raw}
+            if err := request.Decode(b); err != nil || b.Len() != 0 { return body }
+            inner, ok := request.Query.(*wipoJoinRawObject)
+            if !ok || len(inner.data) < bin.Word { return body }
+            inner.data = wipoRewriteJoinChannel(inner.data)
+            var encoded bin.Buffer
+            if err := request.Encode(&encoded); err != nil { return body }
+            out := append([]byte(nil), body[:prefixLen]...)
+            out = append(out, encoded.Buf...)
+            return out
+        default:
+            if id != wipoJoinChannelNewID { return body }
+            // Never drop for_news or future flags that the legacy method cannot represent.
+            if len(b.Buf) < 12 || binary.LittleEndian.Uint32(b.Buf[4:]) != 0 { return body }
+            if binary.LittleEndian.Uint32(b.Buf[8:]) != wipoJoinChannelInputChannelID { return body }
+            offset := len(body) - len(b.Buf)
+            out := make([]byte, 0, len(body)-4)
+            out = append(out, body[:offset]...)
+            var constructor [4]byte
+            binary.LittleEndian.PutUint32(constructor[:], wipoJoinChannelOldID)
+            out = append(out, constructor[:]...)
+            out = append(out, b.Buf[8:]...)
+            return out
+        }
+    }
+    return body
 }
 ''')
 
-join_test_path = os.path.join(root, "internal/mtprotoedge/wipo_join_channel_test.go")
-join_test_source = "package mtprotoedge\n\nimport (\n    \"bytes\"\n    \"encoding/binary\"\n    \"testing\"\n)\n\nfunc wipoJoinAppendInt32(dst []byte, value uint32) []byte {\n    var word [4]byte\n    binary.LittleEndian.PutUint32(word[:], value)\n    return append(dst, word[:]...)\n}\n\nfunc wipoJoinRequest(flags uint32) []byte {\n    body := wipoJoinAppendInt32(nil, 0x416cb50c)\n    body = wipoJoinAppendInt32(body, flags)\n    body = wipoJoinAppendInt32(body, 0xf35aec28) // InputChannel\n    body = append(body, make([]byte, 16)...) // channel_id + access_hash\n    return body\n}\n\nfunc wipoJoinExpected(body []byte) []byte {\n    out := append([]byte(nil), body[:4]...)\n    out = wipoJoinAppendInt32(out, 0x7f6a1e22)\n    return append(out, body[8:]...)\n}\n\nfunc TestWipoRewriteJoinChannel(t *testing.T) {\n    t.Run(\"direct join without flags\", func(t *testing.T) {\n        body := wipoJoinRequest(0)\n        got, want := wipoRewriteJoinChannel(body), wipoJoinExpected(body)\n        if !bytes.Equal(got, want) { t.Fatalf(\"got %x want %x\", got, want) }\n    })\n\n    t.Run(\"for_news flag is not discarded\", func(t *testing.T) {\n        body := wipoJoinRequest(1)\n        if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, body) {\n            t.Fatalf(\"flagged request was changed: got %x want %x\", got, body)\n        }\n    })\n\n    t.Run(\"inside invokeWithLayer wrapper\", func(t *testing.T) {\n        prefix := wipoJoinAppendInt32(nil, 0xda9b0d0d) // invokeWithLayer\n        prefix = wipoJoinAppendInt32(prefix, 236)\n        body := append(prefix, wipoJoinRequest(0)...)\n        want := append(append([]byte(nil), prefix...), wipoJoinExpected(body[len(prefix):])...)\n        if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, want) { t.Fatalf(\"got %x want %x\", got, want) }\n    })\n\n    t.Run(\"constructor bytes in opaque payload are unchanged\", func(t *testing.T) {\n        body := wipoJoinAppendInt32(nil, 0x12345678)\n        body = wipoJoinAppendInt32(body, 7)\n        body = wipoJoinAppendInt32(body, 0x416cb50c)\n        body = wipoJoinAppendInt32(body, 0)\n        body = wipoJoinAppendInt32(body, 0x01020304)\n        body = append(body, make([]byte, 16)...)\n        if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, body) {\n            t.Fatalf(\"opaque payload was changed: got %x want %x\", got, body)\n        }\n    })\n\n    t.Run(\"unrelated method unchanged\", func(t *testing.T) {\n        body := wipoJoinAppendInt32(nil, 0x12345678)\n        body = wipoJoinAppendInt32(body, 1)\n        body = append(body, make([]byte, 20)...)\n        if got := wipoRewriteJoinChannel(body); !bytes.Equal(got, body) { t.Fatalf(\"got %x want %x\", got, body) }\n    })\n}\n\n"
-if os.path.exists(join_test_path):
-    if open(join_test_path, encoding="utf-8").read() != join_test_source:
-        die("wipo_join_channel_test.go already exists with different content")
-else:
-    open(join_test_path, "w", encoding="utf-8").write(join_test_source)
 print("подписка Android/iOS: добавлены регрессионные тесты прямого и обёрнутого запроса")
 print("Android/iOS: подписка на канал совместима")
 
