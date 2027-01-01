@@ -415,7 +415,7 @@ def patch_channel_join_response_compat():
         start = s.find(class_marker)
         if start < 0:
             die("TLRPC.java: не найден " + class_name)
-        end = s.find("\\n    public static class ", start + len(class_marker))
+        end = s.find("    public static class ", start + len(class_marker))
         if end < 0:
             die("TLRPC.java: не найден конец " + class_name)
         block = s[start:end]
