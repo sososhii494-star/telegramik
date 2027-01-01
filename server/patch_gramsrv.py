@@ -1653,6 +1653,63 @@ print("каналы: плашка верификации убрана")
 
 # 30. Подписка на канал использует штатную layer-aware схему td: до Layer 235 старый wire ID,
 #     начиная с Layer 235 новый ID 0x416cb50c с flags. Никакого ручного переписывания байтов не делаем.
+
+# Regression test against the pinned td layer-aware encoder: old clients keep the old
+# Updates-returning constructor, while Layer 235+ carries the new for_news flag.
+join_profile_test = r'''package mtprotoedge
+
+import (
+	"encoding/binary"
+	"testing"
+
+	"github.com/iamxvbaba/td/bin"
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tlprofile"
+)
+
+func TestWipoJoinChannelUsesNegotiatedLayer(t *testing.T) {
+	request := &tg.ChannelsJoinChannelRequest{Channel: &tg.InputChannelEmpty{}}
+	request.SetForNews(true)
+
+	tests := []struct {
+		name string
+		profile tlprofile.Profile
+		wantConstructor uint32
+		wantChannelOffset int
+		wantFlags uint32
+	}{
+		{name: "Layer234 legacy", profile: tlprofile.Profile234, wantConstructor: 0x7f6a1e22, wantChannelOffset: 4},
+		{name: "Layer235 current", profile: tlprofile.Profile235, wantConstructor: 0x416cb50c, wantChannelOffset: 8, wantFlags: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var encoded bin.Buffer
+			if err := tlprofile.EncodeObject(tt.profile, request, &encoded); err != nil {
+				t.Fatalf("encode joinChannel: %v", err)
+			}
+			if len(encoded.Buf) < tt.wantChannelOffset+4 {
+				t.Fatalf("encoded request too short: %d bytes", len(encoded.Buf))
+			}
+			if got := binary.LittleEndian.Uint32(encoded.Buf[:4]); got != tt.wantConstructor {
+				t.Fatalf("constructor = %#08x, want %#08x", got, tt.wantConstructor)
+			}
+			if tt.wantFlags != 0 {
+				if got := binary.LittleEndian.Uint32(encoded.Buf[4:8]); got != tt.wantFlags {
+					t.Fatalf("flags = %#08x, want %#08x", got, tt.wantFlags)
+				}
+			}
+			if got := binary.LittleEndian.Uint32(encoded.Buf[tt.wantChannelOffset:]); got != 0xee8c1e86 {
+				t.Fatalf("channel constructor = %#08x, want inputChannelEmpty", got)
+			}
+		})
+	}
+}
+'''
+join_profile_test_path = os.path.join(root, "internal/mtprotoedge/wipo_join_profile_test.go")
+if not os.path.exists(join_profile_test_path) or "TestWipoJoinChannelUsesNegotiatedLayer" not in open(join_profile_test_path, encoding="utf-8").read():
+    with open(join_profile_test_path, "w", encoding="utf-8") as file:
+        file.write(join_profile_test)
+print("подписка: добавлен тест Layer 234/235 с проверкой ID и for_news")
 # 31. Передача канала/группы: приложения сначала спрашивают «можно ли» (пустой пароль, на iPhone ещё и
 #     пустой peer). Сервер отвечал PEER_ID_INVALID / неверный пароль -> передача не начиналась.
 #     Теперь как в Telegram: нет 2FA -> PASSWORD_MISSING (приложение предложит включить), есть -> спросит пароль.
