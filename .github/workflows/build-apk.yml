@@ -79,6 +79,7 @@ jobs:
           grep -q 'WipoGram: card colour from any collectible gift' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'MAX_CARD_STICKERS = 10' TMessagesProj/src/main/java/org/telegram/ui/Wallet/WalletGiftStickers.java
           grep -q 'WipoGram: profile appearance toggle' TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+          grep -q 'WipoGram: channel join legacy response' TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java
 
       # Кэш сборки: ccache для C/C++ (самая долгая часть) и кэш задач Gradle для Java.
       # Ключ уникален для запуска, восстанавливается самый свежий.
