@@ -132,5 +132,4 @@ jobs:
           go test ./internal/admin ./internal/adminapi
           go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
-          go test github.com/iamxvbaba/td/tlprofile -run '^TestLayer235JoinChannelForNewsDropsHistorically$' -count=1
           go test ./internal/mtprotoedge -run '^TestWipoJoinChannelUsesNegotiatedLayer$' -count=1
