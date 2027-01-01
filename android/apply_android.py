@@ -594,6 +594,42 @@ def patch_ads_close():
     print("реклама: крестик прячет её до перезапуска")
 
 
+
+def patch_status_always():
+    # WipoGram: collectible emoji status is public profile decoration. Telegram hides it
+    # while the stranger's report/block banner is visible; keep the banner and its controls,
+    # but do not replace the worn NFT with the Premium star in the title or foreign profile.
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java"
+    s = read(p)
+    old = "final TLRPC.EmojiStatus emojiStatus = getMessagesController().isSuspiciousPeer(user.id) ? null : user.emoji_status;"
+    new = "final TLRPC.EmojiStatus emojiStatus = user.emoji_status; // WipoGram: show collectible status in foreign profiles"
+    if new not in s:
+        if s.count(old) != 1:
+            die("ProfileActivity: foreign NFT status — шаблон найден %d раз" % s.count(old))
+        s = s.replace(old, new)
+        write(p, s)
+
+    p = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
+    s = read(p)
+    edits = (
+        (
+            "!spam && !titleEmojiStatusHidden ? currentUser.emoji_status : null",
+            "!spam ? currentUser.emoji_status : null /* WipoGram: show NFT status in private chat header */",
+        ),
+        (
+            "!spam && !titleEmojiStatusHidden && !MessagesController.isSupportUser(currentUser) ? currentUser.emoji_status : null",
+            "!spam && !MessagesController.isSupportUser(currentUser) ? currentUser.emoji_status : null /* WipoGram: show NFT status in private chat header */",
+        ),
+    )
+    for old, new in edits:
+        if new in s:
+            continue
+        if s.count(old) != 1:
+            die("ChatActivity: private NFT status — шаблон найден %d раз" % s.count(old))
+        s = s.replace(old, new)
+    write(p, s)
+    print("надетый NFT-статус: показывается в чужом профиле и личном диалоге")
+
 def patch_anonymous_numbers():
     """NFT-номера +999, +000 и +111 выглядят и открываются как +888: подпись «Анонимный номер», карточка по нажатию, пробелы"""
     p = "TMessagesProj/src/main/java/org/telegram/PhoneFormat/PhoneFormat.java"
@@ -793,6 +829,7 @@ if __name__ == "__main__":
     patch_wallet_server_held()
     patch_ads_close()
     patch_anonymous_numbers()
+    patch_status_always()
     patch_single_gram_balance()
     import subprocess
     subprocess.check_call([sys.executable, os.path.join(os.path.join(ROOT, "branding"), "links_domain.py"), ROOT])
