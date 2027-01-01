@@ -1,8 +1,8 @@
 name: Build WipoGram server
 
-# Готовый образ сервера gramsrv со всеми правками WipoGram собирается здесь (быстро, много памяти),
-# а VPS его только скачивает (пункты 1 и 7 в bat: 2-5 минут вместо 15-40).
-# Заодно собирается утилита giftfetch (пункт 5: скачивается за секунды вместо сборки 5-20 минут).
+# Собирает сервер gramsrv и вспомогательные утилиты. На тестовой ветке
+# результат сохраняется только как Actions artifact; стабильный release обновляется
+# исключительно при запуске workflow из main.
 on:
   workflow_dispatch:
     inputs:
@@ -38,20 +38,25 @@ jobs:
       - name: Apply WipoGram patches
         id: meta
         run: |
-          # файлы правок могут лежать в папке server/ или в корне репозитория
           for f in patch_gramsrv.py patch_giftfetch.py; do
-            if [ -f "wipo/server/$f" ]; then cp "wipo/server/$f" "$f"; elif [ -f "wipo/$f" ]; then cp "wipo/$f" "$f";
-            else echo "::error::Нет файла $f — загрузи его в папку server репозитория"; exit 1; fi
+            if [ -f "wipo/server/$f" ]; then
+              cp "wipo/server/$f" "$f"
+            elif [ -f "wipo/$f" ]; then
+              cp "wipo/$f" "$f"
+            else
+              echo "::error::Нет файла $f в репозитории WipoGram"
+              exit 1
+            fi
           done
+          python3 -m py_compile patch_gramsrv.py patch_giftfetch.py
           python3 patch_gramsrv.py gramsrv
           git -C gramsrv rev-parse HEAD > commit.txt
-          # версия правок WipoGram, с которой собран образ: VPS сверяет её с GitHub (пункт 1 bat)
           sed -n 's/^WIPO_PATCH_VERSION = "\(.*\)"/\1/p' patch_gramsrv.py | head -1 > patch_version.txt
+          test -s patch_version.txt || { echo "::error::Не удалось определить WIPO_PATCH_VERSION"; exit 1; }
           echo "WipoGram patch: $(cat patch_version.txt)"
           echo "gramsrv: $(cat commit.txt)"
           echo "commit=$(cat commit.txt)" >> "$GITHUB_OUTPUT"
 
-      # Утилита каталога подарков (пункт 5 bat) — тоже готовой
       - uses: actions/setup-go@v5
         with:
           go-version-file: gramsrv/go.mod
@@ -60,12 +65,19 @@ jobs:
       - name: Format patched Go files
         run: |
           cd gramsrv
-          gofmt -w internal/admin/service.go internal/admin/service_test.go internal/adminapi/server_test.go internal/mtprotoedge/wipo_join_channel.go internal/mtprotoedge/wipo_join_channel_test.go internal/rpc/convert_users_premium_test.go
+          gofmt -w \
+            internal/admin/service.go \
+            internal/admin/service_test.go \
+            internal/adminapi/server_test.go \
+            internal/mtprotoedge/wipo_join_channel.go \
+            internal/mtprotoedge/wipo_join_channel_test.go \
+            internal/rpc/convert_users_premium_test.go
 
-      - name: Test collectible crafted metadata support
+      - name: Run targeted regression tests
         run: |
           cd gramsrv
           go test ./internal/admin ./internal/adminapi
+          go test ./internal/app/users
           go test ./internal/rpc -run '^TestTgUserCollectibleEmojiStatusVisibleWithoutPremium$' -count=1
           go test ./internal/mtprotoedge -run '^TestWipoRewriteJoinChannel$' -count=1
 
@@ -73,18 +85,19 @@ jobs:
         run: |
           cp -r gramsrv /tmp/gf-src
           python3 patch_giftfetch.py /tmp/gf-src/cmd/giftfetch/main.go
-          cd /tmp/gf-src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/giftfetch" ./cmd/giftfetch
+          cd /tmp/gf-src
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/giftfetch" ./cmd/giftfetch
           ls -lh "$GITHUB_WORKSPACE/giftfetch"
 
       - name: Build stickerfetch
         run: |
-          cd gramsrv && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/stickerfetch" ./cmd/stickerfetch
+          cd gramsrv
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/stickerfetch" ./cmd/stickerfetch
           ls -lh "$GITHUB_WORKSPACE/stickerfetch"
 
       - uses: docker/setup-buildx-action@v3
 
-      # Кэш слоёв Go-сборки между запусками: повторная сборка — минуты.
-      - name: Build image
+      - name: Build server image
         uses: docker/build-push-action@v6
         with:
           context: gramsrv
@@ -106,62 +119,23 @@ jobs:
           ls -lh wipogram-server.tar.gz
           cat image_sha256.txt
 
-      # Публикуем как релиз репозитория: скачивается VPS без логина и токенов.
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=wipogram-server
-          NOTE="Готовый образ сервера WipoGram. gramsrv $(cat commit.txt). Собран $(date -u '+%Y-%m-%d %H:%M UTC')."
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$NOTE"
-          else
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
-          fi
-          # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz image_sha256.txt giftfetch stickerfetch patch_version.txt --clobber
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
- -count=1
-
-      - name: Build giftfetch
-        run: |
-          cp -r gramsrv /tmp/gf-src
-          python3 patch_giftfetch.py /tmp/gf-src/cmd/giftfetch/main.go
-          cd /tmp/gf-src && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/giftfetch" ./cmd/giftfetch
-          ls -lh "$GITHUB_WORKSPACE/giftfetch"
-
-      - name: Build stickerfetch
-        run: |
-          cd gramsrv && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/stickerfetch" ./cmd/stickerfetch
-          ls -lh "$GITHUB_WORKSPACE/stickerfetch"
-
-      - uses: docker/setup-buildx-action@v3
-
-      # Кэш слоёв Go-сборки между запусками: повторная сборка — минуты.
-      - name: Build image
-        uses: docker/build-push-action@v6
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
         with:
-          context: gramsrv
-          file: gramsrv/Dockerfile
-          target: server
-          load: true
-          tags: wipogram/server:latest
-          build-args: |
-            VCS_REF=${{ steps.meta.outputs.commit }}
-            VCS_BRANCH=${{ inputs.gramsrv_ref || 'main' }}
-            VCS_TREE_STATE=wipogram
-          cache-from: type=gha,scope=wipogram-server
-          cache-to: type=gha,scope=wipogram-server,mode=max
+          name: WipoGram-Server-${{ github.run_number }}
+          path: |
+            wipogram-server.tar.gz
+            image_sha256.txt
+            giftfetch
+            stickerfetch
+            patch_version.txt
+            commit.txt
+          if-no-files-found: error
+          retention-days: 14
 
-      - name: Pack image
-        run: |
-          docker save wipogram/server:latest | gzip -1 > wipogram-server.tar.gz
-          sha256sum wipogram-server.tar.gz | awk '{print $1}' > image_sha256.txt
-          ls -lh wipogram-server.tar.gz
-          cat image_sha256.txt
-
-      # Публикуем как релиз репозитория: скачивается VPS без логина и токенов.
-      - name: Publish release
+      # A PR/test-branch build must never overwrite the live server release.
+      - name: Publish stable release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -172,6 +146,5 @@ jobs:
           else
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram server" --notes "$NOTE" --prerelease
           fi
-          # сначала образ, потом commit.txt: VPS ориентируется по commit.txt
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" wipogram-server.tar.gz image_sha256.txt giftfetch stickerfetch patch_version.txt --clobber
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" commit.txt --clobber
