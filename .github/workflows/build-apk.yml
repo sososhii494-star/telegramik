@@ -157,15 +157,17 @@ jobs:
           rm -f out/aligned.apk out/WipoGram.apk.idsig "$RUNNER_TEMP/wipo.jks"
           "$BT/apksigner" verify --print-certs out/WipoGram.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
 
-      - name: Upload
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WipoGram-Android
+          name: WipoGram-Android-${{ github.run_number }}
           path: out/WipoGram.apk
+          if-no-files-found: error
           retention-days: 14
 
-      # Быстрая установка: постоянная ссылка на последний файл (без zip, открывается прямо на телефоне)
+      # Test/PR builds must never replace the stable APK release.
       - name: Publish download link
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
