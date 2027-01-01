@@ -107,6 +107,10 @@ jobs:
           grep -q 'WipoGram: card colour' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'static let maxStickers = 10' submodules/TelegramUI/Components/Wallet/WalletScreen/Sources/WalletGiftStickerCoordinator.swift
           grep -q 'wipoLegacyProfile' submodules/SettingsUI/Sources/Themes/ThemeSettingsController.swift
+          # Guard collectible pattern rendering for someone else's profile.
+          grep -q 'case let .starGift' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
+          grep -q 'patternFileId' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
+          grep -q 'hidesEmojiStatus' submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileHeaderPatternView.swift
 
       # Без dSYM и без расширений (их всё равно убираем из IPA) — быстрее и меньше кэш
       - name: Speed up build
