@@ -378,6 +378,45 @@ def patch_wallet_card():
     print("карта Money: цвет/узор от любого NFT; штатный лимит 10 NFT сохранён")
 
 
+def patch_channel_join_response_compat():
+    # The server's legacy joinChannel handler returns Updates; Telegram Android 13.4.6
+    # expects ChatInviteJoinResult for the newer constructor. Adapt only this RPC response,
+    # leaving messages.importChatInvite and all other result decoders unchanged.
+    p = "TMessagesProj/src/main/java/org/telegram/tgnet/TLRPC.java"
+    s = read(p)
+    marker = "WipoGram: channel join legacy response"
+    if marker in s:
+        print("Android: legacy joinChannel response adapter already added")
+        return
+
+    class_marker = "public static class TL_channels_joinChannel extends TLMethod<ChatInviteJoinResult> {"
+    start = s.find(class_marker)
+    if start < 0:
+        die("TLRPC.java: не найден TL_channels_joinChannel")
+    end = s.find("\n    public static class ", start + len(class_marker))
+    if end < 0:
+        die("TLRPC.java: не найден конец TL_channels_joinChannel")
+    block = s[start:end]
+
+    old = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            return ChatInviteJoinResult.TLdeserialize(stream, constructor, exception);
+        }"""
+    new = """        public ChatInviteJoinResult deserializeResponseT(InputSerializedData stream, int constructor, boolean exception) {
+            // WipoGram: channel join legacy response
+            if (constructor == TL_updates.constructor || constructor == TL_updatesCombined.constructor) {
+                TL_chatInviteJoinResultOk result = new TL_chatInviteJoinResultOk();
+                result.updates = Updates.TLdeserialize(stream, constructor, exception);
+                return result.updates == null ? null : result;
+            }
+            return ChatInviteJoinResult.TLdeserialize(stream, constructor, exception);
+        }"""
+    if block.count(old) != 1:
+        die("TLRPC.java: десериализатор TL_channels_joinChannel найден %d раз" % block.count(old))
+    block = block.replace(old, new)
+    write(p, s[:start] + block + s[end:])
+    print("Android: старый Updates-ответ подписки преобразуется в ChatInviteJoinResultOk")
+
+
 def patch_channel_reactions():
     # премиум-реакции (кастомные эмодзи) на постах каналов — как в группах
     p = "TMessagesProj/src/main/java/org/telegram/ui/Components/ReactionsContainerLayout.java"
@@ -721,6 +760,7 @@ if __name__ == "__main__":
     patch_profile_appearance()
     patch_verification_bar()
     patch_wallet_card()
+    patch_channel_join_response_compat()
     patch_channel_reactions()
     patch_stats_crash()
     patch_wallet_engine_crash()
