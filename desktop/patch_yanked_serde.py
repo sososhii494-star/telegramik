@@ -96,7 +96,7 @@ def patch_wallet_engine_manifest(path: Path) -> bool:
         raise RuntimeError(
             "Yanked exact Serde pins remain in: " + ", ".join(remaining)
         )
-    if replacements == 0 and NEW_SERDE not in path.read_text(encoding="utf-8"):
+    if replacements == 0 and NEW_SERDE not in (root / "Cargo.toml").read_text(encoding="utf-8"):
         raise RuntimeError(
             "Expected exactly one wallet-engine Serde 1.0.229 pin; refusing an unsafe edit"
         )
