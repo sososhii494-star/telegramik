@@ -114,8 +114,10 @@ def main():
     ver = os.path.join(root, "Telegram/SourceFiles/core/version.h")
 
     def fix_ver(s):
-        for old, new in (('AppNameOld = "Telegram Win (Unofficial)"_cs', 'AppNameOld = "WipoGram Win (Unofficial)"_cs'),
-                         ('AppName = "Telegram Desktop"_cs', 'AppName = "WipoGram Desktop"_cs')):
+        for old, new in (('AppId = "{53F49750-6209-4FBF-9CA8-7A333C87D1ED}"_cs', 'AppId = "{AFB5AC1D-1C1D-4D49-9B2D-84D5CB147563}"_cs'),
+                         ('AppNameOld = "Telegram Win (Unofficial)"_cs', 'AppNameOld = "WipoGram Win (Unofficial)"_cs'),
+                         ('AppName = "Telegram Desktop"_cs', 'AppName = "WipoGram Desktop"_cs'),
+                         ('AppFile = "Telegram"_cs', 'AppFile = "WipoGram"_cs')):
             if new in s:
                 continue
             if s.count(old) != 1:
