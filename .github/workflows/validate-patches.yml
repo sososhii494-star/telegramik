@@ -118,20 +118,20 @@ jobs:
               (workspace / "crates" / "ton-connect-client").mkdir(parents=True)
               (workspace / "crates" / "ton-connect-core").mkdir(parents=True)
               (workspace / "Cargo.toml").write_text(
-                  '[dependencies]\\nserde = { version = "=1.0.229", features = ["derive"] }\\n',
+                  '[dependencies]\nserde = { version = "=1.0.229", features = ["derive"] }\n',
                   encoding="utf-8",
               )
               (workspace / "crates" / "ton-connect-client" / "Cargo.toml").write_text(
-                  '[dependencies]\\nserde = "1.0.229"\\n',
+                  '[dependencies]\nserde = "1.0.229"\n',
                   encoding="utf-8",
               )
               (workspace / "crates" / "ton-connect-core" / "Cargo.toml").write_text(
-                  '[dependencies]\\nserde = "1.0.229"\\n',
+                  '[dependencies]\nserde = "1.0.229"\n',
                   encoding="utf-8",
               )
               (workspace / "bindgen").mkdir()
               (workspace / "bindgen" / "Cargo.toml").write_text(
-                  '[dependencies]\\nserde = { version = "=1.0.229", features = ["derive"] }\\n',
+                  '[dependencies]\nserde = { version = "=1.0.229", features = ["derive"] }\n',
                   encoding="utf-8",
               )
               assert patcher["patch_wallet_engine_manifest"](workspace)
