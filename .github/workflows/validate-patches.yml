@@ -181,6 +181,10 @@ jobs:
           assert 'AppName = "WipoGram Desktop"_cs' in version
           assert 'AppFile = "WipoGram"_cs' in version
 
+          startup = read("Telegram/SourceFiles/_other/startup_task_win.cpp")
+          assert 'directory + L"\\\\WipoGram.exe"' in startup
+          assert 'directory + L"\\\\Telegram.exe"' not in startup
+
           app = read("Telegram/SourceFiles/core/application.cpp")
           assert '.protocol = u"wipo"_q' in app
           assert '.protocol = u"wiposite"_q' in app
