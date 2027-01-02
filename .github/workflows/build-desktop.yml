@@ -1,6 +1,13 @@
 name: Build WipoGram Desktop
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - "branding/**"
+      - ".github/workflows/build-desktop.yml"
   workflow_dispatch:      # Actions -> Build WipoGram Desktop -> Run workflow
     inputs:
       tg_ref:
