@@ -80,5 +80,5 @@ begin
   end;
 end;
 
-; Deliberately do not delete %APPDATA%\WipoGram Desktop on uninstall:
-; local account/session data is preserved for a future reinstall.
+// Deliberately do not delete %APPDATA%\WipoGram Desktop on uninstall:
+ // Local account/session data is preserved for a future reinstall.
