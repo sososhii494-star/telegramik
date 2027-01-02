@@ -114,6 +114,11 @@ jobs:
           git config --global user.email "wipo@example.com"
           git config --global user.name "WipoGram"
 
+      # Patch the upstream wallet-engine manifest after the cache key is computed.
+      # The dependency's own stage version is bumped to rebuild only the affected Rust component.
+      - name: Patch yanked Serde pin in wallet-engine preparation
+        run: python wipo\desktop\patch_yanked_serde.py prepare %TBUILD%\tdesktop\Telegram\build\prepare\prepare.py
+
       - uses: Eden-CI/msvc-dev-cmd@master
         name: Native Tools Command Prompt
         with:
@@ -190,14 +195,19 @@ jobs:
         run: |
           N=${{ inputs.attempt || '1' }}
           if [ "$N" -lt 12 ]; then
-            gh workflow run build-desktop.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tg_ref="$TG_REF" -f attempt=$((N + 1))
-            echo "::notice::Библиотеки ещё собираются. Сам запустил продолжение (попытка $((N + 1))) — ничего нажимать не нужно."
+            if gh workflow run build-desktop.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tg_ref="$TG_REF" -f attempt=$((N + 1)); then
+              echo "::notice::Библиотеки ещё собираются. Продолжение успешно запущено (попытка $((N + 1)))."
+            else
+              echo "::error::Не удалось запустить автоматическое продолжение GitHub Actions."
+              exit 1
+            fi
           else
-            echo "::error::12 попыток подряд, библиотеки так и не собрались. Пришли скриншот шага Libraries (последние строки) и Progress report."
+            echo "::error::Достигнут лимит в 12 попыток; библиотеки не завершили подготовку."
+            exit 1
           fi
-          exit 1
 
       - name: Build WipoGram Desktop
+        if: steps.prepare.outcome == 'success'
         run: |
           cd %TBUILD%\tdesktop\Telegram
           call configure.bat x64 ^
@@ -209,6 +219,7 @@ jobs:
           cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=3
 
       - name: Package Windows installer
+        if: steps.prepare.outcome == 'success'
         shell: pwsh
         run: |
           $out = "$env:TBUILD\tdesktop\out\Release"
@@ -262,6 +273,7 @@ jobs:
           Get-Item $installer | Format-List Name,Length
 
       - name: Publish installer
+        if: steps.prepare.outcome == 'success'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

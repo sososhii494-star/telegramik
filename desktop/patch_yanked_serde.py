@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Patch Telegram Desktop's wallet-engine preparation for a yanked Serde release."""
+
+from pathlib import Path
+import sys
+
+PREPARE_ANCHOR = '    git checkout """ + walletEngineRevision + """'
+PATCH_MARKER = 'patch_yanked_serde.py" wallet-engine Cargo.toml'
+PATCH_COMMAND = r'    python "%GITHUB_WORKSPACE%\wipo\desktop\patch_yanked_serde.py" wallet-engine Cargo.toml'
+OLD_SERDE = 'serde = { version = "=1.0.229", features = ["derive"] }'
+NEW_SERDE = 'serde = { version = "=1.0.230", features = ["derive"] }'
+WALLET_STAGE_OLD = "stage('wallet-engine', "
+WALLET_STAGE_NEW_VERSION = "version: 4"
+RUST_STAGE_OLD_VERSION = "version: 3."
+RUST_STAGE_NEW_VERSION = "version: 4."
+
+
+def bump_stage_version(source: str, stage_name: str, old: str, new: str) -> tuple[str, bool]:
+    """Bump only the version line inside a named prepare.py stage block."""
+    marker = f"stage('{stage_name}', "
+    if source.count(marker) != 1:
+        raise RuntimeError(f"Could not uniquely locate {stage_name} stage")
+    start = source.index(marker)
+    end = source.find("\nstage(", start + len(marker))
+    if end == -1:
+        end = len(source)
+    block = source[start:end]
+    if new in block:
+        return source, False
+    if block.count(old) != 1:
+        raise RuntimeError(f"Could not uniquely locate {stage_name} version")
+    updated = block.replace(old, new, 1)
+    return source[:start] + updated + source[end:], True
+
+
+def patch_prepare_script(path: Path) -> bool:
+    """Install the Windows-only manifest fix and invalidate affected stage caches."""
+    source = path.read_text(encoding="utf-8")
+    changed = False
+
+    if PATCH_MARKER not in source:
+        if source.count(PREPARE_ANCHOR) != 1:
+            raise RuntimeError("Could not uniquely locate the wallet-engine checkout in prepare.py")
+        insertion = "\nwin:\n" + PATCH_COMMAND + "\nwin_mac:"
+        source = source.replace(PREPARE_ANCHOR, PREPARE_ANCHOR + insertion, 1)
+        changed = True
+    elif source.count(PATCH_MARKER) != 1:
+        raise RuntimeError("Serde patch hook appears more than once in prepare.py")
+
+    source, bumped_wallet = bump_stage_version(
+        source, "wallet-engine", "version: 3\n", "version: 4\n"
+    )
+    source, bumped_rust = bump_stage_version(
+        source, "tdesktop_rust", RUST_STAGE_OLD_VERSION, RUST_STAGE_NEW_VERSION
+    )
+    changed = changed or bumped_wallet or bumped_rust
+
+    if changed:
+        path.write_text(source, encoding="utf-8", newline="\n")
+    return changed
+
+
+def patch_wallet_engine_manifest(path: Path) -> bool:
+    """Replace the yanked exact Serde pin with the compatible 1.0.230 release."""
+    source = path.read_text(encoding="utf-8")
+    if NEW_SERDE in source and OLD_SERDE not in source:
+        return False
+    if source.count(OLD_SERDE) != 1:
+        raise RuntimeError(
+            "Expected exactly one wallet-engine Serde 1.0.229 pin; refusing an unsafe edit"
+        )
+    path.write_text(source.replace(OLD_SERDE, NEW_SERDE, 1), encoding="utf-8", newline="\n")
+    return True
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        raise SystemExit("Usage: patch_yanked_serde.py <prepare|wallet-engine> <file-path>")
+
+    mode, raw_path = argv[1:]
+    path = Path(raw_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Expected file does not exist: {path}")
+
+    if mode == "prepare":
+        changed = patch_prepare_script(path)
+        print(
+            "Patched wallet-engine Serde preparation and affected cache versions."
+            if changed else "Wallet-engine Serde preparation is already patched."
+        )
+    elif mode == "wallet-engine":
+        changed = patch_wallet_engine_manifest(path)
+        print(
+            "Updated wallet-engine to serde 1.0.230."
+            if changed else "wallet-engine already uses serde 1.0.230."
+        )
+    else:
+        raise SystemExit(f"Unknown patch mode: {mode}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
