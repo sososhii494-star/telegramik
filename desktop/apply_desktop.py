@@ -164,6 +164,9 @@ def main():
         "\tsession->credits().tonLoad();\n\twrap->toggleOn(session->credits().tonBalanceValue(\n"
         "\t) | rpl::map([](CreditsAmount) {\n\t\treturn false; // WipoGram: the earnings are the wallet's own balance\n"
         "\t}), anim::type::normal);\n")])
+    swap("Telegram/SourceFiles/_other/startup_task_win.cpp", [(
+        'directory + L"\\\\Telegram.exe"',
+        'directory + L"\\\\WipoGram.exe"')])
     swap("Telegram/SourceFiles/core/local_url_handlers.cpp", [(
         "QString TryConvertUrlToLocal(QString url) {\n"
         "\tif (url.size() > 8192) {",
