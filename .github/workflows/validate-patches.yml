@@ -109,7 +109,7 @@ jobs:
               assert patched_prepare.index("git checkout") < patched_prepare.index(hook) < patched_prepare.index("git apply")
               wallet_block = patched_prepare.split("stage('wallet-engine'", 1)[1].split("stage('tdesktop_rust'", 1)[0]
               rust_block = patched_prepare.split("stage('tdesktop_rust'", 1)[1]
-              assert "version: 4\n" in wallet_block
+              assert "version: 5\n" in wallet_block
               assert "version: 5." in rust_block
               assert not patcher["patch_prepare_script"](prepare)
               assert prepare.read_text(encoding="utf-8") == patched_prepare
