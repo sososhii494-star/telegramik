@@ -201,33 +201,68 @@ jobs:
           -D CMAKE_CONFIGURATION_TYPES=Release
           cmake --build ..\out --config Release --parallel 1 -- /p:CL_MPCount=3
 
-      - name: Package
+      - name: Package Windows installer
         shell: pwsh
         run: |
           $out = "$env:TBUILD\tdesktop\out\Release"
+          $payload = Join-Path $env:GITHUB_WORKSPACE "pkg\WipoGram"
           $helper = "$out\modules\x64\TelegramWidgetHelper.exe"
           if (!(Test-Path "$out\Telegram.exe")) { throw "Telegram.exe was not produced." }
           if (!(Test-Path $helper)) { throw "TelegramWidgetHelper.exe is missing; widgets and mini-app sandbox would not work." }
 
-          New-Item -ItemType Directory -Force -Path "pkg\WipoGram" | Out-Null
-          Copy-Item "$out\Telegram.exe" "pkg\WipoGram\WipoGram.exe"
-          Get-ChildItem $out -Filter *.dll -File | Copy-Item -Destination "pkg\WipoGram"
-          # The isolated widget engine is a required runtime component, not an optional debug file.
-          Copy-Item "$out\modules" "pkg\WipoGram\modules" -Recurse -Force
+          # Clean staging folder: only runtime files are allowed into the installer.
+          if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $payload | Out-Null
+          Copy-Item "$out\Telegram.exe" (Join-Path $payload "WipoGram.exe")
+          Get-ChildItem $out -Filter *.dll -File | Copy-Item -Destination $payload
 
-          if (!(Test-Path "pkg\WipoGram\modules\x64\TelegramWidgetHelper.exe")) {
-            throw "Widget helper was not included in the portable package."
+          # Keep the helper and architecture-specific runtime DLLs in their original relative paths.
+          New-Item -ItemType Directory -Force -Path (Join-Path $payload "modules\x64") | Out-Null
+          Copy-Item "$out\modules\x64\*" (Join-Path $payload "modules\x64") -Recurse -Force
+          if (!(Test-Path (Join-Path $payload "modules\x64\TelegramWidgetHelper.exe"))) {
+            throw "Widget helper was not included in the installer payload."
           }
-          Compress-Archive -Path pkg\WipoGram -DestinationPath WipoGram-Desktop-win64.zip -Force
-          Get-Item WipoGram-Desktop-win64.zip | Format-List Name,Length
 
-      - name: Publish release
+          # The installer's payload must not contain archives, debug symbols or unrelated artifacts.
+          $unexpected = Get-ChildItem $payload -Recurse -File | Where-Object {
+            $_.Extension -in @(".zip", ".pdb", ".7z", ".log")
+          }
+          if ($unexpected) { throw "Unexpected non-runtime files in installer payload: $($unexpected.FullName -join ', ')" }
+
+          # Inno Setup creates one self-contained setup EXE with a desktop shortcut.
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (!$iscc) {
+            choco install innosetup --yes --no-progress
+            $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          }
+          if (!$iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (!$iscc) { throw "Inno Setup compiler (ISCC.exe) was not found." }
+
+          $env:WIPO_APP_VERSION = $env:TG_REF.TrimStart("v")
+          $env:WIPO_PAYLOAD_PATH = (Resolve-Path $payload).Path
+          $env:WIPO_SOURCE_PATH = "$env:TBUILD\tdesktop\Telegram"
+          $env:WIPO_OUTPUT_PATH = $env:GITHUB_WORKSPACE
+          & $iscc "$env:GITHUB_WORKSPACE\wipo\desktop\wipogram_setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
+
+          $installer = Join-Path $env:GITHUB_WORKSPACE "WipoGram-Setup-win64.exe"
+          if (!(Test-Path $installer)) { throw "WipoGram-Setup-win64.exe was not created." }
+          $size = (Get-Item $installer).Length
+          if ($size -lt 10000000) { throw "Installer is unexpectedly small ($size bytes)." }
+          Get-Item $installer | Format-List Name,Length
+
+      - name: Publish installer
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG=wipogram-desktop
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram Desktop" --notes "WipoGram для Windows" --prerelease
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" WipoGram-Desktop-win64.zip --clobber
-          echo "::notice::Скачать: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/WipoGram-Desktop-win64.zip"
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "WipoGram Desktop" --notes "Установщик WipoGram для Windows x64. Устанавливает программу и создаёт ярлык на рабочем столе." --prerelease
+          # Remove the old portable archive so new users only see the installer.
+          gh release delete-asset "$TAG" WipoGram-Desktop-win64.zip -R "$GITHUB_REPOSITORY" --yes >/dev/null 2>&1 || true
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" WipoGram-Setup-win64.exe --clobber
+          echo "::notice::Скачать установщик: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/WipoGram-Setup-win64.exe"
