@@ -120,6 +120,77 @@ jobs:
           print("WipoGram patch syntax, protocol compatibility and release guardrails: OK")
           PY
 
+  desktop-patch-dry-run:
+    name: Desktop patch dry-run (no compilation)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout WipoGram
+        uses: actions/checkout@v4
+        with:
+          path: wipo
+
+      - name: Checkout compatible Telegram Desktop
+        uses: actions/checkout@v4
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: v7.4.7
+          path: tdesktop
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow
+        run: python -m pip install --disable-pip-version-check Pillow
+
+      - name: Apply WipoGram desktop patch (dry run)
+        env:
+          WIPO_SERVER_IP: 127.0.0.1
+          WIPO_SERVER_PORT: "2398"
+        run: python wipo/desktop/apply_desktop.py tdesktop wipo/branding
+
+      - name: Verify patched source
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          root = Path("tdesktop")
+          read = lambda p: (root / p).read_text(encoding="utf-8")
+
+          dc = read("Telegram/SourceFiles/mtproto/mtproto_dc_options.cpp")
+          assert '{ 1, "127.0.0.1", 2398 }' in dc
+          assert "MIIBCgKCAQEA5TBncPqAp0B6hRjSf0XPCjBM6V7" in dc
+          assert "149.154.175.50" not in dc
+          assert "listv6.subspan(0, 0)" in dc
+
+          special = read("Telegram/SourceFiles/mtproto/config_loader.cpp")
+          assert "WipoGram: never fall back to Telegram's own addresses" in special
+
+          resale = read("Telegram/SourceFiles/boxes/star_gift_resale_box.cpp")
+          assert "WipoGram: always answer a click on the tile" in resale
+          assert "Маркет не ответил" in resale
+
+          gifts = read("Telegram/SourceFiles/data/data_star_gift.cpp")
+          assert "WipoGram: gift market error" in gifts
+
+          version = read("Telegram/SourceFiles/core/version.h")
+          assert 'AppId = "{AFB5AC1D-1C1D-4D49-9B2D-84D5CB147563}"_cs' in version
+          assert 'AppNameOld = "WipoGram Win (Unofficial)"_cs' in version
+          assert 'AppName = "WipoGram Desktop"_cs' in version
+          assert 'AppFile = "WipoGram"_cs' in version
+
+          app = read("Telegram/SourceFiles/core/application.cpp")
+          assert '.protocol = u"wipo"_q' in app
+          assert '.protocol = u"wiposite"_q' in app
+          assert '.protocol = u"wipoton"_q' in app
+          assert '.protocol = u"tg"_q' not in app
+          assert '.protocol = u"tonsite"_q' not in app
+
+          local = read("Telegram/SourceFiles/core/local_url_handlers.cpp")
+          assert "wipo\\\\.me" in local or "wipo\\.me" in local
+          PY
   server-regression:
     runs-on: ubuntu-latest
     timeout-minutes: 90
