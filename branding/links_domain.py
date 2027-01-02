@@ -14,12 +14,23 @@ def fix(text):
     n = 0
     if DOM in text:
         return text, 0
-    # 1) регулярки:  ...telegram\\.dog)  /  ...|t\\.me)   ->  добавить |wipo\\.me
-    # Do not mark wipo.me as a Telegram short-link host: it is trusted below.
+    # Add WipoGram as one alternative, preferring the existing t.me branch.
+    # Do not add it to IsTelegramShortLinkHost: that would force warnings on every click.
     if "IsTelegramShortLinkHost" not in text:
-        for pat in (r"(telegram\\\\\.(?:dog|\(me\|dog\)))(\))", r"(\|t\\\\\.me)(\))"):
-            text, k = re.subn(pat, lambda m: m.group(1) + "|" + D_RE + m.group(2), text)
+        patterns = (
+            r"(\|t\\\\\.me)(\))",
+            r"(telegram\\\\\.(?:dog|\(me\|dog\)))(\))",
+        )
+        for pat in patterns:
+            text, k = re.subn(
+                pat,
+                lambda m: m.group(1) + "|" + D_RE + m.group(2),
+                text,
+                count=1,
+            )
             n += k
+            if k:
+                break
     # 2) C++ whitelist: trust our own domain the same way as Telegram's short-link domains.
     text, k = re.subn(r'(u"telegram\.dog"_q,)', lambda m: m.group(1) + '\n\t\tu"%s"_q,' % DOM, text); n += k
     # 2) списки строк Swift/ObjC: "telegram.dog"]  ->  "telegram.dog", "wipo.me"]
