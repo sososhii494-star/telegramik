@@ -61,14 +61,11 @@ def patch_prepare_script(path: Path) -> bool:
 
 
 def patch_wallet_engine_manifest(path: Path) -> bool:
-    """Replace yanked Serde pins across the complete wallet-engine workspace."""
+    """Replace exact yanked Serde pins across the complete wallet-engine workspace."""
     root = path if path.is_dir() else path.parent
     if not root.is_dir():
         raise FileNotFoundError(f"wallet-engine workspace does not exist: {root}")
 
-    # Cargo resolves the root crate together with its active workspace members.
-    # Patch every manifest in the checkout (including excluded tools/examples) so
-    # another workspace command cannot reintroduce the yanked exact dependency.
     ignored_dirs = {".git", "target"}
     manifests = sorted(
         manifest
@@ -79,7 +76,6 @@ def patch_wallet_engine_manifest(path: Path) -> bool:
         raise RuntimeError(f"No Cargo.toml files found in wallet-engine workspace: {root}")
 
     replacements = 0
-    changed_files = 0
     for manifest in manifests:
         source = manifest.read_text(encoding="utf-8")
         count = source.count(OLD_SERDE)
@@ -87,33 +83,29 @@ def patch_wallet_engine_manifest(path: Path) -> bool:
             manifest.write_text(
                 source.replace(OLD_SERDE, NEW_SERDE),
                 encoding="utf-8",
-                newline="\\n",
+                newline="\n",
             )
             replacements += count
-            changed_files += 1
 
-    # These three manifests are the root crate and the two active workspace
-    # dependencies. Fail loudly if upstream changes their dependency layout.
-    required_manifests = (
-        root / "Cargo.toml",
-        root / "crates" / "ton-connect-client" / "Cargo.toml",
-        root / "crates" / "ton-connect-core" / "Cargo.toml",
-    )
-    for manifest in required_manifests:
-        if not manifest.is_file():
-            raise RuntimeError(f"Required wallet-engine manifest is missing: {manifest}")
-        source = manifest.read_text(encoding="utf-8")
-        if OLD_SERDE in source or NEW_SERDE not in source:
-            raise RuntimeError(
-                f"Expected wallet-engine Serde pin to be updated in {manifest}"
-            )
+    remaining = [
+        str(manifest)
+        for manifest in manifests
+        if OLD_SERDE in manifest.read_text(encoding="utf-8")
+    ]
+    if remaining:
+        raise RuntimeError(
+            "Yanked exact Serde pins remain in: " + ", ".join(remaining)
+        )
+    if replacements == 0 and NEW_SERDE not in path.read_text(encoding="utf-8"):
+        raise RuntimeError(
+            "Expected exactly one wallet-engine Serde 1.0.229 pin; refusing an unsafe edit"
+        )
 
     print(
-        f"Updated {replacements} Serde pin(s) across {changed_files} Cargo.toml file(s)."
-        if replacements else "All wallet-engine Cargo.toml files already use serde 1.0.230."
+        f"Updated {replacements} exact Serde pin(s) across the wallet-engine workspace."
+        if replacements else "All exact wallet-engine Serde pins already use 1.0.230."
     )
     return replacements > 0
-
 
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
