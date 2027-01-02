@@ -88,18 +88,20 @@ jobs:
           patcher = runpy.run_path("desktop/patch_yanked_serde.py")
           with TemporaryDirectory() as tmp:
               prepare = Path(tmp) / "prepare.py"
-              stage_source = '''stage('wallet-engine', """
-version: 3
-win_mac:
-    git clone https://example.invalid/wallet-engine.git
-    cd wallet-engine
-    git checkout """ + walletEngineRevision + """
-    git apply ../patches/wallet-engine.patch
-""")
-stage('tdesktop_rust', """
-version: 3.""" + tlottieRevision + '.' + walletEngineRevision + """
-""")
-'''
+              stage_lines = [
+                  "stage('wallet-engine', " + '"""',
+                  "version: 3",
+                  "win_mac:",
+                  "    git clone https://example.invalid/wallet-engine.git",
+                  "    cd wallet-engine",
+                  "    git checkout " + '"""' + " + walletEngineRevision + " + '"""',
+                  "    git apply ../patches/wallet-engine.patch",
+                  '""")',
+                  "stage('tdesktop_rust', " + '"""',
+                  "version: 3." + '"""' + " + tlottieRevision + '.' + walletEngineRevision + " + '"""',
+                  '""")',
+              ]
+              stage_source = "\n".join(stage_lines) + "\n"
               prepare.write_text(stage_source, encoding="utf-8")
               assert patcher["patch_prepare_script"](prepare)
               patched_prepare = prepare.read_text(encoding="utf-8")
