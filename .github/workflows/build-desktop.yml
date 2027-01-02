@@ -205,9 +205,19 @@ jobs:
         shell: pwsh
         run: |
           $out = "$env:TBUILD\tdesktop\out\Release"
-          New-Item -ItemType Directory -Force -Path pkg\WipoGram | Out-Null
+          $helper = "$out\modules\x64\TelegramWidgetHelper.exe"
+          if (!(Test-Path "$out\Telegram.exe")) { throw "Telegram.exe was not produced." }
+          if (!(Test-Path $helper)) { throw "TelegramWidgetHelper.exe is missing; widgets and mini-app sandbox would not work." }
+
+          New-Item -ItemType Directory -Force -Path "pkg\WipoGram" | Out-Null
           Copy-Item "$out\Telegram.exe" "pkg\WipoGram\WipoGram.exe"
-          Get-ChildItem $out -Filter *.dll | Copy-Item -Destination pkg\WipoGram
+          Get-ChildItem $out -Filter *.dll -File | Copy-Item -Destination "pkg\WipoGram"
+          # The isolated widget engine is a required runtime component, not an optional debug file.
+          Copy-Item "$out\modules" "pkg\WipoGram\modules" -Recurse -Force
+
+          if (!(Test-Path "pkg\WipoGram\modules\x64\TelegramWidgetHelper.exe")) {
+            throw "Widget helper was not included in the portable package."
+          }
           Compress-Archive -Path pkg\WipoGram -DestinationPath WipoGram-Desktop-win64.zip -Force
           Get-Item WipoGram-Desktop-win64.zip | Format-List Name,Length
 
