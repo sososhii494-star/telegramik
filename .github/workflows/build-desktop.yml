@@ -236,10 +236,22 @@ jobs:
           Copy-Item "$out\Telegram.exe" (Join-Path $payload "WipoGram.exe")
           Get-ChildItem $out -Filter *.dll -File | Copy-Item -Destination $payload
 
-          # Keep the helper and architecture-specific runtime DLLs in their original relative paths.
-          New-Item -ItemType Directory -Force -Path (Join-Path $payload "modules\x64") | Out-Null
-          Copy-Item "$out\modules\x64\*" (Join-Path $payload "modules\x64") -Recurse -Force
-          if (!(Test-Path (Join-Path $payload "modules\x64\TelegramWidgetHelper.exe"))) {
+          # Keep runtime modules in their original relative paths, but do not package debug symbols
+          # or build-only archives/logs. TelegramWidgetHelper.pdb is generated next to the EXE
+          # and is not required at runtime; copying the whole folder would make the payload fail validation.
+          $moduleSource = Join-Path $out "modules\x64"
+          $moduleDestination = Join-Path $payload "modules\x64"
+          New-Item -ItemType Directory -Force -Path $moduleDestination | Out-Null
+          $blockedExtensions = @(".zip", ".pdb", ".7z", ".log")
+          Get-ChildItem -LiteralPath $moduleSource -Recurse -File | Where-Object {
+            $blockedExtensions -notcontains $_.Extension.ToLowerInvariant()
+          } | ForEach-Object {
+            $relativePath = $_.FullName.Substring($moduleSource.Length).TrimStart('\')
+            $destinationPath = Join-Path $moduleDestination $relativePath
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destinationPath) | Out-Null
+            Copy-Item -LiteralPath $_.FullName -Destination $destinationPath -Force
+          }
+          if (!(Test-Path (Join-Path $moduleDestination "TelegramWidgetHelper.exe"))) {
             throw "Widget helper was not included in the installer payload."
           }
 
