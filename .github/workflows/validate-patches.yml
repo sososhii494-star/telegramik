@@ -1,6 +1,16 @@
 name: Validate WipoGram patch scripts
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "android/**"
+      - "server/**"
+      - "branding/**"
+      - "desktop/**"
+      - "patches/**"
+      - ".github/workflows/**"
   pull_request:
     branches:
       - main
@@ -8,8 +18,10 @@ on:
       - "android/**"
       - "server/**"
       - "branding/**"
+      - "desktop/**"
       - "patches/**"
       - ".github/workflows/**"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,10 +46,36 @@ jobs:
             server/patch_giftfetch.py \
             branding/apply.py \
             branding/links_domain.py \
+            desktop/apply_desktop.py \
+            desktop/fast_libs.py \
+            desktop/libs_store.py \
             patches/feature_legacy_profile.py \
             patches/feature_wallet_card.py \
             patches/speedup.py \
             patches/onone.py
+
+      - name: Check Desktop link and build guards
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import runpy
+
+          fix = runpy.run_path("branding/links_domain.py")["fix"]
+          regex_source = r'u"^(telegram\\.(me|dog)|t\\.me)$"_q'
+          patched, changes = fix(regex_source)
+          assert changes == 1, "WipoGram short-link host was not added to the URL regex"
+          assert r't\\.me|wipo\\.me' in patched, patched
+          again, changes_again = fix(patched)
+          assert changes_again == 0 and again == patched, "link patch must be idempotent"
+
+          whitelist, count = fix('u"telegram.dog"_q,\n')
+          assert count == 1 and 'u"wipo.me"_q' in whitelist, "WipoGram domain missing from trusted links"
+
+          build = Path(".github/workflows/build-desktop.yml").read_text(encoding="utf-8")
+          assert build.index("Set up Python") < build.index("Install Pillow") < build.index("Apply WipoGram changes")
+          assert 'default: "v7.4.7"' in build
+          print("Desktop Python syntax, trusted links and build ordering: OK")
+          PY
 
       - name: Check upgrade guardrails
         run: |
