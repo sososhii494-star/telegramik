@@ -164,6 +164,13 @@ def main():
         "\tsession->credits().tonLoad();\n\twrap->toggleOn(session->credits().tonBalanceValue(\n"
         "\t) | rpl::map([](CreditsAmount) {\n\t\treturn false; // WipoGram: the earnings are the wallet's own balance\n"
         "\t}), anim::type::normal);\n")])
+    swap("Telegram/SourceFiles/core/application.cpp", [
+        ('.protocol = u"tg"_q,\n\t\t.protocolName = u"Telegram Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wipo"_q,\n\t\t.protocolName = u"WipoGram Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
+        ('.protocol = u"tonsite"_q,\n\t\t.protocolName = u"TonSite Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wiposite"_q,\n\t\t.protocolName = u"WipoGram Site Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
+        ('.protocol = u"ton"_q,\n\t\t.protocolName = u"Ton Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wipoton"_q,\n\t\t.protocolName = u"WipoGram Ton Link"_q,\n\t\t.shortAppName = u"wipogram"_q,')])
     swap("Telegram/Resources/winrc/Telegram.rc", [
         ('VALUE "FileDescription", "Telegram Desktop"', 'VALUE "FileDescription", "WipoGram Desktop"'),
         ('VALUE "ProductName", "Telegram Desktop"', 'VALUE "ProductName", "WipoGram Desktop"')])
