@@ -171,6 +171,19 @@ def main():
          '.protocol = u"wiposite"_q,\n\t\t.protocolName = u"WipoGram Site Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
         ('.protocol = u"ton"_q,\n\t\t.protocolName = u"Ton Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
          '.protocol = u"wipoton"_q,\n\t\t.protocolName = u"WipoGram Ton Link"_q,\n\t\t.shortAppName = u"wipogram"_q,')])
+    swap("Telegram/SourceFiles/core/click_handler_types.cpp", [(
+        "\turl = Core::TryConvertUrlToLocal(url);\n"
+        "\tif (Core::InternalPassportOrOAuthLink(url)) {",
+        "\turl = Core::TryConvertUrlToLocal(url);\n"
+        "\t// WipoGram uses private URI schemes; route them through the native in-app handler.\n"
+        "\tif (url.startsWith(u\"wipo://\"_q, Qt::CaseInsensitive)) {\n"
+        "\t\turl = u\"tg://\"_q + url.mid(u\"wipo://\"_q.size());\n"
+        "\t} else if (url.startsWith(u\"wiposite://\"_q, Qt::CaseInsensitive)) {\n"
+        "\t\turl = u\"tonsite://\"_q + url.mid(u\"wiposite://\"_q.size());\n"
+        "\t} else if (url.startsWith(u\"wipoton://\"_q, Qt::CaseInsensitive)) {\n"
+        "\t\turl = u\"ton://\"_q + url.mid(u\"wipoton://\"_q.size());\n"
+        "\t}\n"
+        "\tif (Core::InternalPassportOrOAuthLink(url)) {")])
     swap("Telegram/Resources/winrc/Telegram.rc", [
         ('VALUE "FileDescription", "Telegram Desktop"', 'VALUE "FileDescription", "WipoGram Desktop"'),
         ('VALUE "ProductName", "Telegram Desktop"', 'VALUE "ProductName", "WipoGram Desktop"')])
