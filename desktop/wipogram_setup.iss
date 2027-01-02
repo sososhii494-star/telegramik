@@ -70,7 +70,7 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
-    ; Remove only the previous WipoGram portable archive if it was saved on the desktop.
+    // Remove only the previous WipoGram portable archive if it was saved on the desktop.
     OldDesktopArchive := ExpandConstant('{userdesktop}\WipoGram-Desktop-win64.zip');
     if FileExists(OldDesktopArchive) then
     begin
