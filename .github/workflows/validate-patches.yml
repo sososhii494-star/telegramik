@@ -138,7 +138,7 @@ jobs:
               for manifest in workspace.rglob("Cargo.toml"):
                   assert 'version = "=1.0.229"' not in manifest.read_text(encoding="utf-8")
               assert 'version = "=1.0.230"' in (workspace / "Cargo.toml").read_text(encoding="utf-8")
-              assert 'version = "1.0.229"' in (workspace / "crates" / "ton-connect-client" / "Cargo.toml").read_text(encoding="utf-8")
+              assert 'serde = "1.0.229"' in (workspace / "crates" / "ton-connect-client" / "Cargo.toml").read_text(encoding="utf-8")
               assert not patcher["patch_wallet_engine_manifest"](workspace)
           print("Desktop build guards and wallet-engine Serde compatibility patch: OK")
           PY
