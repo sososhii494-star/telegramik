@@ -24,7 +24,9 @@ permissions:
   actions: write
 
 concurrency:
-  group: wipogram-desktop
+  # Allow a new desktop build to run while an older build is still compiling.
+  # A unique group per run prevents GitHub Actions from holding the next build in queue.
+  group: wipogram-desktop-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
