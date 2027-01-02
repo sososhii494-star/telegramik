@@ -15,7 +15,11 @@ def fix(text):
     if DOM in text:
         return text, 0
     # 1) регулярки:  ...telegram\\.dog)  /  ...|t\\.me)   ->  добавить |wipo\\.me
-    for pat in (r"(telegram\\\\\.(?:dog|\(me\|dog\)))(\))", r"(\|t\\\\\.me)(\))"):
+    # Do not mark wipo.me as a Telegram short-link host: it is trusted below.
+    if "IsTelegramShortLinkHost" not in text:
+        for pat in (r"(telegram\\\\\.(?:dog|\(me\|dog\)))(\))", r"(\|t\\\\\.me)(\))"):
+            text, k = re.subn(pat, lambda m: m.group(1) + "|" + D_RE + m.group(2), text)
+            n += k
         text, k = re.subn(pat, lambda m: m.group(1) + "|" + D_RE + m.group(2), text)
         n += k
     # 2) C++ whitelist: trust our own domain the same way as Telegram's short-link domains.
