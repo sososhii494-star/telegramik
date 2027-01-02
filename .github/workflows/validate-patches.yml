@@ -110,15 +110,36 @@ jobs:
               wallet_block = patched_prepare.split("stage('wallet-engine'", 1)[1].split("stage('tdesktop_rust'", 1)[0]
               rust_block = patched_prepare.split("stage('tdesktop_rust'", 1)[1]
               assert "version: 4\n" in wallet_block
-              assert "version: 4." in rust_block
+              assert "version: 5." in rust_block
               assert not patcher["patch_prepare_script"](prepare)
               assert prepare.read_text(encoding="utf-8") == patched_prepare
 
-              manifest = Path(tmp) / "Cargo.toml"
-              manifest.write_text('serde = { version = "=1.0.229", features = ["derive"] }\n', encoding="utf-8")
-              assert patcher["patch_wallet_engine_manifest"](manifest)
-              assert 'serde = { version = "=1.0.230", features = ["derive"] }' in manifest.read_text(encoding="utf-8")
-              assert not patcher["patch_wallet_engine_manifest"](manifest)
+              workspace = Path(tmp) / "wallet-engine"
+              (workspace / "crates" / "ton-connect-client").mkdir(parents=True)
+              (workspace / "crates" / "ton-connect-core").mkdir(parents=True)
+              (workspace / "Cargo.toml").write_text(
+                  '[dependencies]\\nserde = { version = "=1.0.229", features = ["derive"] }\\n',
+                  encoding="utf-8",
+              )
+              (workspace / "crates" / "ton-connect-client" / "Cargo.toml").write_text(
+                  '[dependencies]\\nserde = "1.0.229"\\n',
+                  encoding="utf-8",
+              )
+              (workspace / "crates" / "ton-connect-core" / "Cargo.toml").write_text(
+                  '[dependencies]\\nserde = "1.0.229"\\n',
+                  encoding="utf-8",
+              )
+              (workspace / "bindgen").mkdir()
+              (workspace / "bindgen" / "Cargo.toml").write_text(
+                  '[dependencies]\\nserde = { version = "=1.0.229", features = ["derive"] }\\n',
+                  encoding="utf-8",
+              )
+              assert patcher["patch_wallet_engine_manifest"](workspace)
+              for manifest in workspace.rglob("Cargo.toml"):
+                  assert 'version = "=1.0.229"' not in manifest.read_text(encoding="utf-8")
+              assert 'version = "=1.0.230"' in (workspace / "Cargo.toml").read_text(encoding="utf-8")
+              assert 'version = "1.0.229"' in (workspace / "crates" / "ton-connect-client" / "Cargo.toml").read_text(encoding="utf-8")
+              assert not patcher["patch_wallet_engine_manifest"](workspace)
           print("Desktop build guards and wallet-engine Serde compatibility patch: OK")
           PY
 
