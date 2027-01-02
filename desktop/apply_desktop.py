@@ -117,7 +117,8 @@ def main():
         for old, new in (('AppId = "{53F49750-6209-4FBF-9CA8-7A333C87D1ED}"_cs', 'AppId = "{AFB5AC1D-1C1D-4D49-9B2D-84D5CB147563}"_cs'),
                          ('AppNameOld = "Telegram Win (Unofficial)"_cs', 'AppNameOld = "WipoGram Win (Unofficial)"_cs'),
                          ('AppName = "Telegram Desktop"_cs', 'AppName = "WipoGram Desktop"_cs'),
-                         ('AppFile = "Telegram"_cs', 'AppFile = "WipoGram"_cs')):
+                         ('AppFile = "Telegram"_cs', 'AppFile = "WipoGram"_cs'),
+                         ('AppVersion = 7004007', 'AppVersion = 7004008')):
             if new in s:
                 continue
             if s.count(old) != 1:
@@ -164,18 +165,11 @@ def main():
         "\tsession->credits().tonLoad();\n\twrap->toggleOn(session->credits().tonBalanceValue(\n"
         "\t) | rpl::map([](CreditsAmount) {\n\t\treturn false; // WipoGram: the earnings are the wallet's own balance\n"
         "\t}), anim::type::normal);\n")])
-    swap("Telegram/SourceFiles/core/application.cpp", [
-        ('.protocol = u"tg"_q,\n\t\t.protocolName = u"Telegram Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
-         '.protocol = u"wipo"_q,\n\t\t.protocolName = u"WipoGram Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
-        ('.protocol = u"tonsite"_q,\n\t\t.protocolName = u"TonSite Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
-         '.protocol = u"wiposite"_q,\n\t\t.protocolName = u"WipoGram Site Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
-        ('.protocol = u"ton"_q,\n\t\t.protocolName = u"Ton Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
-         '.protocol = u"wipoton"_q,\n\t\t.protocolName = u"WipoGram Ton Link"_q,\n\t\t.shortAppName = u"wipogram"_q,')])
-    swap("Telegram/SourceFiles/core/click_handler_types.cpp", [(
-        "\turl = Core::TryConvertUrlToLocal(url);\n"
-        "\tif (Core::InternalPassportOrOAuthLink(url)) {",
-        "\turl = Core::TryConvertUrlToLocal(url);\n"
-        "\t// WipoGram uses private URI schemes; route them through the native in-app handler.\n"
+    swap("Telegram/SourceFiles/core/local_url_handlers.cpp", [(
+        "QString TryConvertUrlToLocal(QString url) {\n"
+        "\tif (url.size() > 8192) {",
+        "QString TryConvertUrlToLocal(QString url) {\n"
+        "\t// Private schemes keep WipoGram separate from Telegram's system URL handlers.\n"
         "\tif (url.startsWith(u\"wipo://\"_q, Qt::CaseInsensitive)) {\n"
         "\t\turl = u\"tg://\"_q + url.mid(u\"wipo://\"_q.size());\n"
         "\t} else if (url.startsWith(u\"wiposite://\"_q, Qt::CaseInsensitive)) {\n"
@@ -183,7 +177,14 @@ def main():
         "\t} else if (url.startsWith(u\"wipoton://\"_q, Qt::CaseInsensitive)) {\n"
         "\t\turl = u\"ton://\"_q + url.mid(u\"wipoton://\"_q.size());\n"
         "\t}\n"
-        "\tif (Core::InternalPassportOrOAuthLink(url)) {")])
+        "\tif (url.size() > 8192) {")])
+    swap("Telegram/SourceFiles/core/application.cpp", [
+        ('.protocol = u"tg"_q,\n\t\t.protocolName = u"Telegram Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wipo"_q,\n\t\t.protocolName = u"WipoGram Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
+        ('.protocol = u"tonsite"_q,\n\t\t.protocolName = u"TonSite Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wiposite"_q,\n\t\t.protocolName = u"WipoGram Site Link"_q,\n\t\t.shortAppName = u"wipogram"_q,'),
+        ('.protocol = u"ton"_q,\n\t\t.protocolName = u"Ton Link"_q,\n\t\t.shortAppName = u"tdesktop"_q,',
+         '.protocol = u"wipoton"_q,\n\t\t.protocolName = u"WipoGram Ton Link"_q,\n\t\t.shortAppName = u"wipogram"_q,')])
     swap("Telegram/Resources/winrc/Telegram.rc", [
         ('VALUE "FileDescription", "Telegram Desktop"', 'VALUE "FileDescription", "WipoGram Desktop"'),
         ('VALUE "ProductName", "Telegram Desktop"', 'VALUE "ProductName", "WipoGram Desktop"')])
