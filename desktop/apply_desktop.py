@@ -8,6 +8,7 @@
   * GRAM не показываются дважды: «заработок» в WipoGram — это тот же баланс кошелька.
 Запуск: python apply_desktop.py <папка tdesktop> <папка branding>
 """
+import ipaddress
 import os
 import re
 import sys
@@ -17,10 +18,14 @@ try:  # консоль Windows (cp1252) не умеет русский
 except Exception:  # noqa: BLE001
     pass
 
-SERVER_IP = os.environ.get("WIPO_SERVER_IP", "").strip()
-SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
-if not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", SERVER_IP):
-    print("ОШИБКА: не задан секрет SERVER_IP (GitHub -> Settings -> Secrets and variables -> Actions -> New repository secret)")
+try:
+    SERVER_IP = str(ipaddress.IPv4Address(os.environ.get("WIPO_SERVER_IP", "").strip()))
+    SERVER_PORT = int(os.environ.get("WIPO_SERVER_PORT", "2398"))
+    if not 1 <= SERVER_PORT <= 65535:
+        raise ValueError("порт должен быть в диапазоне 1..65535")
+except ValueError as error:
+    print("ОШИБКА конфигурации сервера WipoGram: %s" % error)
+    print("Проверьте GitHub Actions secret SERVER_IP и variable SERVER_PORT.")
     sys.exit(1)
 
 
