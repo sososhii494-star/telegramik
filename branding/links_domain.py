@@ -18,6 +18,8 @@ def fix(text):
     for pat in (r"(telegram\\\\\.(?:dog|\(me\|dog\)))(\))", r"(\|t\\\\\.me)(\))"):
         text, k = re.subn(pat, lambda m: m.group(1) + "|" + D_RE + m.group(2), text)
         n += k
+    # 2) C++ whitelist: trust our own domain the same way as Telegram's short-link domains.
+    text, k = re.subn(r'(u"telegram\\.dog"_q,)', lambda m: m.group(1) + '\\n\\t\\tu"%s"_q,' % DOM, text); n += k
     # 2) списки строк Swift/ObjC: "telegram.dog"]  ->  "telegram.dog", "wipo.me"]
     text, k = re.subn(r'"telegram\.dog"(\s*)\]', lambda m: '"telegram.dog", "%s"%s]' % (DOM, m.group(1)), text); n += k
     # 3) Java: "telegram.dog".equals(x)  /  x.equals("telegram.dog")  /  equalsIgnoreCase
