@@ -63,5 +63,22 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\WipoGram.exe"; WorkingDir: 
 [Run]
 Filename: "{app}\WipoGram.exe"; Description: "Запустить WipoGram"; Flags: postinstall nowait skipifsilent
 
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OldDesktopArchive: String;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    ; Remove only the previous WipoGram portable archive if it was saved on the desktop.
+    OldDesktopArchive := ExpandConstant('{userdesktop}\WipoGram-Desktop-win64.zip');
+    if FileExists(OldDesktopArchive) then
+    begin
+      if not DeleteFile(OldDesktopArchive) then
+        Log('Could not remove the old WipoGram desktop ZIP: ' + OldDesktopArchive);
+    end;
+  end;
+end;
+
 ; Deliberately do not delete %APPDATA%\WipoGram Desktop on uninstall:
 ; local account/session data is preserved for a future reinstall.
